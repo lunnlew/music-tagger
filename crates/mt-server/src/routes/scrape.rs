@@ -515,6 +515,196 @@ fn narrow_payload_dropping_fields(original: &str, drop: &[&str]) -> Option<Strin
     Some(payload.to_string())
 }
 
+/// 后台自动写入的结果（#1022）。只用于日志/测试，不对外暴露。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AutoApplyOutcome {
+    /// 写库成功（待写盘）。
+    Applied,
+    /// 没有可改字段，标 noop。
+    Noop,
+    /// 被分级/精度/锁/歧义拦下，留在待复核。
+    Kept,
+    /// 不是 pending（已被别人领取或已处理）。
+    NotPending,
+    /// 当前生效级别是 L0：只建议，不写。
+    LevelZero,
+    /// 写入失败；提案留在 pending，等人工/重试。
+    Error(String),
+}
+
+/// #1022：后台自动写入（只写库，不碰文件）。
+///
+/// 用户把自动化级别设到 L1+ 时，worker 产出建议后立即按同一套写入门控尝试落库。
+/// 是否真的写仍由 `accept_proposal_with_conflicts` 决定：分级、置信度、候选分差、
+/// 逐字段置信度、字段锁/业务锁、熔断、歧义都在那里；L0 直接不写。
+///
+/// 与「全部接受」共用同一个抢占状态（`applying`），避免后台 worker 和前台批量
+/// 同时写同一首。
+pub(crate) fn auto_apply_pending_proposal(
+    conn: &rusqlite::Connection,
+    track_id: i64,
+) -> AutoApplyOutcome {
+    if patches::requested_automation_level(conn, track_id) == 0 {
+        return AutoApplyOutcome::LevelZero;
+    }
+    // 先抢占再写：与 apply-all 同一个状态机；抢不到说明已被别的线程处理。
+    let taken = conn
+        .execute(
+            "UPDATE scrape_proposal SET status = 'applying', updated_at = unixepoch()
+             WHERE track_id = ?1 AND status = 'pending'",
+            params![track_id],
+        )
+        .unwrap_or(0);
+    if taken == 0 {
+        return AutoApplyOutcome::NotPending;
+    }
+    let row: Option<(String, Option<f64>)> = conn
+        .query_row(
+            "SELECT payload, score FROM scrape_proposal WHERE track_id = ?1",
+            params![track_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let Some((payload, score)) = row else {
+        set_proposal_pending(conn, track_id);
+        return AutoApplyOutcome::NotPending;
+    };
+    let Ok(payload_json) = serde_json::from_str::<serde_json::Value>(&payload) else {
+        set_proposal_pending(conn, track_id);
+        return AutoApplyOutcome::Error("提案 payload 不是合法 JSON".into());
+    };
+    let changes: Vec<mt_api::FieldChangeDto> = payload_json
+        .get("proposals")
+        .and_then(|p| p.as_array())
+        .map(|arr| {
+            arr.iter()
+                // 与界面/「全部接受」一致：仅简繁差异默认跳过。
+                .filter(|p| {
+                    !p.get("script_only")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                })
+                .filter_map(|p| {
+                    Some(mt_api::FieldChangeDto {
+                        field: p.get("field")?.as_str()?.to_string(),
+                        from: p
+                            .get("from")
+                            .and_then(|f| f.as_str())
+                            .map(|s| s.to_string()),
+                        to: Some(p.get("to")?.as_str()?.to_string()),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if changes.is_empty() {
+        let _ = conn.execute(
+            "UPDATE scrape_proposal SET status = 'noop', updated_at = unixepoch()
+             WHERE track_id = ?1",
+            params![track_id],
+        );
+        return AutoApplyOutcome::Noop;
+    }
+    let conflicted_fields = conflict_fields(&payload_json);
+    let proposal_source = payload_json
+        .get("proposals")
+        .and_then(|p| p.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find_map(|p| p.get("source").and_then(|s| s.as_str()))
+        })
+        .map(|s| s.to_string());
+    let attempted_fields: Vec<String> = changes.iter().map(|c| c.field.clone()).collect();
+    let res = {
+        let req = patches::batch_accept_patch_request(
+            conn,
+            track_id,
+            changes,
+            score.unwrap_or(0.0),
+            proposal_margin(&payload),
+        );
+        patches::accept_proposal_with_conflicts(
+            conn,
+            &req,
+            Some("scrape"),
+            &conflicted_fields,
+            proposal_source.as_deref(),
+        )
+    };
+    match res {
+        Ok(w) if w.outcome == "written" => {
+            let kept_for_review = w
+                .skipped
+                .iter()
+                .any(|s| s.reason.starts_with("policy") || s.reason == "low_confidence");
+            if kept_for_review {
+                // 部分写入：已生效字段从待确认 payload 里剔除，被拦下的留下。
+                let skipped_fields: Vec<&str> =
+                    w.skipped.iter().map(|s| s.field.as_str()).collect();
+                let written_fields: Vec<&str> = attempted_fields
+                    .iter()
+                    .map(|f| f.as_str())
+                    .filter(|f| !skipped_fields.contains(f))
+                    .collect();
+                if !written_fields.is_empty() {
+                    let current: Option<String> = conn
+                        .query_row(
+                            "SELECT payload FROM scrape_proposal WHERE track_id = ?1",
+                            params![track_id],
+                            |r| r.get(0),
+                        )
+                        .ok();
+                    if let Some(narrowed) = current
+                        .as_deref()
+                        .and_then(|p| narrow_payload_dropping_fields(p, &written_fields))
+                    {
+                        let _ = conn.execute(
+                            "UPDATE scrape_proposal SET payload = ?2, updated_at = unixepoch()
+                             WHERE track_id = ?1",
+                            params![track_id, narrowed],
+                        );
+                    }
+                }
+                set_proposal_pending(conn, track_id);
+                AutoApplyOutcome::Kept
+            } else {
+                let _ = conn.execute(
+                    "UPDATE scrape_proposal SET status = 'accepted', updated_at = unixepoch()
+                     WHERE track_id = ?1",
+                    params![track_id],
+                );
+                AutoApplyOutcome::Applied
+            }
+        }
+        Ok(w) if w.outcome == "skipped" => {
+            set_proposal_pending(conn, track_id);
+            AutoApplyOutcome::Kept
+        }
+        Ok(_) => {
+            let _ = conn.execute(
+                "UPDATE scrape_proposal SET status = 'noop', updated_at = unixepoch()
+                 WHERE track_id = ?1",
+                params![track_id],
+            );
+            AutoApplyOutcome::Noop
+        }
+        Err(e) => {
+            // 写入失败不标 failed：提案本身是有效的，标 failed 会让 worker 重算整首。
+            // 留在 pending，用户可在任务中心/复核页手动重试。
+            set_proposal_pending(conn, track_id);
+            AutoApplyOutcome::Error(e.to_string())
+        }
+    }
+}
+
+fn set_proposal_pending(conn: &rusqlite::Connection, track_id: i64) {
+    let _ = conn.execute(
+        "UPDATE scrape_proposal SET status = 'pending', updated_at = unixepoch()
+         WHERE track_id = ?1",
+        params![track_id],
+    );
+}
+
 /// 批量接受建议（ADR-0001：只写数据库，不碰音频文件）。
 /// 交给后台任务跑，避免几百首时同步请求超时。
 /// 进度写进 job（kind='scrape-apply'），可在任务中心暂停/取消。

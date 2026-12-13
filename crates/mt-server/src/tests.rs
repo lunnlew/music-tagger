@@ -3950,6 +3950,198 @@ async fn scrape_apply_all_is_allowed_in_read_only_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #1019：回退要还原**整个快照**，包括快照里为空、当前非空的字段。
+///
+/// 旧实现用「空 TagSet → 快照」构造补丁，快照里为 None 的字段不产生变更；
+/// 于是先写 title、再写 album，回退到只有 title 的版本 1 时 album 会残留。
+#[tokio::test]
+async fn revert_clears_fields_that_were_empty_in_snapshot() {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join("target/tmp-test/mt-revert-clears");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let st = state(&dir, Auth::new(Some("t".into()), None, false));
+    seed_track_with_title(&st, 1, "旧标题");
+    let app = crate::routes::build(st.clone());
+    // 版本 1：title=中标题，album 为空。
+    let res = post_json(
+        app.clone(),
+        "/api/patches",
+        r#"{"track_id":1,"changes":[{"field":"title","from":"旧标题","to":"中标题"}],"source":{"kind":"User"},"origin":"review"}"#,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "前置：第一次写入应成功");
+    // 版本 2：album=专辑。
+    let res = post_json(
+        app.clone(),
+        "/api/patches",
+        r#"{"track_id":1,"changes":[{"field":"album","from":null,"to":"专辑"}],"source":{"kind":"User"},"origin":"review"}"#,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "前置：第二次写入应成功");
+    let version_id: i64 = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM tag_version WHERE track_id=1 ORDER BY id ASC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let res = post_json(app, &format!("/api/tracks/1/revert/{version_id}"), "{}").await;
+    assert_eq!(res.status(), StatusCode::OK, "回退应成功");
+    let (title, album): (Option<String>, Option<String>) = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT title, album FROM tag WHERE track_id=1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(title.as_deref(), Some("中标题"), "title 应回到版本 1");
+    assert_eq!(album, None, "版本 1 里为空的 album 必须被清空");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1022：L1 配置下，后台产出建议后自动写库（只写库，不碰文件）。
+#[test]
+fn auto_apply_writes_when_level_is_l1() {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join("target/tmp-test/mt-auto-apply-l1");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let st = state(&dir, Auth::new(Some("t".into()), None, false));
+    seed_track_with_title(&st, 1, "旧标题");
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO preference (key, value) VALUES ('automation_level','1')
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (1, 'pending', 0.99, ?1, unixepoch())",
+            params![
+                r#"{"ok":true,"margin":0.50,"proposals":[{"field":"album","from":null,"to":"专辑","source":"acoustid"}]}"#
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            crate::routes::scrape::auto_apply_pending_proposal(&conn, 1),
+            crate::routes::scrape::AutoApplyOutcome::Applied
+        );
+    }
+    let (album, status): (Option<String>, String) = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT t.album, sp.status FROM tag t JOIN scrape_proposal sp ON sp.track_id=t.track_id
+             WHERE t.track_id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(album.as_deref(), Some("专辑"), "L1 应自动补空");
+    assert_eq!(status, "accepted", "写库成功后提案应离开待复核");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1022：L0 只建议，后台不得写库。
+#[test]
+fn auto_apply_does_not_write_at_l0() {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join("target/tmp-test/mt-auto-apply-l0");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let st = state(&dir, Auth::new(Some("t".into()), None, false));
+    seed_track_with_title(&st, 1, "旧标题");
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO preference (key, value) VALUES ('automation_level','0')
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (1, 'pending', 0.99, ?1, unixepoch())",
+            params![
+                r#"{"ok":true,"margin":0.50,"proposals":[{"field":"album","from":null,"to":"专辑","source":"acoustid"}]}"#
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            crate::routes::scrape::auto_apply_pending_proposal(&conn, 1),
+            crate::routes::scrape::AutoApplyOutcome::LevelZero
+        );
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM scrape_proposal WHERE track_id=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "pending", "L0 不得改状态");
+    }
+    let album: Option<String> = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT album FROM tag WHERE track_id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(album, None, "L0 不得写库");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1022：L2 是用户显式选择的覆盖档，文本源（`ok=false`）在分数够时也可自动写。
+#[test]
+fn auto_apply_l2_allows_text_source_when_score_passes() {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join("target/tmp-test/mt-auto-apply-l2");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let st = state(&dir, Auth::new(Some("t".into()), None, false));
+    seed_track_with_title(&st, 1, "旧标题");
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO preference (key, value) VALUES ('automation_level','2')
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (1, 'pending', 0.91, ?1, unixepoch())",
+            params![
+                r#"{"ok":false,"margin":0.50,"proposals":[{"field":"album","from":null,"to":"专辑","source":"qq"}]}"#
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            crate::routes::scrape::auto_apply_pending_proposal(&conn, 1),
+            crate::routes::scrape::AutoApplyOutcome::Applied
+        );
+    }
+    let album: Option<String> = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT album FROM tag WHERE track_id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(album.as_deref(), Some("专辑"), "L2 应允许文本源覆盖/补空");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #574：版本回退只调 `accept_proposal`（只写库），只读挂载下放行。
 ///
 /// 版本行由真实写路径造出来（先在可写模式下接受两次，版本 1 的快照是「中标题」），

@@ -137,11 +137,12 @@ pub use routes::static_assets::WindowControl;
 // helper（propose_one / busy 重试 / proposal_status）从这里 re-import。
 #[allow(unused_imports)]
 use crate::routes::scrape::{
-    BusyAction, api_acoustid_lookup, api_scrape_apply_all, api_scrape_batch, api_scrape_dismiss,
-    api_scrape_enqueue, api_scrape_proposals, api_scrape_propose, api_scrape_recheck,
-    api_scrape_resolved, api_scrape_restore, api_scrape_state, busy_action,
-    collect_multi_source_evidence, merge_by_field, proposal_status, propose_one, propose_one_typed,
-    scrape_enabled, scrape_min_score, with_busy_retry,
+    AutoApplyOutcome, BusyAction, api_acoustid_lookup, api_scrape_apply_all, api_scrape_batch,
+    api_scrape_dismiss, api_scrape_enqueue, api_scrape_proposals, api_scrape_propose,
+    api_scrape_recheck, api_scrape_resolved, api_scrape_restore, api_scrape_state,
+    auto_apply_pending_proposal, busy_action, collect_multi_source_evidence, merge_by_field,
+    proposal_status, propose_one, propose_one_typed, scrape_enabled, scrape_min_score,
+    with_busy_retry,
 };
 
 pub use auth::{Auth, AuthError};
@@ -1625,6 +1626,27 @@ pub async fn run_server_with_hooks(
                         // 独立成 seam，便于回归测试覆盖 payload → tag_field_source。
                         if status == "pending" {
                             record_scrape_field_sources(&conn, track_id, parsed.as_ref(), score);
+                            // #1022：用户配置了 L1+ 时，产出建议后立即按同一套写入
+                            // 门控尝试落库（只写库、不碰文件）；L0 仍只产建议。
+                            match auto_apply_pending_proposal(&conn, track_id) {
+                                AutoApplyOutcome::Applied => {
+                                    tracing::info!(track_id, "scrape auto-apply: 已写库（待写盘）")
+                                }
+                                AutoApplyOutcome::Kept => {
+                                    tracing::debug!(
+                                        track_id,
+                                        "scrape auto-apply: 被门控拦下，留待复核"
+                                    )
+                                }
+                                AutoApplyOutcome::Noop => {
+                                    tracing::debug!(track_id, "scrape auto-apply: 无需改动")
+                                }
+                                AutoApplyOutcome::LevelZero => {}
+                                AutoApplyOutcome::NotPending => {}
+                                AutoApplyOutcome::Error(e) => {
+                                    tracing::warn!(track_id, error = %e, "scrape auto-apply 失败，保留提案")
+                                }
+                            }
                         }
                     }
                     tracing::info!(track_id, result = %log_msg, "scrape item done");

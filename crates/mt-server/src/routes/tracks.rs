@@ -632,14 +632,22 @@ pub(crate) async fn api_revert_track(
             );
         }
     };
+    // #1019：回退是「当前库值 → 版本快照」的完整 diff，不是「空 → 快照」。
+    // 后者只还原快照里有值的字段；快照里为空、当前非空的字段会被留下，
+    // 用户看到「回退了」但多余值还在。以 tag 行为基线（DB 真值，版本链可能落后）。
+    let current = mt_db::repo::current_tags_from_tag_row(&conn, mt_core::TrackId(id))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let patch = patch_between(&current, &target);
     let req = mt_api::PatchRequest {
         track_id: id as i32,
-        changes: patch_between(&mt_core::TagSet::default(), &target)
+        changes: patch
             .changes
             .iter()
             .map(|c| mt_api::FieldChangeDto {
                 field: c.field.key(),
-                from: None,
+                from: c.from.clone(),
                 to: c.to.clone(),
             })
             .collect(),

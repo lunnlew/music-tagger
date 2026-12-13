@@ -475,6 +475,24 @@ fn proposal_margin(conn: &Connection, track_id: i32) -> Option<f64> {
     v.get("margin").and_then(|m| m.as_f64())
 }
 
+/// 提案 payload 里的「不确定」标记（top1−top2 < MIN_MARGIN）。
+///
+/// 与 `margin` / `known` / `field_confidence` 是同一份 payload 的同一份证据。
+/// 旧 payload 没有这个键 ⇒ `false`（保持旧行为，不凭空把老建议全部拦下）。
+fn proposal_ambiguous(conn: &Connection, track_id: i32) -> bool {
+    let payload: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM scrape_proposal WHERE track_id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok();
+    payload
+        .and_then(|p| serde_json::from_str::<serde_json::Value>(&p).ok())
+        .and_then(|v| v.get("ambiguous").and_then(|b| b.as_bool()))
+        .unwrap_or(false)
+}
+
 /// 哪些写入来源「从提案派生」——只有它们才带提案里的逐字段证据（#7 AC2 / #9 AC1）。
 ///
 /// 手工编辑（origin=None）没有建议可依据；`match` 之类写在匹配候选上，
@@ -1153,39 +1171,51 @@ fn gate_and_filter(
         // 来源是 `routes::scrape` 的实参 `Some("scrape")`。只看请求字段的话，
         // 这道闸在生产上永远不触发（2026-12-07 验证判决抓到的阻塞）。
         let evidence_origin = write_origin(req, origin);
-        let field_confidence = if evidence_origin
+        let from_proposal = evidence_origin
             .as_deref()
-            .is_some_and(|o| EVIDENCE_ORIGINS.contains(&o))
-        {
-            proposal_field_evidence(conn, req.track_id).1
+            .is_some_and(|o| EVIDENCE_ORIGINS.contains(&o));
+        // 「不确定」是识别层给出的明确结论：top1 与 top2 的分差不足以区分。
+        // 自动/批量接受必须把它留在复核队列，不能因为「字段是空的」就写掉——
+        // 空字段写错也是错，而且用户根本没机会看到两个候选。
+        // 人工逐条接受（User）不走这里：用户已经看到并显式选择了这一条。
+        if from_proposal && proposal_ambiguous(conn, req.track_id) {
+            let skipped = unlocked
+                .into_iter()
+                .map(|ch| (ch, "policy:ambiguous".to_string()))
+                .collect();
+            (Vec::new(), skipped)
         } else {
-            serde_json::Value::Null
-        };
-        // 顺序＝理由的优先级（#727 R5 / #9 AC1）：分级、总门槛、按档降级、
-        // 冲突与分差回答「这次写入该不该发生」；逐维相似度回答「这一维像不像」。
-        // 先跑前者，逐维闸只给**已经放行**的覆盖再加门槛 —— 反过来的话，
-        // L1 的覆盖会带着「这一维的相似度不足」进复核队列，用户去调分数，
-        // 而真正该做的是提级别；整档降级 `policy:band_degraded` 也会被逐维理由盖住。
-        let (by_policy, mut skipped) = filter_by_policy(
-            conn,
-            unlocked,
-            &current,
-            req.confidence,
-            effective_level,
-            req.margin,
-            conflicted_fields,
-            band_degraded,
-        );
-        let (kept, field_skipped) = split_by_field_confidence(
-            by_policy,
-            &current,
-            effective_level,
-            confidence_floor(),
-            &field_confidence,
-            conflicted_fields,
-        );
-        skipped.extend(field_skipped);
-        (kept, skipped)
+            let field_confidence = if from_proposal {
+                proposal_field_evidence(conn, req.track_id).1
+            } else {
+                serde_json::Value::Null
+            };
+            // 顺序＝理由的优先级（#727 R5 / #9 AC1）：分级、总门槛、按档降级、
+            // 冲突与分差回答「这次写入该不该发生」；逐维相似度回答「这一维像不像」。
+            // 先跑前者，逐维闸只给**已经放行**的覆盖再加门槛 —— 反过来的话，
+            // L1 的覆盖会带着「这一维的相似度不足」进复核队列，用户去调分数，
+            // 而真正该做的是提级别；整档降级 `policy:band_degraded` 也会被逐维理由盖住。
+            let (by_policy, mut skipped) = filter_by_policy(
+                conn,
+                unlocked,
+                &current,
+                req.confidence,
+                effective_level,
+                req.margin,
+                conflicted_fields,
+                band_degraded,
+            );
+            let (kept, field_skipped) = split_by_field_confidence(
+                by_policy,
+                &current,
+                effective_level,
+                confidence_floor(),
+                &field_confidence,
+                conflicted_fields,
+            );
+            skipped.extend(field_skipped);
+            (kept, skipped)
+        }
     } else {
         (unlocked, Vec::new())
     };
@@ -4480,6 +4510,69 @@ mod write_guard_tests {
             "合并提案时不能丢掉 payload 顶层的 margin"
         );
         assert_eq!(p["top_score"], 0.99, "其它顶层字段也要原样保留");
+    }
+
+    /// #1017：`ambiguous=true` 的提案在 Policy 来源下必须整体转复核；
+    /// 人工逐条接受（User）仍可写——用户已经看到两个候选并显式选了这一条。
+    #[test]
+    fn ambiguous_proposal_is_not_auto_written_but_manual_accept_works() {
+        let e = env("ambiguous-gate");
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.99, ?1, unixepoch())",
+                params![
+                    r#"{"ambiguous":true,"top_score":0.99,"second_score":0.98,"proposals":[{"field":"title","from":null,"to":"晴天","source":"qq"}]}"#
+                ],
+            )
+            .unwrap();
+
+        let policy = PatchRequest {
+            track_id: 1,
+            changes: vec![mt_api::FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("晴天".into()),
+            }],
+            source: ConfirmSourceDto::Policy { level: 1 },
+            request_id: Some("ambiguous-policy".into()),
+            confidence: Some(0.99),
+            margin: Some(0.01),
+            origin: None,
+        };
+        let out = accept_proposal(&e.conn, &policy, Some("scrape")).unwrap();
+        assert_eq!(out.outcome, "skipped", "歧义提案不许自动写");
+        assert!(
+            out.skipped.iter().any(|s| s.reason == "policy:ambiguous"),
+            "跳过原因应指出歧义：{:?}",
+            out.skipped
+        );
+        let tags = mt_db::repo::current_tags_from_tag_row(&e.conn, mt_core::TrackId(1))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        assert_eq!(tags.title, None, "被拦下时库值必须保持不变");
+
+        let manual = PatchRequest {
+            track_id: 1,
+            changes: vec![mt_api::FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("晴天".into()),
+            }],
+            source: ConfirmSourceDto::User,
+            request_id: Some("ambiguous-manual".into()),
+            confidence: None,
+            margin: None,
+            origin: Some("review".into()),
+        };
+        let out = accept_proposal(&e.conn, &manual, Some("review")).unwrap();
+        assert_eq!(out.outcome, "written", "人工逐条接受不受歧义闸影响");
+        let tags = mt_db::repo::current_tags_from_tag_row(&e.conn, mt_core::TrackId(1))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        assert_eq!(tags.title.as_deref(), Some("晴天"));
     }
 
     /// #823 / #461 残余 1：同字段已有**刮削来源**提案时，这次命中的 gate 原因要能
