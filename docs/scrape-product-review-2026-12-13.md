@@ -257,7 +257,7 @@
 | #1021 | 7 万首全量刮削未验证 | 待人工在真实 NAS 分层跑 |
 | #1022 | 后台不自动写盘 / L1 语义 | 已提交 `9c2ae39`（L1+ 自动写库，L0 只建议） |
 | #1023 | 评估未走线上 `recognize` | 部分：逐曲口径 `692a2a3`、album exact/coverage `ffbb546`、PR/主干 eval `7d9cea3`、逐曲 coverage `b26f297`、逐曲门禁 `a04da6a`；holdout 扩样/独立字段 F1 待做 |
-| #1024 | SMB 读无超时/看门狗 | 待实现（长跑稳定性） |
+| #1024 | SMB 读无超时/看门狗 | 部分：单文件读/指纹看门狗 `12288ce`、逐首心跳/进度日志；真实 NAS 长跑验证待做 |
 | #1025 | sidecar 写侧未接线 | 完成（待 push）：API + 单曲/批量入口 `70480a2` `be99b85`、读侧曲目级 `.mt.json`、任务化 `dea20c9`；CLI/专辑页可选 |
 | #1026 | 多碟 `disc_no` / `album_artist` | 基本完成：position `e3cd76b`、disc/album_artist `1a94b0f` `b068385`、v2 碟内曲序 `e4be460`、VA 扣分 `e7c93fd`；MB 碟号/源侧 track artist 仍受数据限制 |
 | #1027 | 写入门控 hygiene | 完成（待 push）：`extra:*` 判空 `b103f26`、changes 只记实写 `5951886`、熔断态 `a79161e`、来源可信度 `d5d36c9`、跳过原因 `4fc6b04`、batch_id `7dce4de` |
