@@ -191,8 +191,17 @@ fn track_path(
         .ok()?;
     // 必须与标签/写盘用同一套路径解析：library_root 优先，其次 --music。
     // 以前这里读 library.base_dir，多根库/盘符重映射时 fp 会去读旧 UNC 路径。
-    let path = crate::patches::resolve_path(conn, track_id, music_dir)
+    // 根路径可能已失效（盘符断开/UNC 不可达）：再退到 --music，避免整库 missing。
+    let resolved = crate::patches::resolve_path(conn, track_id, music_dir)
         .unwrap_or_else(|| PathBuf::from(&rel));
+    let path = if exists_with_timeout(&resolved) {
+        resolved
+    } else {
+        music_dir
+            .map(|base| base.join(&rel))
+            .filter(|p| exists_with_timeout(p))
+            .unwrap_or(resolved)
+    };
     Some((rel, path))
 }
 
