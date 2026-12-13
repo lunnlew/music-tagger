@@ -826,14 +826,16 @@ pub async fn run_server_with_hooks(
                     );
                     let claimed: Vec<i64> = {
                         let mut out = Vec::new();
-                        if let Ok(mut stmt) = conn.prepare(&claim_sql)
-                            && let Ok(rows) = stmt
-                                .query_map(params![threads as i64 * 8, scope], |r| {
-                                    r.get::<_, i64>(0)
-                                })
-                        {
-                            out = rows.filter_map(Result::ok).collect();
+                        match conn.prepare(&claim_sql) {
+                            Ok(mut stmt) => match stmt.query_map(params![threads as i64 * 8, scope], |r| {
+                                r.get::<_, i64>(0)
+                            }) {
+                                Ok(rows) => out = rows.filter_map(Result::ok).collect(),
+                                Err(e) => tracing::warn!(error = %e, "fp claim query failed"),
+                            },
+                            Err(e) => tracing::warn!(error = %e, "fp claim prepare failed"),
                         }
+                        tracing::info!(claimed = out.len(), threads, "fp claim");
                         out
                     };
                     if claimed.is_empty() {
