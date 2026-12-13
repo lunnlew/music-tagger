@@ -263,11 +263,12 @@ export function LibraryPage() {
   // 后端一直有这个接口（/api/scrape/recheck），但界面没有入口——
   // 识别不出的那批曲目，用户没有任何办法再试一次。
   const [rechecking, setRechecking] = useState(false);
+  const [opMsg, setOpMsg] = useTransientMessage(6000);
   const recheckAll = async () => {
     setRechecking(true);
     try {
       const r = await scrapeApi.recheckAll();
-      alert(
+      setOpMsg(
         r.queued > 0
           ? `已把 ${r.queued} 首放回重查队列（进度见任务中心）`
           : (r.note ?? "没有需要重查的曲目"),
@@ -275,7 +276,7 @@ export function LibraryPage() {
       void countsQ.refetch();
       void qc.invalidateQueries({ queryKey: ["tracks"] });
     } catch {
-      alert("重查失败：后端不可达");
+      setOpMsg("重查失败：后端不可达");
     } finally {
       setRechecking(false);
     }
@@ -285,11 +286,11 @@ export function LibraryPage() {
   const retryFailed = async () => {
     try {
       const r = await countsApi.retryFailed();
-      alert(t("已把 {n} 首放回待复核队列", { n: r.requeued }));
+      setOpMsg(t("已把 {n} 首放回待复核队列", { n: r.requeued }));
       void countsQ.refetch();
       void qc.invalidateQueries({ queryKey: ["tracks"] });
     } catch {
-      alert("重试失败：后端不可达");
+      setOpMsg("重试失败：后端不可达");
     }
   };
 
@@ -920,6 +921,11 @@ export function LibraryPage() {
               {t("取消扫描")}
             </button>
           )}
+        </div>
+      )}
+      {opMsg && (
+        <div className="warnbar" data-testid="library-op-msg">
+          <span style={{ flex: 1 }}>{opMsg}</span>
         </div>
       )}
 
