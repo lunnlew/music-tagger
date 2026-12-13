@@ -3166,6 +3166,7 @@ fn acoustid_hit(
             track_no: None,
             year: hit.year,
             source_trust: 1.0,
+            album_artist: None,
             disc_no: None,
         },
         fingerprint_miss: false,
@@ -5034,6 +5035,7 @@ mod tests {
             track_no: Some(3),
             year: Some(2003),
             source_trust: 1.0,
+            album_artist: None,
             disc_no: None,
         }
     }
@@ -5057,6 +5059,7 @@ mod tests {
                 track_no: Some(3),
                 year: Some(2003),
                 source_trust: 1.0,
+                album_artist: None,
                 disc_no: None,
             },
             fingerprint_miss,
@@ -9077,6 +9080,7 @@ mod tests {
                         track_no: Some(u32::try_from(*id).unwrap_or(1)),
                         year: Some(2003),
                         source_trust: 1.0,
+                        album_artist: None,
                         disc_no: None,
                     },
                 },

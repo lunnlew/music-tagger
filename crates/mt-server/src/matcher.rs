@@ -166,6 +166,7 @@ pub fn score_detail(
         track_no: None,
         year: None,
         source_trust: 1.0,
+        album_artist: None,
         disc_no: None,
     };
     let cand = TrackMeta {
@@ -177,6 +178,7 @@ pub fn score_detail(
         year: cand_year,
         // MusicBrainz 的可信度（比本地推断高，比指纹低）
         source_trust: 0.9,
+        album_artist: None,
         disc_no: None,
     };
     let (total, breakdown) = mt_core::recognize::score_pair(&local, &cand, &weights());
@@ -200,9 +202,9 @@ pub fn score_track(local: &TrackMeta, cand: &TrackMeta) -> (f64, ScoreBreakdown)
 
 /// 从库里取本地曲目的元数据（打分的「本地」一侧）。
 pub fn local_meta(conn: &Connection, track_id: i64) -> TrackMeta {
-    let (title, artist, album, year, track_no, duration, disc_no) = conn
+    let (title, artist, album, year, track_no, duration, disc_no, album_artist) = conn
         .query_row(
-            "SELECT g.title, g.artist, g.album, g.year, g.track_no, t.duration_sec, g.disc_no
+            "SELECT g.title, g.artist, g.album, g.year, g.track_no, t.duration_sec, g.disc_no, g.album_artist
              FROM track t LEFT JOIN tag g ON g.track_id = t.id
              WHERE t.id = ?1",
             params![track_id],
@@ -215,10 +217,11 @@ pub fn local_meta(conn: &Connection, track_id: i64) -> TrackMeta {
                     r.get::<_, Option<u32>>(4)?,
                     r.get::<_, Option<u32>>(5)?,
                     r.get::<_, Option<u32>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
                 ))
             },
         )
-        .unwrap_or((None, None, None, None, None, None, None));
+        .unwrap_or((None, None, None, None, None, None, None, None));
     TrackMeta {
         title,
         artist,
@@ -227,6 +230,7 @@ pub fn local_meta(conn: &Connection, track_id: i64) -> TrackMeta {
         track_no,
         year,
         source_trust: 1.0,
+        album_artist,
         disc_no,
     }
 }
@@ -243,6 +247,7 @@ fn release_local(q: &ReleaseQuery) -> TrackMeta {
         track_no: None,
         year: None,
         source_trust: 1.0,
+        album_artist: None,
         disc_no: None,
     }
 }
@@ -337,6 +342,7 @@ where
             year: c.year,
             // MusicBrainz 的可信度（比本地推断高，比指纹低）
             source_trust: 0.9,
+            album_artist: None,
             disc_no: None,
         })
         .collect();
@@ -508,6 +514,7 @@ pub fn search_text_against(
             year: None,
             // 文本源不如指纹可信
             source_trust: 0.8,
+            album_artist: None,
             disc_no: None,
         });
         cands.push(MatchCand {
@@ -1024,6 +1031,7 @@ mod tests {
             track_no: Some(no),
             year: Some(year),
             source_trust: 0.8,
+            album_artist: None,
             disc_no: None,
         }
     }
@@ -1034,6 +1042,7 @@ mod tests {
     fn duration_breaks_ties_between_same_title_and_artist() {
         let local = TrackMeta {
             source_trust: 1.0,
+            album_artist: None,
             disc_no: None,
             ..meta("晴天", "周杰伦", "叶惠美", 269, 3, 2003)
         };
@@ -1050,6 +1059,7 @@ mod tests {
     fn album_mismatch_lowers_score() {
         let local = TrackMeta {
             source_trust: 1.0,
+            album_artist: None,
             disc_no: None,
             ..meta("晴天", "周杰伦", "叶惠美", 269, 3, 2003)
         };
@@ -1070,6 +1080,7 @@ mod tests {
             track_no: None,
             year: None,
             source_trust: 1.0,
+            album_artist: None,
             disc_no: None,
         };
         let cand = TrackMeta {
@@ -1080,6 +1091,7 @@ mod tests {
             track_no: None,
             year: None,
             source_trust: 0.9,
+            album_artist: None,
             disc_no: None,
         };
         let (s, b) = score_track(&local, &cand);
@@ -1131,17 +1143,20 @@ mod tests {
                     track_no: None,
                     year: Some(year),
                     source_trust: 1.0,
+                    album_artist: None,
                     disc_no: None,
                 };
                 // 两条候选的标题/艺术家/专辑**完全一样**，只有时长不同
                 let right = TrackMeta {
                     source_trust: 0.9,
+                    album_artist: None,
                     disc_no: None,
                     ..local.clone()
                 };
                 let wrong_len = TrackMeta {
                     duration_sec: dur + 40,
                     source_trust: 0.9,
+                    album_artist: None,
                     disc_no: None,
                     ..local.clone()
                 };
@@ -1390,6 +1405,7 @@ mod tests {
                 track_no: None,
                 year: None,
                 source_trust: 0.9,
+                album_artist: None,
                 disc_no: None,
             })
             .collect();

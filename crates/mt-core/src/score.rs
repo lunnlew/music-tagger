@@ -17,6 +17,9 @@ pub struct TrackMeta {
     /// 碟号（多碟）：两侧都知道且不同时，曲序相似度直接降权（#1026）。
     #[serde(default)]
     pub disc_no: Option<u32>,
+    /// 专辑艺术家（VA / 合辑识别；artist 缺失时作为艺术家维度的回退）。
+    #[serde(default)]
+    pub album_artist: Option<String>,
     pub year: Option<i32>,
     /// 源可信度 0..=1（本地 sidecar 为 1.0）
     pub source_trust: f32,
@@ -83,13 +86,29 @@ impl Default for ScoreBreakdown {
     }
 }
 
+/// 艺术家维度的取值：优先 track artist，缺失时回退 album_artist。
+fn artist_text(m: &TrackMeta) -> Option<&str> {
+    m.artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            m.album_artist
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+}
+
 /// 两侧都有值的维度。**只有这些维度参与归一化总分**；源可信度恒有值。
 pub(crate) fn known_dimensions(local: &TrackMeta, cand: &TrackMeta) -> [bool; 7] {
     let has_text = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
-    let artist_known = has_text(&local.artist)
-        && has_text(&cand.artist)
-        && !crate::disambiguate::is_variety_artist(local.artist.as_deref().unwrap_or(""))
-        && !crate::disambiguate::is_variety_artist(cand.artist.as_deref().unwrap_or(""));
+    let local_artist = artist_text(local).unwrap_or("");
+    let cand_artist = artist_text(cand).unwrap_or("");
+    let artist_known = !local_artist.is_empty()
+        && !cand_artist.is_empty()
+        && !crate::disambiguate::is_variety_artist(local_artist)
+        && !crate::disambiguate::is_variety_artist(cand_artist);
     [
         has_text(&local.title) && has_text(&cand.title),
         artist_known,
@@ -317,11 +336,9 @@ fn opt_sim(a: &Option<String>, b: &Option<String>) -> f32 {
 }
 
 /// 艺术家维度用集合比较：feat./合作歌手不丢，VA 不按单人比。
-fn opt_artist_sim(a: &Option<String>, b: &Option<String>) -> f32 {
-    match (a.as_deref(), b.as_deref()) {
-        (Some(x), Some(y)) if !x.trim().is_empty() && !y.trim().is_empty() => {
-            artist_set_similarity(x, y)
-        }
+fn opt_artist_sim(a: &TrackMeta, b: &TrackMeta) -> f32 {
+    match (artist_text(a), artist_text(b)) {
+        (Some(x), Some(y)) => artist_set_similarity(x, y),
         _ => 0.5,
     }
 }
@@ -338,7 +355,7 @@ fn opt_artist_sim(a: &Option<String>, b: &Option<String>) -> f32 {
 pub fn score(local: &TrackMeta, cand: &TrackMeta, w: &Weights) -> ScoreBreakdown {
     let mut b = ScoreBreakdown {
         title: opt_sim(&local.title, &cand.title),
-        artist: opt_artist_sim(&local.artist, &cand.artist),
+        artist: opt_artist_sim(local, cand),
         album: opt_sim(&local.album, &cand.album),
         duration: duration_sim(local.duration_sec, cand.duration_sec),
         track: track_sim(local.track_no, local.disc_no, cand.track_no, cand.disc_no),
@@ -386,6 +403,7 @@ mod tests {
             track_no: Some(3),
             year: Some(2003),
             source_trust: 0.0,
+            album_artist: None,
             disc_no: None,
         }
     }
@@ -419,6 +437,26 @@ mod tests {
             score(&a, &b, &Weights::default()).track,
             1.0,
             "碟号未知时退回只看曲序号"
+        );
+    }
+
+    #[test]
+    fn album_artist_fills_missing_track_artist() {
+        let mut a = local();
+        a.artist = None;
+        a.album_artist = Some("周杰伦".into());
+        let b = local();
+        let s = score(&a, &b, &Weights::default());
+        assert!(s.known[1], "album_artist 应作为艺术家维度的回退");
+        assert_eq!(s.artist, 1.0);
+
+        let mut va = a.clone();
+        va.album_artist = Some("群星".into());
+        let mut cand_va = b.clone();
+        cand_va.artist = Some("群星".into());
+        assert!(
+            !score(&va, &cand_va, &Weights::default()).known[1],
+            "VA 仍是未知维"
         );
     }
 
@@ -587,6 +625,7 @@ mod tests {
             track_no: None,
             year: None,
             source_trust: 1.0,
+            album_artist: None,
             disc_no: None,
         };
         let cand = TrackMeta {
@@ -597,6 +636,7 @@ mod tests {
             track_no: Some(3),
             year: Some(2003),
             source_trust: 0.9,
+            album_artist: None,
             disc_no: None,
         };
         let w = Weights::default();

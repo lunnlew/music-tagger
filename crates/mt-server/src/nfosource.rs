@@ -145,6 +145,7 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
                         year: tags.year,
                         // §6.5：两者的可信度只在一处申明，运行时接回常量避免漂移。
                         source_trust: mt_sources::nfo::TRUST_MT_JSON,
+                        album_artist: None,
                         disc_no: None,
                     },
                     fingerprint_miss: false,
@@ -202,6 +203,7 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
                         track_no: None,
                         year: nfo.year,
                         source_trust: mt_sources::nfo::TRUST_NFO,
+                        album_artist: None,
                         disc_no: None,
                     },
                     fingerprint_miss: false,

@@ -177,6 +177,7 @@ fn remote_metas(album: &str, source_tracks: &[SourceTrack]) -> Vec<TrackMeta> {
             track_no: track.track_no.or_else(|| u32::try_from(i + 1).ok()),
             year: None,
             source_trust: 0.9,
+            album_artist: None,
             disc_no: track.disc_no,
         })
         .collect()
@@ -437,6 +438,7 @@ mod tests {
                 track_no: Some(no),
                 year: Some(2003),
                 source_trust: 1.0,
+                album_artist: None,
                 disc_no: None,
             },
         }

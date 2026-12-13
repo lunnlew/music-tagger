@@ -497,6 +497,7 @@ where
             track_no: None,
             year: hit.year,
             source_trust: 0.7,
+            album_artist: None,
             disc_no: None,
         },
         fingerprint_miss: false,

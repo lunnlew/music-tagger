@@ -227,6 +227,7 @@ mod tests {
             track_no: Some(3),
             year: Some(2003),
             source_trust: 1.0,
+            album_artist: None,
             disc_no: None,
         }
     }
@@ -244,6 +245,7 @@ mod tests {
             track_no: Some(3),
             year: Some(2003),
             source_trust: 0.9,
+            album_artist: None,
             disc_no: None,
         }
     }

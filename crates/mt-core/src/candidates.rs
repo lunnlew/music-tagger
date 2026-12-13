@@ -106,6 +106,7 @@ pub fn score_album(
             track_no: None,
             year: cand.year,
             source_trust: cand.source_trust,
+            album_artist: None,
             disc_no: None,
         };
         // 用专辑首曲与候选元数据比较，只作粗排
@@ -206,6 +207,7 @@ mod tests {
             track_no: Some(no),
             year: Some(2003),
             source_trust: 0.0,
+            album_artist: None,
             disc_no: None,
         }
     }
@@ -308,6 +310,7 @@ mod tests {
             track_no: Some(no),
             year: None,
             source_trust: 0.9,
+            album_artist: None,
             disc_no: None,
         }
     }
