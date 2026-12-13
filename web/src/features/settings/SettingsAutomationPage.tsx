@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
+import { useDebouncedDraft } from "../../components/useDebouncedDraft";
 import { t, useLang } from "../../i18n";
 import { auditApi, automationApi, configApi } from "../../api/client";
 import { PrecisionBreakdown, precisionRows } from "./PrecisionBreakdown";
@@ -31,6 +32,28 @@ export function SettingsAutomationPage() {
     }
     void cfgAll.refetch();
   };
+  // 滑杆/时段输入：本地草稿立即跟手，停顿 400ms 再落库（#1028）。
+  const [minConf, setMinConf] = useDebouncedDraft(
+    Math.round(Number(val("policy.min_confidence", "0.9")) * 100),
+    (v) => void setCfg("policy.min_confidence", String(v / 100)),
+  );
+  const [sampleEvery, setSampleEvery] = useDebouncedDraft(
+    Number(val("audit.sample_every", "1000")),
+    (v) => void setCfg("audit.sample_every", String(v)),
+  );
+  const [queueMax, setQueueMax] = useDebouncedDraft(
+    Number(val("review.queue_max", "200")),
+    (v) => void setCfg("review.queue_max", String(v)),
+  );
+  const [quietHours, setQuietHours] = useDebouncedDraft(
+    val("batch.quiet_hours", ""),
+    (v) => void setCfg("batch.quiet_hours", v),
+    600,
+  );
+  const [maxTracks, setMaxTracks] = useDebouncedDraft(
+    Number(val("batch.max_tracks", "500")),
+    (v) => void setCfg("batch.max_tracks", String(v)),
+  );
   // 抽检待办：自动写入每 N 条抽一条，用户判「对/错」→ 精度统计 → 熔断
   const audit = useQuery({
     queryKey: ["audit-pending"],
@@ -115,10 +138,10 @@ export function SettingsAutomationPage() {
               type="range"
               min={70}
               max={100}
-              value={Math.round(Number(val("policy.min_confidence", "0.9")) * 100)}
-              onChange={(e) => void setCfg("policy.min_confidence", String(Number(e.target.value) / 100))}
+              value={minConf}
+              onChange={(e) => setMinConf(Number(e.target.value))}
             />
-            <span className="num">{Number(val("policy.min_confidence", "0.9")).toFixed(2)}</span>
+            <span className="num">{(minConf / 100).toFixed(2)}</span>
           </div>
         </div>
         <div className="row">
@@ -130,10 +153,10 @@ export function SettingsAutomationPage() {
               min={100}
               max={5000}
               step={100}
-              value={Number(val("audit.sample_every", "1000"))}
-              onChange={(e) => void setCfg("audit.sample_every", String(Number(e.target.value)))}
+              value={sampleEvery}
+              onChange={(e) => setSampleEvery(Number(e.target.value))}
             />
-            <span className="num">{val("audit.sample_every", "1000")}</span>
+            <span className="num">{sampleEvery}</span>
           </div>
         </div>
         <div className="row">
@@ -144,10 +167,10 @@ export function SettingsAutomationPage() {
               type="range"
               min={50}
               max={500}
-              value={Number(val("review.queue_max", "200"))}
-              onChange={(e) => void setCfg("review.queue_max", String(Number(e.target.value)))}
+              value={queueMax}
+              onChange={(e) => setQueueMax(Number(e.target.value))}
             />
-            <span className="num">{val("review.queue_max", "200")}</span>
+            <span className="num">{queueMax}</span>
           </div>
         </div>
         {cfgMsg && (
@@ -318,8 +341,8 @@ export function SettingsAutomationPage() {
               data-testid="auto-quiet-hours"
               style={{ width: 140 }}
               placeholder="02:00-06:00"
-              value={val("batch.quiet_hours", "")}
-              onChange={(e) => void setCfg("batch.quiet_hours", e.target.value)}
+              value={quietHours}
+              onChange={(e) => setQuietHours(e.target.value)}
             />
           </div>
           <span className="val">{t("窗口外不跑批量任务（留空=不限）", lang)}</span>
@@ -333,10 +356,10 @@ export function SettingsAutomationPage() {
               min={50}
               max={2000}
               step={50}
-              value={Number(val("batch.max_tracks", "500"))}
-              onChange={(e) => void setCfg("batch.max_tracks", String(Number(e.target.value)))}
+              value={maxTracks}
+              onChange={(e) => setMaxTracks(Number(e.target.value))}
             />
-            <span className="num">{val("batch.max_tracks", "500")}</span>
+            <span className="num">{maxTracks}</span>
           </div>
           <span className="val">{t("一次「全部接受」最多写多少首", lang)}</span>
         </div>
