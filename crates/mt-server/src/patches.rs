@@ -374,7 +374,7 @@ fn field_is_empty(field: &mt_core::Field, tags: &mt_core::TagSet) -> bool {
         Field::Lyricist => tags.lyricist.is_none(),
         Field::Comment => tags.comment.is_none(),
         Field::Lyrics => tags.lyrics.is_none(),
-        Field::Extra(_) => false,
+        Field::Extra(key) => !tags.extras.get(key).is_some_and(|v| !v.trim().is_empty()),
     }
 }
 
@@ -5475,6 +5475,19 @@ mod write_guard_tests {
             .query_row("SELECT album FROM tag WHERE track_id=1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(album, "新专辑");
+    }
+
+    /// #1027：`extra:*` 不能恒判「非空」——Discogs 的 label/catno 目前是
+    /// `Field::Extra`，恒非空会让 L1 永远补不了这些字段，且永远按覆盖闸处理。
+    #[test]
+    fn extra_field_is_empty_until_value_present() {
+        let mut tags = mt_core::TagSet::default();
+        let label = mt_core::Field::Extra("label".to_string());
+        assert!(field_is_empty(&label, &tags), "缺键应算空");
+        tags.set_extra("label", Some("华纳".into()));
+        assert!(!field_is_empty(&label, &tags), "有值应算非空");
+        tags.set_extra("label", Some("   ".into()));
+        assert!(field_is_empty(&label, &tags), "纯空白应算空");
     }
 
     /// 逐字段闸门的边界：只拦覆盖 / 只拦有分数的字段 / 冲突理由优先 / L3 用 0.85。
