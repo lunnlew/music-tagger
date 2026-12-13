@@ -1176,6 +1176,65 @@ pub fn run_replay_gate(dir: &Path) -> anyhow::Result<ReplayReport> {
     Ok(report)
 }
 
+/// 逐曲 `recognize` 门禁的临时阈值（#1023）。
+///
+/// 这套夹具的 holdout auto 只有 49 条：0.95 的 Wilson 下界要 ~73 条全对才够。
+/// 在这之前用 0.90 作为**逐曲口径**的过渡门槛，并把它写死在这里，避免
+/// 「门禁看起来过了、其实没有阈值」。
+pub const TRACK_MIN_PRECISION: f64 = 0.95;
+pub const TRACK_MIN_WILSON: f64 = 0.90;
+pub const TRACK_MIN_COVERAGE: f64 = 0.90;
+pub const TRACK_MIN_HOLDOUT_AUTO: usize = 30;
+
+/// #1023：逐曲 `recognize` 口径的门禁（holdout 参与并阻断）。
+pub fn track_gate_verdict(report: &ReplayReport) -> GateVerdict {
+    let mut reasons = Vec::new();
+    let train = &report.track_engine.train;
+    let holdout = &report.track_engine.holdout;
+    if report.track_engine.engine != "recognize" {
+        reasons.push(format!(
+            "逐曲引擎不是 recognize（{}）",
+            report.track_engine.engine
+        ));
+    }
+    if train.total_tracks == 0 || train.tracks == 0 {
+        reasons.push("逐曲 train 为空".to_string());
+    } else if train.coverage.unwrap_or(0.0) < TRACK_MIN_COVERAGE {
+        reasons.push(format!(
+            "逐曲 train coverage {:.3} < {TRACK_MIN_COVERAGE}",
+            train.coverage.unwrap_or(0.0)
+        ));
+    }
+    if train.auto_precision.unwrap_or(0.0) < TRACK_MIN_PRECISION {
+        reasons.push(format!(
+            "逐曲 train auto precision {:.3} < {TRACK_MIN_PRECISION}",
+            train.auto_precision.unwrap_or(0.0)
+        ));
+    }
+    if holdout.auto < TRACK_MIN_HOLDOUT_AUTO {
+        reasons.push(format!(
+            "逐曲 holdout auto 样本 {} < {TRACK_MIN_HOLDOUT_AUTO}",
+            holdout.auto
+        ));
+    }
+    if holdout.auto_precision.unwrap_or(0.0) < TRACK_MIN_PRECISION {
+        reasons.push(format!(
+            "逐曲 holdout auto precision {:.3} < {TRACK_MIN_PRECISION}",
+            holdout.auto_precision.unwrap_or(0.0)
+        ));
+    }
+    if holdout.auto_precision_wilson_lower_95.unwrap_or(0.0) < TRACK_MIN_WILSON {
+        reasons.push(format!(
+            "逐曲 holdout Wilson 95% 下界 {:.3} < {TRACK_MIN_WILSON}",
+            holdout.auto_precision_wilson_lower_95.unwrap_or(0.0)
+        ));
+    }
+    GateVerdict {
+        passed: reasons.is_empty(),
+        reasons,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1247,6 +1306,14 @@ mod tests {
                 "expected":{{"decision":"{expected}","release_id":"r1"}}}}"#
         ))
         .expect("测试夹具 JSON 应可解析")
+    }
+
+    /// #1023：逐曲门禁当前夹具应通过；阈值写死在常量里，避免「看起来有门禁」。
+    #[test]
+    fn track_gate_verdict_passes_current_fixtures() {
+        let rep = replay(&loaded());
+        let v = track_gate_verdict(&rep);
+        assert!(v.passed, "逐曲门禁未通过：{:?}", v.reasons);
     }
 
     /// #762：钉住**清单本身**（长度 + 成员），而不只是「夹具覆盖了清单」。

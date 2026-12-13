@@ -46,6 +46,8 @@ jobs:
         run: cargo run --locked -p mt-eval -- --set tests/golden/v1 --out target/eval gate
       - name: 候选级 replay 门禁（含逐曲 recognize 报告）
         run: cargo run --locked -p mt-eval -- replay-gate --dir tests/golden/candidates/v1 --json target/eval/replay-gate.json --report target/eval/replay-gate.md
+      - name: 逐曲 recognize 门禁（holdout 参与）
+        run: cargo run --locked -p mt-eval -- replay-gate --engine track --dir tests/golden/candidates/v1 --json target/eval/replay-gate-track.json --report target/eval/replay-gate-track.md
       - name: 上传报告
         if: always()
         uses: actions/upload-artifact@v4
@@ -55,3 +57,5 @@ jobs:
             target/eval/report.json
             target/eval/replay-gate.json
             target/eval/replay-gate.md
+            target/eval/replay-gate-track.json
+            target/eval/replay-gate-track.md

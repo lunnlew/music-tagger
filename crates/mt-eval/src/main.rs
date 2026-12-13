@@ -74,6 +74,9 @@ enum Cmd {
         /// 人读 Markdown 报告路径（默认 artifacts/mt-eval/replay-gate.md，相对当前目录）
         #[arg(long)]
         report: Option<PathBuf>,
+        /// 门禁口径：album（专辑级 score_album+decide，默认）| track（逐曲 recognize）
+        #[arg(long, default_value = "album")]
+        engine: String,
     },
     /// 影子比对：同一批候选上并排跑「逐曲独立」与「专辑级对齐」，只记录分歧（#15 AC2）
     Shadow {
@@ -214,10 +217,19 @@ fn main() -> anyhow::Result<()> {
             println!("replay written: {}", out_path.display());
             Ok(())
         }
-        Cmd::ReplayGate { dir, json, report } => {
+        Cmd::ReplayGate {
+            dir,
+            json,
+            report,
+            engine,
+        } => {
             let albums = mt_eval::replay::load_dir(&dir)?;
             let rep = mt_eval::replay::replay(&albums);
-            let verdict = mt_eval::replay::gate_verdict(&rep);
+            let verdict = match engine.as_str() {
+                "album" => mt_eval::replay::gate_verdict(&rep),
+                "track" => mt_eval::replay::track_gate_verdict(&rep),
+                other => anyhow::bail!("未知 --engine：{other}（album | track）"),
+            };
             let json_path = json.unwrap_or_else(|| cli.out.join("replay-gate.json"));
             // 先落盘再判定退出码：门禁失败时人读报告也必须能定位失败样例。
             write_json_report(&json_path, &rep)?;
@@ -225,6 +237,17 @@ fn main() -> anyhow::Result<()> {
                 report.unwrap_or_else(|| PathBuf::from("artifacts/mt-eval/replay-gate.md"));
             write_human_report(&report_path, &rep, &dir, &verdict)?;
             print_replay(&rep);
+            if engine == "track" {
+                println!(
+                    "track engine: train tracks={} auto={} precision={:?} coverage={:?}; holdout auto={} wilson_lb={:?}",
+                    rep.track_engine.train.tracks,
+                    rep.track_engine.train.auto,
+                    rep.track_engine.train.auto_precision,
+                    rep.track_engine.train.coverage,
+                    rep.track_engine.holdout.auto,
+                    rep.track_engine.holdout.auto_precision_wilson_lower_95,
+                );
+            }
             println!(
                 "replay gate: {}（json: {}，人读: {}）",
                 if verdict.passed { "通过" } else { "失败" },
