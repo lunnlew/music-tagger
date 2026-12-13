@@ -2620,6 +2620,7 @@ struct TrackCtx {
     catalog_no: Option<String>,
     track_total: Option<i32>,
     genre: Option<String>,
+    composer: Option<String>,
 }
 
 /// 多源合并（#98）：按字段收集所有来源的候选。
@@ -2852,6 +2853,7 @@ fn album_proposals_from_sources(
         catalog_no,
         track_total,
         genre,
+        composer,
     } = ctx;
     let Some(album) = album.as_deref().filter(|a| !a.trim().is_empty()) else {
         return Vec::new();
@@ -2910,6 +2912,11 @@ fn album_proposals_from_sources(
                         props.push(p);
                     }
                     if let Some(p) = discogssource::disc_no_proposal(di, title.as_deref(), *disc_no)
+                    {
+                        props.push(p);
+                    }
+                    if let Some(p) =
+                        discogssource::composer_proposal(di, title.as_deref(), composer.as_deref())
                     {
                         props.push(p);
                     }
@@ -3035,7 +3042,7 @@ fn alignment_proposals(
 /// 从 tag 读取每首曲目的专辑上下文（8 字段用结构体避免 clippy 类型过复杂）。
 fn track_ctx(conn: &rusqlite::Connection, track_id: i64) -> TrackCtx {
     let full = conn.query_row(
-        "SELECT album, artist, year, title, track_no, disc_no, label, catalog_no, track_total, genre FROM tag WHERE track_id = ?1",
+        "SELECT album, artist, year, title, track_no, disc_no, label, catalog_no, track_total, genre, composer FROM tag WHERE track_id = ?1",
         params![track_id],
         |r| {
             Ok(TrackCtx {
@@ -3049,6 +3056,7 @@ fn track_ctx(conn: &rusqlite::Connection, track_id: i64) -> TrackCtx {
                 catalog_no: r.get(7)?,
                 track_total: r.get(8)?,
                 genre: r.get(9)?,
+                composer: r.get(10)?,
             })
         },
     );
@@ -3071,6 +3079,7 @@ fn track_ctx(conn: &rusqlite::Connection, track_id: i64) -> TrackCtx {
                 catalog_no: r.get(7)?,
                 track_total: r.get(8)?,
                 genre: None,
+                composer: None,
             })
         },
     )
@@ -4677,6 +4686,7 @@ mod tests {
                         Some("1-02".into()),
                         Some("1-03".into()),
                     ],
+                    track_composers: Vec::new(),
                     genres: Vec::new(),
                     cover_url: Some("https://img/cover.jpg".into()),
                     images: Vec::new(),
@@ -4878,6 +4888,7 @@ mod tests {
                     track_positions: (1..=titles.len())
                         .map(|i| Some(format!("1-{i:02}")))
                         .collect(),
+                    track_composers: Vec::new(),
                     genres: Vec::new(),
                     cover_url: Some("https://img/cover.jpg".into()),
                     images: Vec::new(),
@@ -5142,6 +5153,7 @@ mod tests {
             track_count: None,
             track_titles: Vec::new(),
             track_positions: Vec::new(),
+            track_composers: Vec::new(),
             genres: vec!["摇滚".into()],
             images: Vec::new(),
         };
@@ -9016,6 +9028,7 @@ mod tests {
                 track_positions: (1..=titles.len())
                     .map(|i| Some(format!("1-{i:02}")))
                     .collect(),
+                track_composers: Vec::new(),
                 genres: Vec::new(),
                 images: Vec::new(),
             }),

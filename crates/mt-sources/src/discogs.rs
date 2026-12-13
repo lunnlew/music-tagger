@@ -75,6 +75,9 @@ pub struct DiscogsRelease {
     /// 与 `track_titles` 同序的原始 position（如 `A1` / `1-01` / `2-03`）。
     /// 多碟/黑胶的碟号与曲序只能从这里还原；旧缓存没有该字段 ⇒ 空。
     pub track_positions: Vec<Option<String>>,
+    /// 与 `track_titles` 同序的作曲者（Discogs tracklist `extraartists` 里
+    /// rold 含 Composed/Written 的人；没有就是 None）。
+    pub track_composers: Vec<Option<String>>,
     /// 发行流派（Discogs `genres`；`styles` 更细，暂不混入）。
     pub genres: Vec<String>,
     /// 主图 URL（可能为空；来自 `cover_image`，小图）
@@ -129,6 +132,14 @@ struct Track {
     position: Option<String>,
     #[serde(default, rename = "type_")]
     type_: Option<String>,
+    #[serde(default)]
+    extraartists: Vec<ExtraArtist>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExtraArtist {
+    name: Option<String>,
+    role: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -367,6 +378,7 @@ impl Discogs {
         // 标题与 position 必须**同序成对**收集：多碟的碟号只在 position 里。
         let mut track_titles = Vec::new();
         let mut track_positions = Vec::new();
+        let mut track_composers = Vec::new();
         for t in r.tracklist {
             if !t
                 .type_
@@ -379,12 +391,34 @@ impl Discogs {
             let Some(title) = t.title.filter(|s| !s.trim().is_empty()) else {
                 continue;
             };
+            let composer = {
+                let mut names: Vec<String> = t
+                    .extraartists
+                    .iter()
+                    .filter(|a| {
+                        a.role
+                            .as_deref()
+                            .map(|r| {
+                                let r = r.to_ascii_lowercase();
+                                r.contains("composed") || r.contains("written")
+                            })
+                            .unwrap_or(false)
+                    })
+                    .filter_map(|a| a.name.as_deref())
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                names.dedup();
+                (!names.is_empty()).then(|| names.join("、"))
+            };
             track_titles.push(title);
             track_positions.push(
                 t.position
                     .map(|p| p.trim().to_string())
                     .filter(|p| !p.is_empty()),
             );
+            track_composers.push(composer);
         }
         // 优先 primary 图
         let cover_url = r
@@ -407,6 +441,7 @@ impl Discogs {
             formats,
             track_titles,
             track_positions,
+            track_composers,
             genres: r
                 .genres
                 .into_iter()

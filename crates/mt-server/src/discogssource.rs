@@ -35,6 +35,9 @@ pub struct DiscogsInfo {
     /// 与 `track_titles` 同序的原始 position（`A1` / `1-01` / `2-03`），用于还原碟号
     #[serde(default)]
     pub track_positions: Vec<Option<String>>,
+    /// 与 `track_titles` 同序的作曲者（Discogs extraartists；旧缓存为空）
+    #[serde(default)]
+    pub track_composers: Vec<Option<String>>,
     /// 发行流派（Discogs genres + styles；旧缓存没有 ⇒ 空）
     #[serde(default)]
     pub genres: Vec<String>,
@@ -346,6 +349,7 @@ fn apply_detail(info: &mut DiscogsInfo, rel: mt_sources::DiscogsRelease) {
         info.track_count = Some(rel.track_titles.len() as u32);
         info.track_titles = rel.track_titles;
         info.track_positions = rel.track_positions;
+        info.track_composers = rel.track_composers;
     }
     if !rel.genres.is_empty() {
         info.genres = rel.genres;
@@ -417,6 +421,7 @@ pub fn lookup_with(
         track_count: None,
         track_titles: Vec::new(),
         track_positions: Vec::new(),
+        track_composers: Vec::new(),
         genres: Vec::new(),
         // 搜索接口没有图片；详情补齐
         images: Vec::new(),
@@ -541,11 +546,7 @@ pub fn split_position(position: &str) -> (Option<u32>, Option<u32>) {
 }
 
 /// 用 Discogs `tracklist` 反推 `(碟号, 曲序号)`：标题唯一命中后，优先用 position。
-fn track_position_from_tracklist(
-    title: &str,
-    track_titles: &[String],
-    track_positions: &[Option<String>],
-) -> Option<(Option<u32>, Option<u32>)> {
+fn unique_track_index(title: &str, track_titles: &[String]) -> Option<usize> {
     let want = mt_core::search::normalized(title);
     if want.is_empty() {
         return None;
@@ -556,15 +557,24 @@ fn track_position_from_tracklist(
         .filter(|(_, t)| mt_core::search::normalized(t) == want)
         .map(|(i, _)| i)
         .collect();
-    let [index] = hits.as_slice() else {
-        return None;
-    };
+    match hits.as_slice() {
+        [index] => Some(*index),
+        _ => None,
+    }
+}
+
+fn track_position_from_tracklist(
+    title: &str,
+    track_titles: &[String],
+    track_positions: &[Option<String>],
+) -> Option<(Option<u32>, Option<u32>)> {
+    let index = unique_track_index(title, track_titles)?;
     let (disc, track) = track_positions
-        .get(*index)
+        .get(index)
         .and_then(|p| p.as_deref())
         .map(split_position)
         .unwrap_or((None, None));
-    Some((disc, track.or(Some(*index as u32 + 1))))
+    Some((disc, track.or(Some(index as u32 + 1))))
 }
 
 /// 用 Discogs `tracklist` 反推曲序：命中第几首（从 1 开始）。
@@ -627,6 +637,36 @@ pub fn disc_no_proposal(
         field: "disc_no".to_string(),
         from: current_disc_no.map(|n| n.to_string()),
         to: disc.to_string(),
+        source: "discogs".to_string(),
+        alternatives: Vec::new(),
+    })
+}
+
+/// 作曲者建议：只在本地为空时补（Discogs `extraartists` 的 Composed/Written）。
+pub fn composer_proposal(
+    info: &DiscogsInfo,
+    current_title: Option<&str>,
+    current_composer: Option<&str>,
+) -> Option<Proposal> {
+    if current_composer
+        .map(str::trim)
+        .is_some_and(|c| !c.is_empty())
+    {
+        return None;
+    }
+    let title = current_title.map(str::trim).filter(|t| !t.is_empty())?;
+    let index = unique_track_index(title, &info.track_titles)?;
+    let composer = info
+        .track_composers
+        .get(index)
+        .and_then(|c| c.as_deref())
+        .map(str::trim)
+        .filter(|c| !c.is_empty())?;
+    Some(Proposal {
+        script_only: false,
+        field: "composer".to_string(),
+        from: None,
+        to: composer.to_string(),
         source: "discogs".to_string(),
         alternatives: Vec::new(),
     })
@@ -779,6 +819,23 @@ mod tests {
     }
 
     #[test]
+    fn composer_proposal_fills_only_empty_and_known_track() {
+        let mut info = info_with_tracks(&["冲开一切"]);
+        info.track_composers = vec![Some("黄家驹".into())];
+        let p = composer_proposal(&info, Some("冲开一切"), None).expect("空作曲者应给建议");
+        assert_eq!(p.field, "composer");
+        assert_eq!(p.to, "黄家驹");
+        assert!(
+            composer_proposal(&info, Some("冲开一切"), Some("黄家驹")).is_none(),
+            "已有作曲者不覆盖"
+        );
+        assert!(
+            composer_proposal(&info, Some("不存在"), None).is_none(),
+            "不在 tracklist 里的曲目不能猜"
+        );
+    }
+
+    #[test]
     fn split_position_handles_disc_and_side() {
         assert_eq!(split_position("1-01"), (Some(1), Some(1)));
         assert_eq!(split_position("2.03"), (Some(2), Some(3)));
@@ -805,6 +862,7 @@ mod tests {
             track_count: Some(2),
             track_titles: vec!["第一首".into(), "第二首".into()],
             track_positions: vec![Some("1-01".into()), Some("2-02".into())],
+            track_composers: Vec::new(),
             genres: Vec::new(),
             images: Vec::new(),
         };
@@ -835,6 +893,7 @@ mod tests {
             track_positions: (1..=titles.len())
                 .map(|i| Some(format!("1-{i:02}")))
                 .collect(),
+            track_composers: Vec::new(),
             genres: Vec::new(),
             images: Vec::new(),
         }
@@ -915,6 +974,7 @@ mod tests {
             track_count: Some(2),
             track_titles: vec!["冲开一切".into(), "海阔天空".into()],
             track_positions: vec![Some("1-01".into()), Some("1-02".into())],
+            track_composers: Vec::new(),
             genres: Vec::new(),
             images: vec![mt_sources::DiscogsImage {
                 uri: "https://img/large.jpg".into(),
@@ -956,6 +1016,7 @@ mod tests {
             track_count: None,
             track_titles: Vec::new(),
             track_positions: Vec::new(),
+            track_composers: Vec::new(),
             genres: Vec::new(),
             images: Vec::new(),
         };
@@ -982,6 +1043,7 @@ mod tests {
             track_count: Some(13),
             track_titles: Vec::new(),
             track_positions: Vec::new(),
+            track_composers: Vec::new(),
             genres: Vec::new(),
             images: Vec::new(),
         }
@@ -999,6 +1061,7 @@ mod tests {
             track_positions: (1..=tracks.len())
                 .map(|i| Some(format!("1-{i:02}")))
                 .collect(),
+            track_composers: Vec::new(),
             genres: Vec::new(),
             cover_url: Some("https://img/cover.jpg".into()),
             images: Vec::new(),
