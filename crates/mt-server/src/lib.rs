@@ -44,6 +44,7 @@ mod sources;
 mod textsource;
 mod trash;
 mod watch;
+mod watchdog;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -866,6 +867,7 @@ pub async fn run_server_with_hooks(
                                         return;
                                     };
                                     for id in chunk {
+                                        crate::beat("fp");
                                         let out = fingerprint::compute_one(
                                             &c,
                                             music.as_deref(),
@@ -1214,15 +1216,35 @@ pub async fn run_server_with_hooks(
                                 // 补标签是每首一次的动作，整读一次就好；打了
                                 // UnreadableFormat 会永久放弃这些曲目（实测库里
                                 // 1400 个 m4a 里就有一批 moov 在尾部的大文件）。
-                                let mut full_read = 0u64;
-                                let parsed = match mt_tagger::read_head_tail(&path) {
-                                    Ok(r) => Ok(r),
-                                    Err(mt_tagger::ReadError::TagsMayBeAtEnd) => {
-                                        full_read =
-                                            std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                                        mt_tagger::read_file(&path).map_err(|e| e.to_string())
+                                let read = crate::watchdog::run_with_timeout(
+                                    crate::watchdog::TAG_READ_TIMEOUT_SECS,
+                                    move || {
+                                        let mut full_read = 0u64;
+                                        let parsed = match mt_tagger::read_head_tail(&path) {
+                                            Ok(r) => Ok(r),
+                                            Err(mt_tagger::ReadError::TagsMayBeAtEnd) => {
+                                                full_read = std::fs::metadata(&path)
+                                                    .map(|m| m.len())
+                                                    .unwrap_or(0);
+                                                mt_tagger::read_file(&path)
+                                                    .map_err(|e| e.to_string())
+                                            }
+                                            Err(e) => Err(e.to_string()),
+                                        };
+                                        (parsed, full_read)
+                                    },
+                                );
+                                let (parsed, full_read) = match read {
+                                    Ok(v) => v,
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            track_id = id,
+                                            rel = %rel,
+                                            error = %e,
+                                            "tag backfill: 读超时，标瞬态失败并继续下一首"
+                                        );
+                                        (Err(e.to_string()), 0)
                                     }
-                                    Err(e) => Err(e.to_string()),
                                 };
                                 // 上报实际搬运量给自适应并发（头 1MB + 尾 64KB）
                                 gov.lock()
@@ -1231,6 +1253,7 @@ pub async fn run_server_with_hooks(
                                 if tx.send((id, rel, parsed)).is_err() {
                                     break;
                                 }
+                                crate::beat("tags");
                             }
                         })
                         .expect("spawn scoped worker failed");
@@ -1376,6 +1399,12 @@ pub async fn run_server_with_hooks(
                             }
                         }
                         if (written + bad).is_multiple_of(50) {
+                            tracing::info!(
+                                written,
+                                bad,
+                                transient,
+                                "tag backfill: progress（逐批可见，避免整批静默）"
+                            );
                             // COMMIT 失败必须 ROLLBACK：失败后事务仍处于活跃状态，
                             // 继续 BEGIN 会失败、事务无限膨胀、写锁永不释放。
                             if let Err(e) = conn.execute_batch("COMMIT") {

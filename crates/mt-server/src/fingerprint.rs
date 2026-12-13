@@ -87,6 +87,56 @@ fn content_fp(path: &Path) -> std::io::Result<(String, u64)> {
     Ok((format!("c:{:016x}", fnv1a64(&buf)), size))
 }
 
+/// 拷贝前 `size` 字节到临时文件（可被看门狗包住，超时则放弃）。
+fn copy_prefix(src: &Path, dst: &Path, size: u64) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut src) = std::fs::File::open(src) else {
+        return false;
+    };
+    let Ok(mut out) = std::fs::File::create(dst) else {
+        return false;
+    };
+    let mut buf = vec![0u8; 1 << 20];
+    let mut left = size;
+    while left > 0 {
+        let want = (buf.len() as u64).min(left) as usize;
+        match src.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => {
+                left -= n as u64;
+                if out.write_all(&buf[..n]).is_err() {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// 等子进程结束，超时则 kill（#1024：fpcalc 卡住时不能拖死整个 worker）。
+fn output_with_timeout(cmd: &mut std::process::Command, secs: u64) -> Option<std::process::Output> {
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        if start.elapsed() > std::time::Duration::from_secs(secs) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// 从已入库的标签里取 AcoustID / Chromaprint 指纹。
 fn tag_fingerprint(conn: &Connection, track_id: i64) -> Option<String> {
     let extras: String = conn
@@ -310,38 +360,18 @@ fn run_fpcalc(
         ))
     };
 
-    // 只拷贝前 size 字节（size 可能等于整份）
-    let copied = {
-        use std::io::{Read, Write};
-        let src = std::fs::File::open(path);
-        match src {
-            Ok(mut src) => match std::fs::File::create(&tmp) {
-                Ok(mut dst) => {
-                    let mut buf = vec![0u8; 1 << 20];
-                    let mut left = size;
-                    let mut ok = true;
-                    while left > 0 {
-                        let want = (buf.len() as u64).min(left) as usize;
-                        match src.read(&mut buf[..want]) {
-                            Ok(0) => break,
-                            Ok(n) => {
-                                left -= n as u64;
-                                if dst.write_all(&buf[..n]).is_err() {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                            Err(_) => {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    ok
-                }
-                Err(_) => false,
-            },
-            Err(_) => false,
+    // 只拷贝前 size 字节（size 可能等于整份）。SMB 读挂住时不能拖死 worker。
+    let src_owned = path.to_path_buf();
+    let tmp_owned = tmp.clone();
+    let copied = match crate::watchdog::run_with_timeout(
+        crate::watchdog::CONTENT_FP_TIMEOUT_SECS,
+        move || copy_prefix(&src_owned, &tmp_owned, size),
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(path = %path.display(), error = %e, "fp copy 超时，放弃这首");
+            let _ = std::fs::remove_file(&tmp);
+            return None;
         }
     };
     // 自适应并发的账本：上报这次真正搬了多少字节（拷贝失败时按 0 记，
@@ -353,15 +383,13 @@ fn run_fpcalc(
     }
     let source: &Path = if copied { &tmp } else { path };
 
-    let out = crate::hidden_command(fpcalc_bin())
-        .arg("-json")
-        .arg(source)
-        .output()
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
-        .map_err(|e| tracing::warn!(path = %path.display(), error = %e, "fpcalc 启动失败"))
-        .ok()?;
+    let mut cmd = crate::hidden_command(fpcalc_bin());
+    cmd.arg("-json").arg(source);
+    let Some(out) = output_with_timeout(&mut cmd, crate::watchdog::FP_TIMEOUT_SECS) else {
+        tracing::warn!(path = %path.display(), "fpcalc 超时，放弃这首");
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    };
     if !out.status.success() {
         tracing::warn!(
             path = %path.display(),
@@ -496,10 +524,16 @@ pub fn compute_one(
             }
             None => match tag_fingerprint(conn, id) {
                 Some(fp) => ("acoustid", fp, 0u64),
-                None => match content_fp(p) {
-                    Ok((fp, size)) => ("content", fp, size),
-                    Err(_) => ("missing", String::new(), 0),
-                },
+                None => {
+                    let p = p.to_path_buf();
+                    match crate::watchdog::run_with_timeout(
+                        crate::watchdog::CONTENT_FP_TIMEOUT_SECS,
+                        move || content_fp(&p),
+                    ) {
+                        Ok(Ok((fp, size))) => ("content", fp, size),
+                        _ => ("missing", String::new(), 0),
+                    }
+                }
             },
         },
         None => match tag_fingerprint(conn, id) {
