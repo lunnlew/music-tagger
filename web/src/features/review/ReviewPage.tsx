@@ -806,7 +806,10 @@ export function ReviewPage() {
           {overBudget && !queueFailed && (
             <div className="warnbar">
               <span>
-                {t("待复核 {n} 首，超过本批预算，自动化已暂停等待人工确认", { n: open })}
+                {t("待复核 {n} 首，当前窗口显示 {m} 条；建议先处理高风险项", {
+                  n: open,
+                  m: propQ.data?.limit ?? 0,
+                })}
               </span>
             </div>
           )}

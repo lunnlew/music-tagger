@@ -663,6 +663,7 @@ export const EN: Record<string, string> = {
   "有两个接近的候选，需人工确认": "Two candidates are too close — confirm manually",
   "写入被拦下，建议已保留": "Write blocked; the suggestion has been kept",
   "已加载 {n} / {m}": "Loaded {n} / {m}",
+  "待复核 {n} 首，当前窗口显示 {m} 条；建议先处理高风险项": "{n} pending, showing {m} in this window; handle the highest-risk items first",
   "对了": "Correct",
   "错了": "Wrong",
   "判定失败：后端不可达": "Could not record: backend unreachable",
