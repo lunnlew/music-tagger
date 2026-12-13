@@ -48,6 +48,8 @@ struct OverviewRow {
     precision: Option<f64>,
     wilson: Option<f64>,
     recall: Option<f64>,
+    album_exact: Option<f64>,
+    coverage: Option<f64>,
     accuracy: f64,
     dangerous: usize,
 }
@@ -64,6 +66,8 @@ impl OverviewRow {
             precision: stats.auto_precision,
             wilson: stats.auto_precision_wilson_lower_95,
             recall: stats.auto_recall,
+            album_exact: stats.album_exact,
+            coverage: stats.coverage,
             accuracy: stats.decision_accuracy,
             dangerous: stats.dangerous,
         }
@@ -87,6 +91,14 @@ impl OverviewRow {
             precision: (auto > 0).then(|| auto_correct as f64 / auto as f64),
             wilson: wilson_lower_95(auto_correct as u64, auto as u64),
             recall: (expected_auto > 0).then(|| auto_correct as f64 / expected_auto as f64),
+            album_exact: (train.judged_albums + holdout.judged_albums > 0).then(|| {
+                (train.auto_correct + holdout.auto_correct) as f64
+                    / (train.judged_albums + holdout.judged_albums) as f64
+            }),
+            coverage: (train.judged_albums + holdout.judged_albums > 0).then(|| {
+                (train.covered_albums + holdout.covered_albums) as f64
+                    / (train.judged_albums + holdout.judged_albums) as f64
+            }),
             accuracy: if total == 0 {
                 1.0
             } else {
@@ -98,7 +110,7 @@ impl OverviewRow {
 
     fn render(&self) -> String {
         format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.3} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.3} | {} |",
             self.label,
             self.total,
             self.pass,
@@ -108,6 +120,8 @@ impl OverviewRow {
             fmt_ratio(self.precision),
             fmt_ratio(self.wilson),
             fmt_ratio(self.recall),
+            fmt_ratio(self.album_exact),
+            fmt_ratio(self.coverage),
             self.accuracy,
             self.dangerous,
         )
@@ -119,10 +133,11 @@ fn render_overview(out: &mut String, rep: &ReplayReport) {
     writeln!(out).expect("写 String 不会失败");
     writeln!(
         out,
-        "| split | 总计 | 通过 | 失败 | auto 条数 | auto 正确 | auto precision | Wilson 95% 下界 | auto recall | 决策准确率 | dangerous |"
+        "| split | 总计 | 通过 | 失败 | auto 条数 | auto 正确 | auto precision | Wilson 95% 下界 | auto recall | album exact | coverage | 决策准确率 | dangerous |"
     )
     .expect("写 String 不会失败");
-    writeln!(out, "|---|---|---|---|---|---|---|---|---|---|---|").expect("写 String 不会失败");
+    writeln!(out, "|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+        .expect("写 String 不会失败");
     for row in [
         OverviewRow::from_stats("train", &rep.train_stats),
         OverviewRow::from_stats("holdout", &rep.holdout_stats),

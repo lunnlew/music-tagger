@@ -576,6 +576,14 @@ pub struct SplitStats {
     pub auto_precision_wilson_lower_95: Option<f64>,
     /// auto_correct / expected_auto。
     pub auto_recall: Option<f64>,
+    /// 有 ground truth（expected.release_id）的条目数（album exact / coverage 的分母）。
+    pub judged_albums: usize,
+    /// 有建议（got != none）的条目数。
+    pub covered_albums: usize,
+    /// 精确 release 被自动选中的比例：auto_correct / judged_albums。
+    pub album_exact: Option<f64>,
+    /// 至少产出一条建议（auto 或 review）的比例：covered_albums / judged_albums。
+    pub coverage: Option<f64>,
     pub decision_accuracy: f64,
     /// 危险自动采纳：expected review/none 却 auto，或 auto 选错 release。
     pub dangerous: usize,
@@ -614,6 +622,12 @@ impl SplitStats {
         if item.pass && item.expected == "auto" && item.got == "auto" {
             self.auto_correct += 1;
         }
+        if item.expected_release_id.is_some() {
+            self.judged_albums += 1;
+            if item.got != "none" {
+                self.covered_albums += 1;
+            }
+        }
         if !item.pass {
             self.failures.push(item.clone());
             if is_dangerous(item) {
@@ -628,6 +642,10 @@ impl SplitStats {
             wilson_lower_95(self.auto_correct as u64, self.auto as u64);
         self.auto_recall =
             (self.expected_auto > 0).then(|| self.auto_correct as f64 / self.expected_auto as f64);
+        self.album_exact =
+            (self.judged_albums > 0).then(|| self.auto_correct as f64 / self.judged_albums as f64);
+        self.coverage = (self.judged_albums > 0)
+            .then(|| self.covered_albums as f64 / self.judged_albums as f64);
         self.decision_accuracy = if self.total == 0 {
             1.0
         } else {
@@ -1175,6 +1193,16 @@ mod tests {
             rep.track_engine.train
         );
         assert!(rep.track_engine.train.auto_precision.is_some());
+        assert!(
+            rep.train_stats.album_exact.is_some(),
+            "album exact 应有定义：{:?}",
+            rep.train_stats.album_exact
+        );
+        assert!(
+            rep.train_stats.coverage.is_some(),
+            "coverage 应有定义：{:?}",
+            rep.train_stats.coverage
+        );
     }
 
     /// 夹具文件名（按文件名排序，与 `load_dir` 的读取顺序一致）。
