@@ -266,10 +266,10 @@
 | #1018 | 手动接受不看 `skipped` | 已提交 `b7950a8`（node test + build 通过） |
 | #1019 | 回退不还原快照中的空字段 | 已提交 `9c2ae39`（mt-server 794 测试通过） |
 | #1020 | 曲库队列条只能看 200 条 | 已提交 `b7950a8`（node test + build 通过） |
-| #1021 | 7 万首全量刮削未验证 | 待人工在真实 NAS 分层跑 |
+| #1021 | 7 万首全量刮削未验证 | **未通过**：扫描 70/s 达标；补标签首批 50 后停住，全量不可用。见 `docs/verification/nas-validate-2026-12-13.md` |
 | #1022 | 后台不自动写盘 / L1 语义 | 已提交 `9c2ae39`（L1+ 自动写库，L0 只建议） |
-| #1023 | 评估未走线上 `recognize` | 部分：逐曲口径 `692a2a3`、album exact/coverage `ffbb546`、PR/主干 eval `7d9cea3`、逐曲 coverage `b26f297`、逐曲门禁 `a04da6a`；holdout 扩样/独立字段 F1 待做 |
-| #1024 | SMB 读无超时/看门狗 | 部分：单文件读/指纹看门狗 `12288ce`、healthz 看门狗统计 `35afab3`；真实 NAS 长跑/重启策略待做 |
+| #1023 | 评估未走线上 `recognize` | 部分：逐曲口径/coverage/门禁已接；NAS 实测因补标签停住，准确率样本无效（190/200 ok 但 0 建议），不能算 95% |
+| #1024 | SMB 读无超时/看门狗 | 部分：看门狗/healthz 统计已接；NAS 实测 healthz 正确报 `["fp","tags"]` stalled，但 `watchdog.active=0`，不是读阻塞，需补 worker 级推进超时 |
 | #1025 | sidecar 写侧未接线 | 完成（待 push）：API + 单曲/批量入口 `70480a2` `be99b85`、读侧曲目级 `.mt.json`、任务化 `dea20c9`；CLI/专辑页可选 |
 | #1026 | 多碟 `disc_no` / `album_artist` | 基本完成：position `e3cd76b`、disc/album_artist `1a94b0f` `b068385`、v2 碟内曲序 `e4be460`、VA 扣分 `e7c93fd`；MB 碟号/源侧 track artist 仍受数据限制 |
 | #1027 | 写入门控 hygiene | 完成（待 push）：`extra:*` 判空 `b103f26`、changes 只记实写 `5951886`、熔断态 `a79161e`、来源可信度 `d5d36c9`、跳过原因 `4fc6b04`、batch_id `7dce4de` |
