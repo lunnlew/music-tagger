@@ -729,7 +729,7 @@ pub async fn run_server_with_hooks(
             }
             // 每个 worker 一份 governor：各自只看自己的带宽，独立收敛。
             // 共用一个 limit 等于把总并发放大一倍（实测 NAS 上补标签从 5.3 掉到 2.1 首/秒）。
-            let gov = std::sync::Arc::new(std::sync::Mutex::new(crate::iogov::IoGovernor::new(4)));
+            let gov = std::sync::Arc::new(std::sync::Mutex::new(crate::iogov::IoGovernor::new(32)));
             tracing::info!(
                 start_concurrency = 4,
                 "fingerprint worker started（并发自适应：按实测带宽调）"
@@ -1093,7 +1093,7 @@ pub async fn run_server_with_hooks(
                 .unwrap_or(12) as usize;
             // 补标签每首的网络搬运量（读头 1MB + 尾 64KB），用于自适应并发的账本
             const HEAD_TAIL_BYTES: u64 = (1024 * 1024 + 64 * 1024) as u64;
-            let gov = std::sync::Arc::new(std::sync::Mutex::new(crate::iogov::IoGovernor::new(8)));
+            let gov = std::sync::Arc::new(std::sync::Mutex::new(crate::iogov::IoGovernor::new(12)));
             let threads: usize = gov
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
