@@ -90,7 +90,7 @@ pub type AssetProvider = std::sync::Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send +
 
 use crate::routes::infra::{
     JobFlow, NON_MUSIC_RANK_SQL, beat, beats_age, is_transient_io, shutdown_signal, shutting_down,
-    spawn_job, spawn_scoped_worker, startup_recovery,
+    spawn_job, startup_recovery,
 };
 use crate::routes::jobs::{
     api_jobs_list, create_job, events, get_job, job_cancel, job_pause, job_resume,
@@ -859,35 +859,33 @@ pub async fn run_server_with_hooks(
                         );
                         None
                     } else {
-                        let results: std::sync::Mutex<Vec<(i64, fingerprint::FpBatch)>> =
-                            std::sync::Mutex::new(Vec::new());
                         mark_phase(&format!("fingerprint: batch of {} tracks", claimed.len()));
                         // 「并行算 + 串行写」：worker 只读文件算指纹（结果走 channel），
                         // 写库由**唯一**的写线程串行做 —— fp 内部零写-写竞争。
                         // 之前 8 个 worker 各自连库逐首写，实测 1 次/分钟的
                         // `database is locked`（code=5），失败重试还要重算指纹。
                         let (tx, rx) = std::sync::mpsc::channel::<fingerprint::FpOutcome>();
-                        std::thread::scope(|sc| {
-                            for k in 0..threads {
-                                let wdb = wdb_path.clone();
-                                let music = music.clone();
-                                let gov = gov.clone();
-                                let chunk: Vec<i64> =
-                                    claimed.iter().skip(k).step_by(threads).copied().collect();
-                                let tx = tx.clone();
-                                if chunk.is_empty() {
-                                    continue;
-                                }
-                                spawn_scoped_worker(sc, move || {
+                        for k in 0..threads {
+                            let wdb = wdb_path.clone();
+                            let music = music.clone();
+                            let gov = gov.clone();
+                            let chunk: Vec<i64> =
+                                claimed.iter().skip(k).step_by(threads).copied().collect();
+                            let tx = tx.clone();
+                            if chunk.is_empty() {
+                                continue;
+                            }
+                            // 不用 scope：fpcalc/metadata 任一挂住时 scope 退出要 join
+                            // 泄漏线程，worker 会永久卡在批尾。detached 线程 + 按条数
+                            // 收结果，坏文件最多拖 45s。
+                            std::thread::Builder::new()
+                                .stack_size(WORKER_STACK_BYTES)
+                                .spawn(move || {
                                     let Some(c) = worker_conn(&wdb) else {
                                         return;
                                     };
                                     for id in chunk {
                                         crate::beat("fp");
-                                        // 不再在外层套 run_with_timeout：超时线程会泄漏，
-                                        // std::thread::scope 退出时要 join 它，worker 反而
-                                        // 卡在 scope 结束处。单文件内部的 copy/metadata/
-                                        // fpcalc 各自有看门狗；整首卡住只影响这一首。
                                         let out = fingerprint::compute_one(
                                             &c,
                                             music.as_deref(),
@@ -895,59 +893,61 @@ pub async fn run_server_with_hooks(
                                             Some(&gov),
                                         );
                                         if tx.send(out).is_err() {
-                                            break; // 写线程已退出（异常收尾）
+                                            break;
                                         }
                                     }
                                 })
-                                .expect("spawn scoped worker failed");
-                            }
-                            // 串行写线程：算完多少写多少；写失败重试 3 次仍失败
-                            // 则回置 pending（保持自愈语义，不丢数据）。
-                            let wdb = wdb_path.clone();
-                            let results = &results;
-                            spawn_scoped_worker(sc, move || {
-                                let Some(c) = worker_conn(&wdb) else {
-                                    return;
+                                .expect("spawn fp compute failed");
+                        }
+                        drop(tx);
+                        // 串行写：主线程收多少写多少；写失败重试 3 次回置 pending。
+                        let results: std::sync::Mutex<Vec<(i64, fingerprint::FpBatch)>> =
+                            std::sync::Mutex::new(Vec::new());
+                        if let Some(c) = worker_conn(&wdb_path) {
+                            for _ in 0..claimed.len() {
+                                let Ok(out) = rx.recv_timeout(std::time::Duration::from_secs(45))
+                                else {
+                                    break;
                                 };
-                                for out in rx {
-                                    let mut attempt = 0;
-                                    loop {
-                                        match fingerprint::write_one(&c, &out) {
-                                            Ok(rep) => {
-                                                results
-                                                    .lock()
-                                                    .unwrap_or_else(|e| e.into_inner())
-                                                    .push((out.id, rep));
+                                let mut attempt = 0;
+                                loop {
+                                    match fingerprint::write_one(&c, &out) {
+                                        Ok(rep) => {
+                                            results
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .push((out.id, rep));
+                                            break;
+                                        }
+                                        Err(e) => {
+                                            attempt += 1;
+                                            if attempt >= 3 {
+                                                let code = match &e {
+                                                    rusqlite::Error::SqliteFailure(f, _) => {
+                                                        format!(" sqlite_code={}", f.extended_code)
+                                                    }
+                                                    _ => String::new(),
+                                                };
+                                                tracing::warn!(
+                                                    track_id = out.id,
+                                                    error = %e,
+                                                    code = %code,
+                                                    "fp write failed after retries -> pending"
+                                                );
+                                                let _ = c.execute(
+                                                    "UPDATE track SET fp_status = 'pending' WHERE id = ?1",
+                                                    params![out.id],
+                                                );
                                                 break;
                                             }
-                                            Err(e) => {
-                                                attempt += 1;
-                                                if attempt >= 3 {
-                                                    let code = match &e {
-                                                        rusqlite::Error::SqliteFailure(f, _) => {
-                                                            format!(" sqlite_code={}", f.extended_code)
-                                                        }
-                                                        _ => String::new(),
-                                                    };
-                                                    tracing::warn!(
-                                                        track_id = out.id,
-                                                        error = %e,
-                                                        code = %code,
-                                                        "fp write failed after retries -> pending"
-                                                    );
-                                                    let _ = c.execute(
-                                                        "UPDATE track SET fp_status = 'pending' WHERE id = ?1",
-                                                        params![out.id],
-                                                    );
-                                                    break;
-                                                }
-                                                std::thread::sleep(std::time::Duration::from_millis(500));
-                                            }
+                                            std::thread::sleep(std::time::Duration::from_millis(
+                                                500,
+                                            ));
                                         }
                                     }
                                 }
-                            }).expect("spawn fp writer failed");
-                        });
+                            }
+                        }
                         let mut total = fingerprint::FpBatch::default();
                         for (_, rep) in results.into_inner().unwrap_or_default() {
                             total.computed += rep.computed;

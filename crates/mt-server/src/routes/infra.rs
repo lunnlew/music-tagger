@@ -370,6 +370,7 @@ pub(crate) fn backfill_track_roots(conn: &rusqlite::Connection) -> usize {
 /// 而 CLI 的扫描线程是 64 MiB —— 这就是「CLI 不死、服务端在 NAS 扫描期间
 /// 静默死亡」的差异。Windows 上栈溢出不产生 panic/stderr/事件日志，
 /// 排查代价极高，所以把 scoped 路径也统一收口到这里。
+#[allow(dead_code)]
 pub fn spawn_scoped_worker<'scope, 'env, F, T>(
     scope: &'scope std::thread::Scope<'scope, 'env>,
     f: F,
