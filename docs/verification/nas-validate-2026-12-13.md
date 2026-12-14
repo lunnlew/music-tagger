@@ -111,3 +111,10 @@
 - tag 侧用本地 50 首 WAV 回归：tag 单独跑 50/50 完成、heartbeat 正常；fp 单独跑 50/50 content 完成；并发时复现停住，已恢复 auto 180s 轮换。
 - 全量 70k fp 预计 ~27h；已用 detached 进程（端口 8699，PID 见 `.tmp/detached-fp.pid`）持续跑 fp。
 - 全量与 200 首抽样仍未完成。
+
+## 9. fp detached compute（2026-12-14 19:xx）
+
+- 904 后再次卡住：`std::thread::scope` 等待挂住的 compute 线程。
+- 改为 detached compute + 主线程按 `claimed.len()` `recv_timeout(45s)` 收结果（`e4dd2b4`）。
+- 实测：904 → 1249（6 分钟，~1.0 首/秒），heartbeat 正常，无 stalled。
+- 剩余 69.4k，ETA 约 19h；detached 进程 PID 见 `.tmp/detached-fp.pid`。
