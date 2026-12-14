@@ -740,12 +740,10 @@ pub async fn run_server_with_hooks(
             let cap: usize = config::cached_i64("fp.threads")
                 .filter(|n| *n > 0)
                 .unwrap_or(8) as usize;
-            let threads: usize = gov
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .limit()
-                .min(cap)
-                .max(1);
+            // fp 是延迟受限的长尾任务：AIMD 收缩会把并发降到 4，实测吞吐从
+            // ~0.7 掉到 ~0.2 首/秒。这里直接按配置并发跑，不让 governor 收缩
+            // （配置上限仍由 fp.threads 控制）。
+            let threads: usize = cap.clamp(1, 32);
             // claimed / 僵尸 job 的清理已收敛到 startup_recovery（启动时同步执行）
             // 复用一条连接：原来每轮都 open_migrated（含迁移检查），
             // 实测句柄数 121→172、吞吐随轮次衰减（104→36 首/分钟）。
