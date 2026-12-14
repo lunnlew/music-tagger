@@ -118,3 +118,11 @@
 - 改为 detached compute + 主线程按 `claimed.len()` `recv_timeout(45s)` 收结果（`e4dd2b4`）。
 - 实测：904 → 1249（6 分钟，~1.0 首/秒），heartbeat 正常，无 stalled。
 - 剩余 69.4k，ETA 约 19h；detached 进程 PID 见 `.tmp/detached-fp.pid`。
+
+## 10. 修复后部分抽样（2026-12-14 19:xx）
+
+- 从已算 chromaprint + 有真实标签的曲目中取 50 首，按 10 首分批 `/api/scrape/batch`。
+- 结果：50/50 返回，`ok=45`，提案 33 条；分数 min 0.086 / median 0.970 / max 1.0。
+- 5 条失败：2 条综合分低于阈值/margin 不足，3 条 AcoustID/文本源无结果。
+- 这证明修复后匹配链路能真实产出提案；但不是最终准确率（未标注 ground truth，且只覆盖 1.5k 已处理曲目）。
+- fp 当时 1,541 chromaprint，pending 69,146，~0.7–1.0 首/秒。
