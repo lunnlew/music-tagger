@@ -102,3 +102,12 @@
 - `Z:` 变成 `Disconnected`；`net use Z: /delete` 后重连报 `System error 64: 指定的网络名不再可用`。
 - 因此无法继续全量复跑；当前代码修复（`b8576ba` 等）已提交，等 NAS 恢复后重跑。
 - 这一轮还发现并修复：fp 的 `track_path` 读的是 `library.base_dir`（旧 UNC），而 tag 用 `library_root.path`（Z:）；已统一走 `patches::resolve_path`。
+
+## 8. NAS 恢复后的复跑（2026-12-14 18:xx）
+
+- NAS 恢复：ping 2ms；重新 `net use Z: \\192.168.3.10\usbshare1` 成功。
+- 根因修复后 fp 终于产出 chromaprint：448 → 776（+328）。
+- 并发实测：起始 4 ≈0.18 首/秒；起始 16/32 ≈**0.7 首/秒**（32 是上限，未继续提升）。
+- tag 侧用本地 50 首 WAV 回归：tag 单独跑 50/50 完成、heartbeat 正常；fp 单独跑 50/50 content 完成；并发时复现停住，已恢复 auto 180s 轮换。
+- 全量 70k fp 预计 ~27h；已用 detached 进程（端口 8699，PID 见 `.tmp/detached-fp.pid`）持续跑 fp。
+- 全量与 200 首抽样仍未完成。
