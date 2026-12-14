@@ -1043,16 +1043,12 @@ pub async fn run_server_with_hooks(
             return true;
         }
         if v == "auto" {
-            // 自动调度：fp / tags / scrape **都放行**。
+            // 自动调度：fp / tags 轮换，scrape 始终放行。
             //
-            // 原来 fp 与 tags 是每 stage.slot_secs 秒轮换的，理由是「它们抢同一条
-            // 网络盘带宽」。NAS 实测否掉了这个前提：读延迟 p50 只有 126ms，瓶颈是
-            // 往返延迟不是带宽，32 线程并发能到 42.3 首/秒（单线程 6.95），
-            // 远未饱和。轮流跑等于白丢一半吞吐，还让「没指纹 → 匹配不上」
-            // 的曲目迟迟得不到指纹（实测 200 首抽样里 97 首因此匹配失败）。
-            //
-            // 真正需要独占的是**扫描**：它要持续写索引。
-            return stage == "scrape" || auto_stage() == stage || stage == "fp" || stage == "tags";
+            // 之前为了吞吐改成两者同时跑；本地 50 首 WAV 复现了「tag 写库 +
+            // fp 计算」同时进行时 worker 双双停住（DB/scope 交互），而分阶段
+            // 单独跑都能完整结束。稳定优先，恢复 180s 轮换。
+            return stage == "scrape" || auto_stage() == stage;
         }
         // 指定了具体阶段：只有它放行
         v == stage
@@ -1215,16 +1211,17 @@ pub async fn run_server_with_hooks(
                     Result<mt_tagger::ReadResult, String>,
                 )>();
                 mark_phase(&format!("read-tags: batch of {} tracks", batch.len()));
-                std::thread::scope(|sc| {
-                    for k in 0..threads {
-                        let tx = tx.clone();
-                        let gov = gov.clone();
-                        let chunk: Vec<(i64, String, String)> =
-                            batch.iter().skip(k).step_by(threads).cloned().collect();
-                        if chunk.is_empty() {
-                            continue;
-                        }
-                        spawn_scoped_worker(sc, move || {
+                for k in 0..threads {
+                    let tx = tx.clone();
+                    let gov = gov.clone();
+                    let chunk: Vec<(i64, String, String)> =
+                        batch.iter().skip(k).step_by(threads).cloned().collect();
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    std::thread::Builder::new()
+                        .stack_size(WORKER_STACK_BYTES)
+                        .spawn(move || {
                             for (id, root, rel) in chunk {
                                 let path = std::path::Path::new(&root).join(&rel);
                                 // 网络盘：先整块顺序读（快），再从内存解析
@@ -1276,209 +1273,211 @@ pub async fn run_server_with_hooks(
                                 crate::beat("tags");
                             }
                         })
-                        .expect("spawn scoped worker failed");
-                    }
-                    drop(tx);
+                        .expect("spawn tag reader failed");
+                }
+                drop(tx);
 
-                    // 先把这一批的读结果**全部收完**，再开写事务。
-                    // 之前是先 BEGIN IMMEDIATE 再 `for ... in rx`：网络盘一次读
-                    // 几秒到几十秒，写锁就跟着被占住，指纹 writer 一直等锁；
-                    // 指纹 writer 不写，fp 队列又反过来拖住读，最后两个 worker
-                    // 都停在首批（NAS 实测：tag 50 / fp 128 后双双静默）。
-                    let mut incoming: Vec<(i64, String, Result<mt_tagger::ReadResult, String>)> =
-                        Vec::new();
-                    for item in rx {
-                        incoming.push(item);
+                // 先把这一批的读结果**全部收完**，再开写事务。
+                // 之前是先 BEGIN IMMEDIATE 再 `for ... in rx`：网络盘一次读
+                // 几秒到几十秒，写锁就跟着被占住，指纹 writer 一直等锁；
+                // 指纹 writer 不写，fp 队列又反过来拖住读，最后两个 worker
+                // 都停在首批（NAS 实测：tag 50 / fp 128 后双双静默）。
+                let mut incoming: Vec<(i64, String, Result<mt_tagger::ReadResult, String>)> =
+                    Vec::new();
+                // 不再用 scope join 读线程：读超时线程会泄漏，scope 退出时
+                // 反而把 worker 卡在 join 上。按本批条数收结果，单条最多等 45s。
+                for _ in 0..total {
+                    match rx.recv_timeout(std::time::Duration::from_secs(45)) {
+                        Ok(item) => incoming.push(item),
+                        Err(_) => break,
                     }
+                }
 
-                    let Ok(conn) = mt_db::open_migrated(&wdb) else {
-                        return;
-                    };
-                    // BEGIN IMMEDIATE：这是明确的写事务。用 deferred 的话，
-                    // 事务里"先读后写"升级写锁失败会立刻返回 SQLITE_BUSY，
-                    // 而且失败被吞掉时事务会一直挂着——写锁分钟级不释放。
-                    //
-                    // 拿不到写锁时**不能直接退出 worker**：并发提高后（自适应并发、
-                    // 指纹与补标签同时跑）写锁争用会变常见，一次 SQLITE_BUSY 就把
-                    // 后台补标签永久停掉（实测 NAS 上补标签只跑了 96 首就再无进展）。
-                    // 这里退避重试，让 worker 自己活下来。
-                    let mut began = false;
-                    'retry: {
-                        for attempt in 0..6 {
-                            match conn.execute_batch("BEGIN IMMEDIATE") {
-                                Ok(()) => {
-                                    began = true;
-                                    break 'retry;
-                                }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        error = %e,
-                                        attempt,
-                                        "tag backfill: BEGIN 失败，退避重试"
-                                    );
-                                    std::thread::sleep(std::time::Duration::from_millis(
-                                        500 * (attempt as u64 + 1),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    if !began {
-                        tracing::warn!("tag backfill: 连续拿不到写锁，本轮放弃（下一轮再来）");
-                        return;
-                    }
-                    let mut tx_broken = false;
-                    let mut transient = 0usize;
-                    // Q20：事务里同步 tag 行，事务提交后逐条补建标签级版本。
-                    // save_version_with_snapshot 内部会开事务，不能嵌在 BEGIN IMMEDIATE 里。
-                    let mut versioned: Vec<(i64, mt_core::TagSet)> = Vec::new();
-                    for (id, rel, parsed) in incoming {
-                        match parsed {
-                            Ok(r) => {
-                                // 扫描入库时为了 SMB 性能不 stat（`fetch_metadata=false`），
-                                // `track.file_size` 因此恒为 0。重复文件页按大小算
-                                // 「建议保留 / 可回收」会给出相反结论，所以在这里补一次：
-                                // 补标签本来就要打开这个文件读头尾，stat 几乎不增加成本，
-                                // 也不会把「每文件一次往返」加回目录遍历。
-                                crate::scanim::backfill_file_meta(&conn, &batch, id, &rel);
-                                if r.duration_sec > 0 {
-                                    // 不用 `AND duration_sec = 0`：时长是**从文件量出来的**，
-                                    // 文件里的值永远比库里旧值可信。历史版本写错过一批
-                                    // （434 首里 175 首都是 157 秒），复检重读时必须能覆盖，
-                                    // 否则错误值永远修不掉。
-                                    let _ = conn.execute(
-                                        "UPDATE track SET duration_sec = ?2 WHERE id = ?1",
-                                        params![id, r.duration_sec],
-                                    );
-                                }
-                                // 文件读成功、但文件里**本来就没有内嵌标签**（网易云 wma 这类：
-                                // ASF 的 Content Description 长度全为 0）。
-                                // 处理方式：保留文件名推断出来的标题/专辑，另记一个**准确**的
-                                // 标记 NoEmbeddedTags（不是「不可读」——文件是好的，只是没标签），
-                                // 并清掉历史上误标的 UnreadableFormat。
-                                // 必须落库：否则这些曲目永远满足批次条件，worker 会反复重读
-                                // 同一批（实测卡在第 96 首不动）。
-                                if r.tags == mt_core::TagSet::default() {
-                                    let mut t = crate::scanim::inferred_tags(&rel);
-                                    t.extras.remove("UnreadableFormat");
-                                    t.extras.insert(
-                                        "NoEmbeddedTags".to_string(),
-                                        "文件没有内嵌标签（标签来自文件名）".to_string(),
-                                    );
-                                    let _ = crate::scanim::upsert_tag(&conn, id, &t);
-                                    written += 1;
-                                    continue;
-                                }
-                                let needs_version =
-                                    crate::scanim::should_backfill_tag(&conn, id, &r.tags)
-                                        .unwrap_or(false);
-                                if crate::scanim::upsert_tag(&conn, id, &r.tags).is_ok() {
-                                    written += 1;
-                                    if needs_version {
-                                        // 真实标签补进库 = 一次标签级变更，必须能回退（Q20）
-                                        versioned.push((id, r.tags.clone()));
-                                    }
-                                }
+                let Ok(conn) = mt_db::open_migrated(&wdb) else {
+                    return;
+                };
+                // BEGIN IMMEDIATE：这是明确的写事务。用 deferred 的话，
+                // 事务里"先读后写"升级写锁失败会立刻返回 SQLITE_BUSY，
+                // 而且失败被吞掉时事务会一直挂着——写锁分钟级不释放。
+                //
+                // 拿不到写锁时**不能直接退出 worker**：并发提高后（自适应并发、
+                // 指纹与补标签同时跑）写锁争用会变常见，一次 SQLITE_BUSY 就把
+                // 后台补标签永久停掉（实测 NAS 上补标签只跑了 96 首就再无进展）。
+                // 这里退避重试，让 worker 自己活下来。
+                let mut began = false;
+                'retry: {
+                    for attempt in 0..6 {
+                        match conn.execute_batch("BEGIN IMMEDIATE") {
+                            Ok(()) => {
+                                began = true;
+                                break 'retry;
                             }
                             Err(e) => {
-                                // 网络盘瞬断不能当损坏处理：打标记会永久放弃这些曲目
-                                if is_transient_io(&e) {
-                                    transient += 1;
-                                    if transient <= 3 {
-                                        tracing::warn!(
-                                            track_id = id, rel = %rel, error = %e,
-                                            "tag backfill: 瞬态读取失败，保留待办"
-                                        );
-                                    }
-                                    continue;
-                                }
-                                // 读不出：用推断标签兜底并打标记，下轮不再重读
-                                //
-                                // 但「格式本身没有解析器」（`.tak` 这类只入库的格式）
-                                // 不是文件损坏：按 NoEmbeddedTags 处理，让文件名推断的
-                                // 结果正常参与后续匹配，而不是永久标记成不可读。
-                                let ext = std::path::Path::new(&rel)
-                                    .extension()
-                                    .and_then(|e| e.to_str())
-                                    .unwrap_or("");
-                                if !mt_tagger::formats::ext_is_readable(ext) {
-                                    let mut t = crate::scanim::inferred_tags(&rel);
-                                    t.extras.remove("UnreadableFormat");
-                                    t.extras.insert(
-                                        "NoEmbeddedTags".to_string(),
-                                        "格式没有标签解析器（标签来自文件名）".to_string(),
-                                    );
-                                    let _ = crate::scanim::upsert_tag(&conn, id, &t);
-                                    written += 1;
-                                    continue;
-                                }
-                                if bad < 3 {
-                                    tracing::warn!(
-                                        track_id = id,
-                                        rel = %rel,
-                                        error = %e,
-                                        "tag backfill read failed"
-                                    );
-                                    bad += 1;
-                                }
+                                tracing::warn!(
+                                    error = %e,
+                                    attempt,
+                                    "tag backfill: BEGIN 失败，退避重试"
+                                );
+                                std::thread::sleep(std::time::Duration::from_millis(
+                                    500 * (attempt as u64 + 1),
+                                ));
+                            }
+                        }
+                    }
+                }
+                if !began {
+                    tracing::warn!("tag backfill: 连续拿不到写锁，本轮放弃（下一轮再来）");
+                    return;
+                }
+                let mut tx_broken = false;
+                let mut transient = 0usize;
+                // Q20：事务里同步 tag 行，事务提交后逐条补建标签级版本。
+                // save_version_with_snapshot 内部会开事务，不能嵌在 BEGIN IMMEDIATE 里。
+                let mut versioned: Vec<(i64, mt_core::TagSet)> = Vec::new();
+                for (id, rel, parsed) in incoming {
+                    match parsed {
+                        Ok(r) => {
+                            // 扫描入库时为了 SMB 性能不 stat（`fetch_metadata=false`），
+                            // `track.file_size` 因此恒为 0。重复文件页按大小算
+                            // 「建议保留 / 可回收」会给出相反结论，所以在这里补一次：
+                            // 补标签本来就要打开这个文件读头尾，stat 几乎不增加成本，
+                            // 也不会把「每文件一次往返」加回目录遍历。
+                            crate::scanim::backfill_file_meta(&conn, &batch, id, &rel);
+                            if r.duration_sec > 0 {
+                                // 不用 `AND duration_sec = 0`：时长是**从文件量出来的**，
+                                // 文件里的值永远比库里旧值可信。历史版本写错过一批
+                                // （434 首里 175 首都是 157 秒），复检重读时必须能覆盖，
+                                // 否则错误值永远修不掉。
+                                let _ = conn.execute(
+                                    "UPDATE track SET duration_sec = ?2 WHERE id = ?1",
+                                    params![id, r.duration_sec],
+                                );
+                            }
+                            // 文件读成功、但文件里**本来就没有内嵌标签**（网易云 wma 这类：
+                            // ASF 的 Content Description 长度全为 0）。
+                            // 处理方式：保留文件名推断出来的标题/专辑，另记一个**准确**的
+                            // 标记 NoEmbeddedTags（不是「不可读」——文件是好的，只是没标签），
+                            // 并清掉历史上误标的 UnreadableFormat。
+                            // 必须落库：否则这些曲目永远满足批次条件，worker 会反复重读
+                            // 同一批（实测卡在第 96 首不动）。
+                            if r.tags == mt_core::TagSet::default() {
                                 let mut t = crate::scanim::inferred_tags(&rel);
-                                t.extras.insert("UnreadableFormat".to_string(), e);
+                                t.extras.remove("UnreadableFormat");
+                                t.extras.insert(
+                                    "NoEmbeddedTags".to_string(),
+                                    "文件没有内嵌标签（标签来自文件名）".to_string(),
+                                );
                                 let _ = crate::scanim::upsert_tag(&conn, id, &t);
-                                skip.insert(id);
+                                written += 1;
+                                continue;
+                            }
+                            let needs_version =
+                                crate::scanim::should_backfill_tag(&conn, id, &r.tags)
+                                    .unwrap_or(false);
+                            if crate::scanim::upsert_tag(&conn, id, &r.tags).is_ok() {
+                                written += 1;
+                                if needs_version {
+                                    // 真实标签补进库 = 一次标签级变更，必须能回退（Q20）
+                                    versioned.push((id, r.tags.clone()));
+                                }
                             }
                         }
-                        if (written + bad).is_multiple_of(50) {
-                            tracing::info!(
-                                written,
-                                bad,
-                                transient,
-                                "tag backfill: progress（逐批可见，避免整批静默）"
-                            );
-                            // COMMIT 失败必须 ROLLBACK：失败后事务仍处于活跃状态，
-                            // 继续 BEGIN 会失败、事务无限膨胀、写锁永不释放。
-                            if let Err(e) = conn.execute_batch("COMMIT") {
-                                tracing::warn!(error = %e, "tag backfill: COMMIT 失败，回滚");
-                                let _ = conn.execute_batch("ROLLBACK");
-                                tx_broken = true;
-                                break;
+                        Err(e) => {
+                            // 网络盘瞬断不能当损坏处理：打标记会永久放弃这些曲目
+                            if is_transient_io(&e) {
+                                transient += 1;
+                                if transient <= 3 {
+                                    tracing::warn!(
+                                        track_id = id, rel = %rel, error = %e,
+                                        "tag backfill: 瞬态读取失败，保留待办"
+                                    );
+                                }
+                                continue;
                             }
-                            tracing::debug!(written, bad, "tag backfill: COMMIT 完成");
-                            // 版本在事务外补建（Q20）：**一批一个 commit**，
-                            // N 条标签级版本挂在同一个 commit 下（§21.1）。
-                            let items: Vec<(i64, mt_core::TagSet)> = std::mem::take(&mut versioned);
-                            tracing::debug!(count = items.len(), "tag backfill: 版本补建开始");
-                            if let Err(e) =
-                                crate::scanim::record_backfill_versions(&conn, &items, None)
-                            {
-                                tracing::warn!(count = items.len(), error = %e, "tag backfill: 标签级版本补建失败");
+                            // 读不出：用推断标签兜底并打标记，下轮不再重读
+                            //
+                            // 但「格式本身没有解析器」（`.tak` 这类只入库的格式）
+                            // 不是文件损坏：按 NoEmbeddedTags 处理，让文件名推断的
+                            // 结果正常参与后续匹配，而不是永久标记成不可读。
+                            let ext = std::path::Path::new(&rel)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("");
+                            if !mt_tagger::formats::ext_is_readable(ext) {
+                                let mut t = crate::scanim::inferred_tags(&rel);
+                                t.extras.remove("UnreadableFormat");
+                                t.extras.insert(
+                                    "NoEmbeddedTags".to_string(),
+                                    "格式没有标签解析器（标签来自文件名）".to_string(),
+                                );
+                                let _ = crate::scanim::upsert_tag(&conn, id, &t);
+                                written += 1;
+                                continue;
                             }
-                            tracing::debug!(count = items.len(), "tag backfill: 版本补建完成");
-                            // 公平性：tag 每 50 条 COMMIT 后立刻 BEGIN，指纹 writer 会
-                            // 一直抢不到写锁（NAS 实测 fp 从 256 后完全不动）。让出一个
-                            // 短窗口，让排队的 fp writer 先写。
-                            std::thread::sleep(std::time::Duration::from_millis(100));
-                            tracing::debug!("tag backfill: 重新 BEGIN");
-                            if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
-                                tracing::warn!(error = %e, "tag backfill: 重新 BEGIN 失败");
-                                tx_broken = true;
-                                break;
+                            if bad < 3 {
+                                tracing::warn!(
+                                    track_id = id,
+                                    rel = %rel,
+                                    error = %e,
+                                    "tag backfill read failed"
+                                );
+                                bad += 1;
                             }
-                            tracing::debug!("tag backfill: BEGIN 完成");
+                            let mut t = crate::scanim::inferred_tags(&rel);
+                            t.extras.insert("UnreadableFormat".to_string(), e);
+                            let _ = crate::scanim::upsert_tag(&conn, id, &t);
+                            skip.insert(id);
                         }
                     }
-                    if !tx_broken && let Err(e) = conn.execute_batch("COMMIT") {
-                        tracing::warn!(error = %e, "tag backfill: 收尾 COMMIT 失败，回滚");
-                        let _ = conn.execute_batch("ROLLBACK");
-                    }
-                    if !tx_broken {
-                        // 收尾批次同样**一个 commit**（§21.1）
+                    if (written + bad).is_multiple_of(50) {
+                        tracing::info!(
+                            written,
+                            bad,
+                            transient,
+                            "tag backfill: progress（逐批可见，避免整批静默）"
+                        );
+                        // COMMIT 失败必须 ROLLBACK：失败后事务仍处于活跃状态，
+                        // 继续 BEGIN 会失败、事务无限膨胀、写锁永不释放。
+                        if let Err(e) = conn.execute_batch("COMMIT") {
+                            tracing::warn!(error = %e, "tag backfill: COMMIT 失败，回滚");
+                            let _ = conn.execute_batch("ROLLBACK");
+                            tx_broken = true;
+                            break;
+                        }
+                        tracing::debug!(written, bad, "tag backfill: COMMIT 完成");
+                        // 版本在事务外补建（Q20）：**一批一个 commit**，
+                        // N 条标签级版本挂在同一个 commit 下（§21.1）。
                         let items: Vec<(i64, mt_core::TagSet)> = std::mem::take(&mut versioned);
+                        tracing::debug!(count = items.len(), "tag backfill: 版本补建开始");
                         if let Err(e) = crate::scanim::record_backfill_versions(&conn, &items, None)
                         {
                             tracing::warn!(count = items.len(), error = %e, "tag backfill: 标签级版本补建失败");
                         }
+                        tracing::debug!(count = items.len(), "tag backfill: 版本补建完成");
+                        // 公平性：tag 每 50 条 COMMIT 后立刻 BEGIN，指纹 writer 会
+                        // 一直抢不到写锁（NAS 实测 fp 从 256 后完全不动）。让出一个
+                        // 短窗口，让排队的 fp writer 先写。
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        tracing::debug!("tag backfill: 重新 BEGIN");
+                        if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
+                            tracing::warn!(error = %e, "tag backfill: 重新 BEGIN 失败");
+                            tx_broken = true;
+                            break;
+                        }
+                        tracing::debug!("tag backfill: BEGIN 完成");
                     }
-                });
+                }
+                if !tx_broken && let Err(e) = conn.execute_batch("COMMIT") {
+                    tracing::warn!(error = %e, "tag backfill: 收尾 COMMIT 失败，回滚");
+                    let _ = conn.execute_batch("ROLLBACK");
+                }
+                if !tx_broken {
+                    // 收尾批次同样**一个 commit**（§21.1）
+                    let items: Vec<(i64, mt_core::TagSet)> = std::mem::take(&mut versioned);
+                    if let Err(e) = crate::scanim::record_backfill_versions(&conn, &items, None) {
+                        tracing::warn!(count = items.len(), error = %e, "tag backfill: 标签级版本补建失败");
+                    }
+                }
                 tracing::info!(
                     total,
                     written,
