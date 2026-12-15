@@ -205,6 +205,12 @@
 | R175 | `web/e2e/specs/settings.spec.ts` invalid-number 断言（#1067 判决残余 2） | settings invalid-number 只断言 `auto-cfg-msg` 可见与配置真值不变，未断言提示文案/请求体；PUT 被桩 400，未触达服务端对 `99:99-not-a-time` 的真实校验。 | 既有测试形状；服务端校验另有单测。按 `verification.md` §7 记清单、不开单。 | 有人改配置校验提示或补设置页错误文案断言时 |
 | R176 | 全量 e2e 共享一次性 server 的顺序依赖（#1067 判决残余 3） | 全量 suite 共享同一临时 server：同一 server 二次运行 organize 副本时 `conflict-skip` 在 apply 后 rel_path 未变超时；全新 server 首跑 168/168 通过，第二次依赖执行顺序/残留曲目。 | 测试基建限制（fixtures 约定一次性 server）；单 spec 独立跑与全新 server 全量均通过。按 `verification.md` §7 记清单、不开单。 | 有人改 e2e 基建为 per-spec 隔离或重跑全量于同一 server 时 |
 | R177 | `web/e2e/specs/organize-history.spec.ts` 模板切换重取（#1067 判决残余 4） | helper 不一致时把模板改带空格再切回，依赖 React Query 默认 `staleTime=0`/`refetchOnMount`；每次不一致多发 2 次全局 plan 请求；默认值或输入行为变更会使 helper 失效。 | 测试机制；默认值下实测有效、确定性用例验证过（删切换即超时）。按 `verification.md` §7 记清单、不开单。 | 有人改 React Query 默认 staleTime/refetchOnMount 或 organize 模板输入行为时 |
+| R178 | `scripts/nas-soak.ps1` 无自动回归 smoke（#1069 判决残余 1） | 长跑观察脚本没有固化的自动回归：短 smoke 靠手工/验证者执行；建议补一条启动-断言（CSV 行/退出码/端口释放/fixtures 不变）-清理的 smoke 脚本。 | 内部工具测试形状；本次由独立验证手工跑通 smoke 与失败路径。按 `verification.md` §7 记清单、不开单。 | 有人改 nas-soak 脚本或补脚本 smoke 测试时 |
+| R179 | `scripts/nas-soak.ps1` 的 Ctrl+C 提前停止（#1069 判决残余 2） | Ctrl+C 中途停止未实测；仅依赖 PowerShell `finally` 的常规清理语义（停 server、打摘要）。 | 交互式中断路径；到时停止与失败清理已验证。按 `verification.md` §7 记清单、不开单。 | 有人改脚本循环/清理逻辑或长跑中途需手动停时 |
+| R180 | `scripts/nas-soak.ps1` 的 8–24h 长跑与 7 万首 counts（#1069 判决残余 3） | 8–24h 真实 NAS 长跑未真跑；counts 对 7 万首大库的耗时/30s 超时行为未验（脚本 counts 采样超时容忍并留空）。 | 环境/时长限制；脚本正是为人工长跑准备。按 `verification.md` §7 记清单、不开单。 | 人工在真实 NAS 跑 8–24h（#1024/#1021）时 |
+| R181 | `scripts/nas-soak.ps1` 路径含空格/中文（#1069 判决残余 4） | `Start-Process -ArgumentList` 数组未给参数加引号；`-MusicDir`/`-DataDir` 含空格时可能被服务端拆成多个参数（本次路径无空格未覆盖）。 | 边界输入；常见仓库/临时路径无空格即可用。按 `verification.md` §7 记清单、不开单。 | 有人用含空格的 NAS/目录路径运行脚本或改启动参数时 |
+| R182 | `scripts/nas-soak.ps1` 的 `-KeepServer` 清理（#1069 判决残余 5） | `-KeepServer` 保留服务，但 finally 仍删除 cookies.txt/resp/req；续用会话需重新登录。 | 调试便利性取舍；重新登录即可。按 `verification.md` §7 记清单、不开单。 | 有人依赖 KeepServer 保持已登录会话时 |
+
 
 
 
