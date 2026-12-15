@@ -191,6 +191,10 @@
 | R160 | `web/e2e/specs/settings-library-root.spec.ts` 的根目录添加断言（#1057 判决残余 1） | 根目录对话框添加只断言对话框文本出现 `/picked/dialog`，未查 `/api/libraries` 根列表；RootsDialog 网络失败会本机兜底提交，测试仍绿但未持久化。 | 纯测试形状缺口，行为在正常网络下正确。补它应在添加后用 `api` 断言根已落库。按 `verification.md` §7 记清单、不开单（避免残余自增殖）。 | 有人改 RootsDialog 的网络失败兜底或补设置页根目录 e2e 时 |
 | R161 | `web/e2e/specs/settings-library-root.spec.ts` 的 dialog 参数断言（#1057 判决残余 2） | dialog `options` 只断言 `directory=true` / `multiple=false`，未断言 `title` 与 `defaultPath`（当前值应回填到选择器初始路径）；省略 defaultPath 不会被发现。 | 纯测试形状缺口，`pickDirectory` 单测已覆盖参数传递。按 `verification.md` §7 记清单、不开单。 | 有人改 `pickDirectory` 参数或补选择器参数测试时 |
 | R162 | `web/e2e/specs/settings-library-root.spec.ts` 的浏览器降级覆盖（#1057 判决残余 3） | 浏览器无 Tauri 降级只覆盖新建库入口；根行与 RootsDialog 的无 Tauri 分支未覆盖（issue 验收只要求新建库，属范围外）。 | 纯测试覆盖缺口；三处共用 `pickDirectory`，组件回填路径已各自覆盖 Tauri 分支。按 `verification.md` §7 记清单、不开单。 | 有人改根行/RootsDialog 的浏览器降级分支或补覆盖时 |
+| R163 | `web/src/features/jobs/JobsPage.tsx` 停滞告警的失败/陈旧分支（#1059 判决残余 1） | deep healthz 网络错误/超时（`retry:0`）时不显示告警也不提示；恢复前最多 15s 静默；查询失败期间 React Query 可能保留旧 data，旧停滞告警会继续显示。行为合理但未测试。 | 健康检查失败属既有网络错误态；任务页其它接口错误已有提示，告警只是附加观测。按 `verification.md` §7 记清单、不开单。 | 有人改 healthz 轮询失败策略或补任务页错误态测试时 |
+| R164 | `web/src/api/client.ts` 的 `apiJsonWithStatus` 边界（#1059 判决残余 2） | 非 JSON 响应（200 非 JSON 返回 unknown 不显示；非 2xx 非 JSON 抛 ApiError）与网络错误传播没有直接单测；靠 e2e 的 JSON 路径与代码核对。 | 纯测试形状缺口；实现里只有 `!ok && data===null` 才抛，网络错误自然抛出。按 `verification.md` §7 记清单、不开单。 | 有人复用 `apiJsonWithStatus` 于其它接口或改 client 请求层时 |
+| R165 | `web/e2e/specs/jobs-stall.spec.ts` 的窄屏/长列表（#1059 判决残余 3） | banner 用 `stalled.join(", ")` 展示，未测长列表换行/溢出或窄屏；worker 名来自服务端固定集合（fp/tags/scrape/watchdog）。 | 风险低；现有 `.err-banner` 为 flex + 文本自动换行。按 `verification.md` §7 记清单、不开单。 | 有人加 worker 名或做响应式回归时 |
+
 
 
 
