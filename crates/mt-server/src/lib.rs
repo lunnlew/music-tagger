@@ -749,11 +749,17 @@ pub async fn run_server_with_hooks(
             // 实测句柄数 121→172、吞吐随轮次衰减（104→36 首/分钟）。
             // 30 秒 busy_timeout：这个连接负责「抢占」（UPDATE ... RETURNING），
             // 是长事务 + 大量行锁；默认 5 秒会让它自己撞上扫描的写事务。
-            let fp_conn = match worker_conn(&wdb_path) {
-                Some(c) => c,
-                None => {
-                    tracing::warn!("fingerprint worker: 无法打开数据库");
+            let fp_conn = loop {
+                if shutting_down() {
+                    tracing::info!("fingerprint worker: 收到退出信号，收尾");
                     return;
+                }
+                match worker_conn(&wdb_path) {
+                    Some(c) => break c,
+                    None => {
+                        tracing::warn!("fingerprint worker: 无法打开数据库，稍后重试");
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                    }
                 }
             };
             // 目录可达性每轮重判：共享盘可能中途掉线，而掉线时每首都会"读不到"
@@ -879,8 +885,14 @@ pub async fn run_server_with_hooks(
                             std::thread::Builder::new()
                                 .stack_size(WORKER_STACK_BYTES)
                                 .spawn(move || {
-                                    let Some(c) = worker_conn(&wdb) else {
-                                        return;
+                                    let c = loop {
+                                        if let Some(c) = worker_conn(&wdb) {
+                                            break c;
+                                        }
+                                        if shutting_down() {
+                                            return;
+                                        }
+                                        std::thread::sleep(std::time::Duration::from_secs(1));
                                     };
                                     for id in chunk {
                                         crate::beat("fp");
@@ -1286,13 +1298,17 @@ pub async fn run_server_with_hooks(
                 // 反而把 worker 卡在 join 上。按本批条数收结果，单条最多等 45s。
                 for _ in 0..total {
                     match rx.recv_timeout(std::time::Duration::from_secs(45)) {
-                        Ok(item) => incoming.push(item),
+                        Ok(item) => {
+                            incoming.push(item);
+                            crate::beat("tags");
+                        }
                         Err(_) => break,
                     }
                 }
-
                 let Ok(conn) = mt_db::open_migrated(&wdb) else {
-                    return;
+                    tracing::warn!("tag backfill: 打开写连接失败，稍后重试");
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    continue;
                 };
                 // BEGIN IMMEDIATE：这是明确的写事务。用 deferred 的话，
                 // 事务里"先读后写"升级写锁失败会立刻返回 SQLITE_BUSY，
@@ -1325,7 +1341,8 @@ pub async fn run_server_with_hooks(
                 }
                 if !began {
                     tracing::warn!("tag backfill: 连续拿不到写锁，本轮放弃（下一轮再来）");
-                    return;
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    continue;
                 }
                 let mut tx_broken = false;
                 let mut transient = 0usize;
@@ -1333,6 +1350,7 @@ pub async fn run_server_with_hooks(
                 // save_version_with_snapshot 内部会开事务，不能嵌在 BEGIN IMMEDIATE 里。
                 let mut versioned: Vec<(i64, mt_core::TagSet)> = Vec::new();
                 for (id, rel, parsed) in incoming {
+                    crate::beat("tags");
                     match parsed {
                         Ok(r) => {
                             // 扫描入库时为了 SMB 性能不 stat（`fetch_metadata=false`），
@@ -1427,7 +1445,7 @@ pub async fn run_server_with_hooks(
                             skip.insert(id);
                         }
                     }
-                    if (written + bad).is_multiple_of(50) {
+                    if written + bad > 0 && (written + bad).is_multiple_of(50) {
                         tracing::info!(
                             written,
                             bad,
@@ -1476,12 +1494,18 @@ pub async fn run_server_with_hooks(
                         tracing::warn!(count = items.len(), error = %e, "tag backfill: 标签级版本补建失败");
                     }
                 }
+                // 注意：同一表达里两次 gov.lock() 会自锁死（guard 临时量活到语句结束）——
+                // 曾让 tag worker 在首批完成后永久卡在这里（#1065）。
+                let (concurrency, observed_bps) = {
+                    let mut g = gov.lock().unwrap_or_else(|e| e.into_inner());
+                    (g.limit(), g.observed_bps())
+                };
                 tracing::info!(
                     total,
                     written,
                     bad,
-                    concurrency = gov.lock().unwrap_or_else(|e| e.into_inner()).limit(),
-                    observed_bps = gov.lock().unwrap_or_else(|e| e.into_inner()).observed_bps(),
+                    concurrency,
+                    observed_bps,
                     "tag backfill batch（并发自适应）"
                 );
                 // 批间也让一次写锁，避免长期占着 BEGIN 把 fp writer 饿死。

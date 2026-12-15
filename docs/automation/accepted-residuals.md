@@ -198,6 +198,10 @@
 | R167 | `crates/mt-server/src/routes/library.rs` counts 缓存并发写回（#1061 判决残余 2） | 失效与并发 counts GET 存在 TOCTOU：扫描期间前端每 3s 刷新 counts，若某 GET 在失效前开始、失效后才 `counts_cache_store`，会把旧值写回并存活 3s；完成时前端只重取一次，大库慢查询下理论上仍可停在 0。 | 并发窗口窄（counts 实测 1.3s @70k；失效发生在终态落库前），未确定性复现。修法：缓存加 generation/epoch，store 时校验（可作为后续产品切片）。按 `verification.md` §7 记清单、不开单。 | 大库扫描后仍偶发 0，或有人补缓存并发测试时（可开产品单修 epoch）（已由 #1063 epoch 修复，2026-12-16） |
 | R168 | `crates/mt-server/src/routes/scan.rs` 的 panic/JobGuard 兜底路径（#1061 判决残余 3） | panic 或 JobGuard 兜底失败不经过显式失效，旧缓存最多保留 3s TTL（issue「所有早退路径」的字面覆盖缺口，故障路径、概率低）。 | 故障路径，3s TTL 自愈；补它需在 JobGuard drop 或统一终态层失效，收益低。按 `verification.md` §7 记清单、不开单。 | 有人改 JobGuard/任务终态统一层时 |
 | R169 | `crates/mt-server/src/routes/library.rs` 的 handler 级缓存测试（#1063 判决残余） | 新单测仍只覆盖缓存 helper，未走 `api_library_counts`：若 handler 改成在 store 前才取 epoch（或忘记传捕获 epoch），旧值写回 bug 会复现而单测仍全绿。行为当下正确（handler 在 cache miss 后、查库前取 epoch 并传入 store）；第 2 轮独立验证确认该路径。 | 纯测试形状缺口；补它需 handler 级延迟注入/并发测试或可注入查询钩子。按 `verification.md` §7 记清单、不开单（避免残余自增殖）。 | 有人改 api_library_counts 的 epoch 捕获/store 顺序时 |
+| R171 | `crates/mt-server/src/lib.rs` tag worker 活性回归（#1065 判决残余 1） | 缺少 tag worker 活性自动回归：恢复批次日志双重 `gov.lock()` 死锁后，现有 ctest 与 e2e 仍全绿，只有手工 healthz/DB 探针能发现（tags 心跳停涨、pending 不降）。 | 测试形状缺口；修复行为已由独立验证用 3 spec + healthz/pending 探针证明。补它需要 worker 级可测性（抽出锁取值/日志或可注入 governor）或新增 e2e 断言健康心跳。按 `verification.md` §7 记清单、不开单（避免残余自增殖）。 | 有人再改 tag worker 循环/日志字段或补 worker 活性测试时 |
+| R172 | 全仓同类「同表达式双重加锁」防护（#1065 判决残余 2） | 全仓单行扫描未发现其它同表达式两次 `.lock()`，`gov.lock()` 站点均已单独取锁；但没有 clippy/lint 规则防止再犯（如 tracing 字段里两次 lock）。 | 守卫/规则缺口；代码当前无同类问题。按 `verification.md` §7 记清单、不开单。 | 有人补 extensible lint/clippy 规则或新增 governor 日志字段时 |
+| R173 | `health.stale_secs` 配得过小时的空闲假 stalled（#1065 判决残余 3） | 若把 `health.stale_secs` 配成 <5s，tag worker 空库轮询（5s sleep）与写锁退避（最长 ~10.5s）期间无 beat，会假报 stalled；默认 120s 下无影响。 | 配置边界；正常配置（≥30s）不受影响。按 `verification.md` §7 记清单、不开单。 | 有人调低 `health.stale_secs` 到个位数或改空闲轮询周期时 |
+
 
 
 
