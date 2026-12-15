@@ -195,8 +195,10 @@
 | R164 | `web/src/api/client.ts` 的 `apiJsonWithStatus` 边界（#1059 判决残余 2） | 非 JSON 响应（200 非 JSON 返回 unknown 不显示；非 2xx 非 JSON 抛 ApiError）与网络错误传播没有直接单测；靠 e2e 的 JSON 路径与代码核对。 | 纯测试形状缺口；实现里只有 `!ok && data===null` 才抛，网络错误自然抛出。按 `verification.md` §7 记清单、不开单。 | 有人复用 `apiJsonWithStatus` 于其它接口或改 client 请求层时 |
 | R165 | `web/e2e/specs/jobs-stall.spec.ts` 的窄屏/长列表（#1059 判决残余 3） | banner 用 `stalled.join(", ")` 展示，未测长列表换行/溢出或窄屏；worker 名来自服务端固定集合（fp/tags/scrape/watchdog）。 | 风险低；现有 `.err-banner` 为 flex + 文本自动换行。按 `verification.md` §7 记清单、不开单。 | 有人加 worker 名或做响应式回归时 |
 | R166 | `crates/mt-server/src/routes/scan.rs` 的 counts 缓存失效调用点（#1061 判决残余 1） | 新增 Rust 单测只测 helper（`counts_cache_invalidate` / `clear`），不覆盖 scan 各终态调用点；取消/失败/早退/无 library_id 分支无自动化测试（done + 带 library_id 由 `jobs-async:35` e2e 覆盖）。 | 测试形状缺口；行为已由独立验证用 API 场景覆盖（lib 级、无 lib 级 done 后立即 GET 新值）。补它需扫描任务级测试或 e2e 变体。按 `verification.md` §7 记清单、不开单。 | 有人改 scan 终态/失效调用或补扫描任务级测试时 |
-| R167 | `crates/mt-server/src/routes/library.rs` counts 缓存并发写回（#1061 判决残余 2） | 失效与并发 counts GET 存在 TOCTOU：扫描期间前端每 3s 刷新 counts，若某 GET 在失效前开始、失效后才 `counts_cache_store`，会把旧值写回并存活 3s；完成时前端只重取一次，大库慢查询下理论上仍可停在 0。 | 并发窗口窄（counts 实测 1.3s @70k；失效发生在终态落库前），未确定性复现。修法：缓存加 generation/epoch，store 时校验（可作为后续产品切片）。按 `verification.md` §7 记清单、不开单。 | 大库扫描后仍偶发 0，或有人补缓存并发测试时（可开产品单修 epoch） |
+| R167 | `crates/mt-server/src/routes/library.rs` counts 缓存并发写回（#1061 判决残余 2） | 失效与并发 counts GET 存在 TOCTOU：扫描期间前端每 3s 刷新 counts，若某 GET 在失效前开始、失效后才 `counts_cache_store`，会把旧值写回并存活 3s；完成时前端只重取一次，大库慢查询下理论上仍可停在 0。 | 并发窗口窄（counts 实测 1.3s @70k；失效发生在终态落库前），未确定性复现。修法：缓存加 generation/epoch，store 时校验（可作为后续产品切片）。按 `verification.md` §7 记清单、不开单。 | 大库扫描后仍偶发 0，或有人补缓存并发测试时（可开产品单修 epoch）（已由 #1063 epoch 修复，2026-12-16） |
 | R168 | `crates/mt-server/src/routes/scan.rs` 的 panic/JobGuard 兜底路径（#1061 判决残余 3） | panic 或 JobGuard 兜底失败不经过显式失效，旧缓存最多保留 3s TTL（issue「所有早退路径」的字面覆盖缺口，故障路径、概率低）。 | 故障路径，3s TTL 自愈；补它需在 JobGuard drop 或统一终态层失效，收益低。按 `verification.md` §7 记清单、不开单。 | 有人改 JobGuard/任务终态统一层时 |
+| R169 | `crates/mt-server/src/routes/library.rs` 的 handler 级缓存测试（#1063 判决残余） | 新单测仍只覆盖缓存 helper，未走 `api_library_counts`：若 handler 改成在 store 前才取 epoch（或忘记传捕获 epoch），旧值写回 bug 会复现而单测仍全绿。行为当下正确（handler 在 cache miss 后、查库前取 epoch 并传入 store）；第 2 轮独立验证确认该路径。 | 纯测试形状缺口；补它需 handler 级延迟注入/并发测试或可注入查询钩子。按 `verification.md` §7 记清单、不开单（避免残余自增殖）。 | 有人改 api_library_counts 的 epoch 捕获/store 顺序时 |
+
 
 
 
