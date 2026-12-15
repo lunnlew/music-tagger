@@ -5751,3 +5751,64 @@ async fn organize_route_read_only_apply_and_reverse_still_forbidden() {
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// #1036：高频只读端点走独立只读连接，不排队等全局写锁。
+///
+/// 另起线程把 `st.db`（全局写锁）占住 2 秒，同时测量每个 GET 的墙钟耗时：
+/// 一旦某个 handler 仍用 `st.db.lock()`，请求会一直等到锁释放（≈2 秒），
+/// 800ms 的上界会红。走 `read_conn()` 的 handler 不被写锁阻塞。
+///
+/// 注意不能用 `tokio::time::timeout` 包直接 `.await`：handler 在 poll 里同步
+/// `Mutex::lock()`，会把当前 task 卡住、timer 根本没机会轮询，base 上也是绿的
+/// （第一轮验证实测）。用 `Instant` 量墙钟才真正区分两种实现。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_only_routes_do_not_wait_for_the_global_write_lock() {
+    let d = tmp("read-conn-no-write-lock");
+    let st = state(&d, Auth::new(Some("t".into()), None, false));
+    let app = crate::routes::build(st.clone());
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let held_by_holder = held.clone();
+    let holder_state = st.clone();
+    let holder = std::thread::spawn(move || {
+        let _guard = holder_state.db.lock().unwrap_or_else(|e| e.into_inner());
+        held_by_holder.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(2000));
+    });
+    // 等 holder 真正拿到写锁，再开始计时
+    while !held.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    for path in [
+        "/api/duplicates",
+        "/api/versions?limit=10",
+        "/api/libraries/1/gaps",
+        "/api/libraries/1/gaps/no_track_no",
+        "/api/scrape/resolved",
+        "/api/scrape/proposals",
+    ] {
+        let started = std::time::Instant::now();
+        let app2 = app.clone();
+        let res = app2
+            .oneshot(
+                HttpRequest::get(path)
+                    .header("authorization", "Bearer t")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            res.status().is_success(),
+            "{path} 应返回 2xx，实际 {}",
+            res.status()
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(800),
+            "{path} 耗时 {elapsed:?}：仍在等待全局写锁（应走 read_conn）"
+        );
+    }
+    holder.join().unwrap();
+    let _ = std::fs::remove_dir_all(d);
+}

@@ -1,0 +1,448 @@
+//! 从 `locks.rs` 拆出的内联测试模块 `tests`（#1036，纯搬迁，行为零变更）。
+
+use super::*;
+use axum::body::{Body, to_bytes};
+use std::sync::{Arc, Mutex};
+use tower::ServiceExt;
+
+/// 走**真实路由**取锁列表：`AppState` + 内存库（完整 schema）。
+///
+/// 必须带会话头：`routes::build` 外面套着 `AuthGate`，无凭据一律 401。
+/// 这里开的是「设置了密码」的 Auth，并带匹配的 Bearer——与 e2e 走同一条鉴权路径。
+async fn list_locks(st: &AppState, query: &str) -> serde_json::Value {
+    let app = crate::routes::build(st.clone());
+    let res = app
+        .oneshot(
+            axum::http::Request::get(format!("/api/locks{query}"))
+                .header("authorization", "Bearer t")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+    serde_json::from_slice(body.as_ref()).unwrap()
+}
+
+fn state() -> AppState {
+    let conn = mt_db::open_migrated(":memory:").unwrap();
+    let db = Arc::new(Mutex::new(conn));
+    AppState {
+        data_dir: std::path::PathBuf::from("."),
+        db_path: std::path::PathBuf::from(":memory:"),
+        music_dir: None,
+        read_only: false,
+        db: db.clone(),
+        auth: Arc::new(crate::auth::Auth::new(Some("t".into()), None, false)),
+        jobs: crate::jobs::JobHub::new(db),
+        cancel: Arc::new(Mutex::new(std::collections::HashMap::new())),
+    }
+}
+
+/// #492：锁管理台要显示「加锁时间」，所以列表必须带 `acquired_at`。
+///
+/// 断言的是**响应字段**（用户看到的时间来自这里），不是 SQL 文本：
+/// 把这一列从 SELECT 里删掉、或换了别名没映射，用例都会红。
+#[tokio::test]
+async fn lock_list_exposes_acquired_at_for_each_row() {
+    let st = state();
+    {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (7, 1, 'k', 'a.flac')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO tag (track_id, title) VALUES (7, '晴天')", [])
+            .unwrap();
+        // 固定的加锁时间：用例自己给值，不从被测实现里读（避免把 bug 固化成契约）
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, acquired_at)
+             VALUES ('business', 'readonly', 'track', '7', 'ui', 1760000000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner)
+             VALUES ('business', 'nomove', 'dir', 'a', 'ui')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let json = list_locks(&st, "").await;
+    let items = json["items"].as_array().expect("items 数组");
+    assert_eq!(items.len(), 2, "两条业务锁都要返回：{json:?}");
+
+    let track_lock = items
+        .iter()
+        .find(|v| v["scope"] == "track")
+        .expect("曲目锁");
+    assert_eq!(
+        track_lock["acquired_at"].as_i64(),
+        Some(1_760_000_000),
+        "显式写入的加锁时间要原样返回（界面按它显示墙钟）：{track_lock:?}"
+    );
+    assert_eq!(track_lock["track_title"], "晴天", "曲目锁要 join 出歌名");
+
+    // 没有显式时间的那一行走表默认值 `unixepoch()`：仍然必须是**秒**级数字，
+    // 且落在 2020 年之后——若被当成毫秒，前端会显示成 1970 年。
+    let dir_lock = items.iter().find(|v| v["scope"] == "dir").expect("目录锁");
+    let ts = dir_lock["acquired_at"]
+        .as_i64()
+        .expect("目录锁也要有加锁时间");
+    assert!(ts > 1_600_000_000, "加锁时间应是 unix 秒，实际：{ts}");
+}
+
+/// #492：传 `library_id` 时，别的库的曲目锁不该出现（列表就是「这个库的锁」）。
+/// 目录/专辑键是跨库稳定键，按库过滤时一并显示——这条口径也钉住。
+#[tokio::test]
+async fn lock_list_filters_by_library_but_keeps_cross_library_keys() {
+    let st = state();
+    {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'A', '/a')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (2, 'B', '/b')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (1, 1, 'k1', 'a.flac'), (2, 2, 'k2', 'b.flac')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner)
+             VALUES ('business', 'readonly', 'track', '1', 'ui'),
+                    ('business', 'readonly', 'track', '2', 'ui'),
+                    ('business', 'readonly', 'library', '2', 'ui'),
+                    ('business', 'nomove', 'dir', 'x', 'ui')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let json = list_locks(&st, "?library_id=1").await;
+    let items = json["items"].as_array().expect("items 数组");
+    let targets: Vec<(String, String)> = items
+        .iter()
+        .map(|v| {
+            (
+                v["scope"].as_str().unwrap_or("").to_string(),
+                v["target_key"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        targets.contains(&("track".into(), "1".into())),
+        "本库曲目锁要在列表里：{targets:?}"
+    );
+    assert!(
+        !targets.contains(&("track".into(), "2".into())),
+        "别的库的曲目锁不该混进来：{targets:?}"
+    );
+    assert!(
+        !targets.contains(&("library".into(), "2".into())),
+        "别的库的库级锁不该混进来：{targets:?}"
+    );
+    assert!(
+        targets.contains(&("dir".into(), "x".into())),
+        "目录锁是跨库稳定键，按库过滤时也要显示：{targets:?}"
+    );
+}
+
+/// #641：TTL 到期的锁不该再出现在锁管理台。
+///
+/// `expires_at` 是**毫秒**（写入时 `now_ms() + ttl_ms`）。这条用例直接塞两行：
+/// 一行已经过期、一行还有效，断言列表里只剩有效那条。
+///
+/// 变异方向：把 `expires_at > ?2` 换成 `expires_at > unixepoch()`（秒）——
+/// 毫秒数永远大于秒数 ⇒ 过期行也会返回 ⇒ 用例红。
+#[tokio::test]
+async fn lock_list_hides_expired_ttl_locks() {
+    let st = state();
+    {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (1, 1, 'k1', 'a.flac'), (2, 1, 'k2', 'b.flac')",
+            [],
+        )
+        .unwrap();
+        // 过期：一分钟前到期。**必须用真实量级的毫秒值**——若写成 `1` 这类
+        // 远小于 `unixepoch()` 的哨兵，秒/毫秒搞反也照样被过滤，用例就钉不住 #641。
+        let dead_since = locks::now_ms() - 60_000;
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'track', '1', 'ui', ?1)",
+            params![dead_since],
+        )
+        .unwrap();
+        // 有效：一小时后到期
+        let alive_until = locks::now_ms() + 3_600_000;
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'track', '2', 'ui', ?1)",
+            params![alive_until],
+        )
+        .unwrap();
+    }
+
+    let json = list_locks(&st, "").await;
+    let items = json["items"].as_array().expect("items 数组");
+    let targets: Vec<String> = items
+        .iter()
+        .map(|v| v["target_key"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(
+        !targets.contains(&"1".to_string()),
+        "已过期的锁不该再列出：{targets:?}"
+    );
+    assert!(
+        targets.contains(&"2".to_string()),
+        "未过期的锁必须仍然列出：{targets:?}"
+    );
+
+    // **#646 R2**：前端（`LocksDrawer` / `client.ts`）调 `/api/locks` 时**始终**带
+    // `?library_id=`，所以真实调用路径恰好是带过滤那条 —— 不带它的断言钉不住任何东西。
+    // 变异方向：让过期过滤只在「无 library_id」时生效 ⇒ 下面这组立刻红。
+    let json = list_locks(&st, "?library_id=1").await;
+    let items = json["items"].as_array().expect("items 数组");
+    let targets: Vec<String> = items
+        .iter()
+        .map(|v| v["target_key"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(
+        !targets.contains(&"1".to_string()),
+        "按库过滤时已过期的锁同样不该列出：{targets:?}"
+    );
+    assert!(
+        targets.contains(&"2".to_string()),
+        "按库过滤时未过期的锁必须仍然列出：{targets:?}"
+    );
+}
+
+/// #662：`/api/locks` 的过期过滤必须对**所有 scope** 生效，不能只对 `track`。
+///
+/// #641（PR #645）补的 `lock_list_hides_expired_ttl_locks` 只造了 `scope='track'` 的锁，
+/// 而 `scope='dir'` 的那行是永久锁（`expires_at IS NULL`，根本不过期分支）
+/// ⇒ 「**非 track scope 的过期锁**」这一格是空的。
+///
+/// 变异方向：把过期过滤加上 `AND l.scope = 'track'`
+/// ⇒ 「未过期的专辑锁必须仍然列出」立刻红。
+///
+/// #690 补两格：① `scope='library'` 的**过期**锁也必须被过滤（把 library 从过期分支豁免 ⇒ 红）；
+/// ② 「有效锁仍要列出」的正向断言补齐 `dir` / `field`（`AND l.scope <> 'field'` 这类
+/// 误伤让字段锁整个消失 ⇒ 红）。
+#[tokio::test]
+async fn lock_list_hides_expired_ttl_locks_for_non_track_scopes() {
+    let st = state();
+    {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        // 库 #2：给下面那条**有效的库级锁**一个真实存在的归属库（#709 R1）
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (2, 'L2', '/m2')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (1, 1, 'k1', 'a.flac')",
+            [],
+        )
+        .unwrap();
+        // **必须用真实量级的毫秒值**（#641 的教训）：哨兵值小到连秒级 now 都比不过时，
+        // 「秒/毫秒搞反」这类变异照样被过滤，用例就钉不住东西。
+        let dead_since = locks::now_ms() - 60_000;
+        let alive_until = locks::now_ms() + 3_600_000;
+        // 已过期的目录锁（目录键是跨库稳定键）
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'dir', 'D:/m/dir', 'ui', ?1)",
+            params![dead_since],
+        )
+        .unwrap();
+        // 已过期的专辑锁
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'album', 'D:/m/album', 'ui', ?1)",
+            params![dead_since],
+        )
+        .unwrap();
+        // 已过期的字段锁（`target_key` 是「<曲目id>:<字段>」）
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'field', '1:title', 'ui', ?1)",
+            params![dead_since],
+        )
+        .unwrap();
+        // 已过期的库级锁（`target_key` 是库 id）—— #690 R1：library 这一格此前是空的
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'library', '1', 'ui', ?1)",
+            params![dead_since],
+        )
+        .unwrap();
+        // **仍然有效的专辑锁** —— 这条钉住「过滤没有把非 track scope 误伤成一律不列」
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'album', 'D:/m/album2', 'ui', ?1)",
+            params![alive_until],
+        )
+        .unwrap();
+        // **仍然有效的目录锁与字段锁** —— #690 R2：正向断言此前只有 album 一格
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'dir', 'D:/m/dir2', 'ui', ?1)",
+            params![alive_until],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'field', '1:album', 'ui', ?1)",
+            params![alive_until],
+        )
+        .unwrap();
+        // **仍然有效的库级锁** —— #709 R1。
+        //
+        // 此前全文件对 `scope='library'` 的断言**全是否定式**（「过期的别列」「别库的别混进来」），
+        // 缺「有效的库级锁必须列出」这一条**正向**断言 ⇒ 列表 WHERE 加
+        // `AND l.scope <> 'library'`（库级锁整个从锁台消失）时，全部 `lock_list_*` 用例**仍全绿**。
+        //
+        // `target_key` 用 '2'（库 #2）而不是 '1'：同一条用例里已有一条 `target_key='1'`
+        // 的**过期**库级锁（否定断言），同键会互相打架。
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'library', '2', 'ui', ?1)",
+            params![alive_until],
+        )
+        .unwrap();
+    }
+
+    // 不带过滤与按库过滤两条真实路径都要验：前端 `LocksDrawer` 始终带 `?library_id=`
+    for query in ["", "?library_id=1"] {
+        let json = list_locks(&st, query).await;
+        let items = json["items"].as_array().expect("items 数组");
+        // 收 **(scope, target_key) 对**而不是光收 target_key：
+        // 只看键分不清「库级锁 #2」和「曲目 #2」——库级锁的正向断言必须把 scope 一起钉住。
+        let targets: Vec<(String, String)> = items
+            .iter()
+            .map(|v| {
+                (
+                    v["scope"].as_str().unwrap_or("").to_string(),
+                    v["target_key"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        assert!(
+            !targets.contains(&("dir".into(), "D:/m/dir".into())),
+            "已过期的目录锁不该再列出（query={query}）：{targets:?}"
+        );
+        assert!(
+            !targets.contains(&("album".into(), "D:/m/album".into())),
+            "已过期的专辑锁不该再列出（query={query}）：{targets:?}"
+        );
+        assert!(
+            !targets.contains(&("field".into(), "1:title".into())),
+            "已过期的字段锁不该再列出（query={query}）：{targets:?}"
+        );
+        assert!(
+            !targets.contains(&("library".into(), "1".into())),
+            "已过期的库级锁不该再列出（query={query}）：{targets:?}"
+        );
+        assert!(
+            targets.contains(&("album".into(), "D:/m/album2".into())),
+            "未过期的专辑锁必须仍然列出（query={query}）：{targets:?}"
+        );
+        assert!(
+            targets.contains(&("dir".into(), "D:/m/dir2".into())),
+            "未过期的目录锁必须仍然列出（query={query}）：{targets:?}"
+        );
+        assert!(
+            targets.contains(&("field".into(), "1:album".into())),
+            "未过期的字段锁必须仍然列出（query={query}）：{targets:?}"
+        );
+        // #709 R1：**有效的库级锁必须列出**。
+        // 变异方向：列表 WHERE 加 `AND l.scope <> 'library'` ⇒ 库级锁整个从锁台消失 ⇒ 这里红。
+        //
+        // 「必须出现」只写在**不带过滤**那一支：`?library_id=1` 按
+        // `l.scope = 'library' AND l.target_key = ?1` 过滤，库 #2 的锁被正确挡住
+        // —— 那是 #492 的契约（列表就是「这个库的锁」），不是缺陷。
+        // 带过滤那一支改钉反面：别库的库级锁不该混进来（同一对断言，两种走向）。
+        if query.is_empty() {
+            assert!(
+                targets.contains(&("library".into(), "2".into())),
+                "未过期的库级锁必须仍然列出（query={query}）：{targets:?}"
+            );
+        } else {
+            assert!(
+                !targets.contains(&("library".into(), "2".into())),
+                "按库过滤时别的库的库级锁不该混进来（query={query}）：{targets:?}"
+            );
+        }
+    }
+
+    // #709 R1 的另一半：走**它自己的库**的过滤路径（`?library_id=2`）时，
+    // 这条有效库级锁同样必须出现。
+    // 少了这一支，「库级锁在按库过滤下永远不出现」这类回归照样能过上面那组断言。
+    let json = list_locks(&st, "?library_id=2").await;
+    let items = json["items"].as_array().expect("items 数组");
+    let targets: Vec<(String, String)> = items
+        .iter()
+        .map(|v| {
+            (
+                v["scope"].as_str().unwrap_or("").to_string(),
+                v["target_key"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        targets.contains(&("library".into(), "2".into())),
+        "按它自己的库过滤时，未过期的库级锁必须仍然列出：{targets:?}"
+    );
+}
+
+/// #641 的反面：`expires_at IS NULL` 是「永久锁」，永远不该被过滤掉。
+#[tokio::test]
+async fn lock_list_keeps_locks_without_expiry() {
+    let st = state();
+    {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner)
+             VALUES ('business', 'nomove', 'dir', 'x', 'ui')",
+            [],
+        )
+        .unwrap();
+    }
+    let json = list_locks(&st, "").await;
+    let items = json["items"].as_array().expect("items 数组");
+    assert_eq!(
+        items.len(),
+        1,
+        "永久锁（expires_at IS NULL）要保留：{json:?}"
+    );
+}
