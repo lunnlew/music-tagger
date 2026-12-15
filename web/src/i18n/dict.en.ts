@@ -2198,4 +2198,6 @@ Object.assign(EN, {
   "任务完成或失败时提醒": "Notify when a task finishes or fails",
   "系统通知未授权，无法开启桌面通知": "Notification permission was denied; desktop notifications stay off",
   "桌面通知已开启": "Desktop notifications enabled",
+  "后台任务可能停滞": "Background workers may be stalled",
+  "停滞的 worker：{list}。任务中心每 15 秒检查一次后台心跳，可查看日志或重启服务。": "Stalled workers: {list}. The job center checks worker heartbeats every 15 seconds; check the logs or restart the service.",
 });
