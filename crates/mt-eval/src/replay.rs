@@ -132,6 +132,65 @@ pub struct CandidateExpected {
     /// auto 必填；review 可选（优先核对的那个 release）。
     #[serde(default)]
     pub release_id: Option<String>,
+    /// 可选：独立字段真值（#1053）。提供时字段级 F1 用这里的可接受值集合；
+    /// 未列出的字段仍回落 expected release 的字段值。
+    #[serde(default)]
+    pub fields: Option<ExpectedFields>,
+}
+
+/// 独立字段真值里的一个可接受值：JSON 字符串或整数。
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(untagged)]
+pub enum ExpectedFieldValue {
+    Text(String),
+    Integer(i64),
+}
+
+impl ExpectedFieldValue {
+    pub fn as_text(&self) -> String {
+        match self {
+            Self::Text(s) => s.clone(),
+            Self::Integer(n) => n.to_string(),
+        }
+    }
+}
+
+/// 夹具的独立字段真值（#1053）：每个字段一组可接受值；未列出的字段回落 expected release。
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedFields {
+    #[serde(default)]
+    pub title: Option<Vec<ExpectedFieldValue>>,
+    #[serde(default)]
+    pub artist: Option<Vec<ExpectedFieldValue>>,
+    #[serde(default)]
+    pub album: Option<Vec<ExpectedFieldValue>>,
+    #[serde(default)]
+    pub track_no: Option<Vec<ExpectedFieldValue>>,
+    #[serde(default)]
+    pub year: Option<Vec<ExpectedFieldValue>>,
+}
+
+impl ExpectedFields {
+    /// 列出的字段返回 `Some(该字段的可接受值)`；未列出的字段返回 `None`。
+    pub fn field(&self, field: &str) -> Option<&[ExpectedFieldValue]> {
+        match field {
+            "title" => self.title.as_deref(),
+            "artist" => self.artist.as_deref(),
+            "album" => self.album.as_deref(),
+            "track_no" => self.track_no.as_deref(),
+            "year" => self.year.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn values(&self, field: &str) -> &[ExpectedFieldValue] {
+        self.field(field).unwrap_or(&[])
+    }
+
+    pub fn any_values(&self) -> bool {
+        FIELD_NAMES.iter().any(|f| !self.values(f).is_empty())
+    }
 }
 
 /// 一行夹具 = 本地曲目 + 真实候选列表 + expected。
@@ -252,6 +311,30 @@ pub fn validate_album(album: &CandidateAlbum) -> Result<(), ReplayError> {
             )));
         }
         _ => {}
+    }
+    if let Some(fields) = &album.expected.fields {
+        if !fields.any_values() {
+            return Err(ReplayError::Validate(format!(
+                "{id}: expected.fields 至少给一个字段值"
+            )));
+        }
+        for field in FIELD_NAMES {
+            let Some(values) = fields.field(field) else {
+                continue;
+            };
+            if values.is_empty() {
+                return Err(ReplayError::Validate(format!(
+                    "{id}: expected.fields.{field} 为空数组（要么不列该字段，要么至少给一个可接受值）"
+                )));
+            }
+            for value in values {
+                if value.as_text().trim().is_empty() {
+                    return Err(ReplayError::Validate(format!(
+                        "{id}: expected.fields.{field} 含空值"
+                    )));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -470,10 +553,11 @@ impl FieldScore {
 /// 字段级 F1：只在「自动采纳（会写入）且 expected 给了 release_id」的条目上统计。
 ///
 /// **口径与缺口**（#8 的「字段级 F1」要求 vs 现有夹具结构）：
-/// - 夹具只有 `expected.release_id`（指向某个候选），**没有** `docs/09-accuracy.md`
-///   §25.3 那种「每个字段的可接受值集合（accept）」；因此 ground truth = expected
-///   release 的字段值，预测 = 引擎自动采纳的那个 release 的字段值——两者都从既有
-///   per-fixture 结果推导，不新增夹具字段。
+/// - 默认沿用 `expected.release_id`（指向某个候选）：ground truth = expected
+///   release 的字段值，预测 = 引擎自动采纳的那个 release 的字段值。
+/// - 夹具可在 `expected.fields` 提供「每个字段的可接受值集合（accept）」（#1053）：
+///   该字段改用独立真值（逐字段覆盖；未列出的字段仍回落 expected release）；
+///   使用独立真值的 judged 条目数记在 [`FieldF1Stats::independent_items`]。
 /// - 分母是「会被写入的条目」：未自动采纳（review / none）的条目不进字段级分母——
 ///   决策问题已由 auto recall / failures 反映，混进来会把「正确拒判」当成字段错误。
 /// - 字段值按 [`mt_core::normalize`] 归一后做 multiset 比对（与识别链路同一套口径）；
@@ -506,6 +590,8 @@ pub struct FieldF1Stats {
     /// 「两侧」指 expected 指向的候选（truth 侧）与引擎自动采纳的候选（pred 侧）
     /// ——两侧任一带空白都计入（聚合见 `judge_item_fields`）。
     pub id_trimmed_items: usize,
+    /// 使用独立字段真值（`expected.fields`，至少一个字段）的 judged 条目数（#1053）。
+    pub independent_items: usize,
     /// 字段 → 统计（键为 [`FIELD_NAMES`]，BTreeMap 保证键序稳定）。
     pub fields: BTreeMap<String, FieldScore>,
 }
@@ -517,6 +603,7 @@ impl Default for FieldF1Stats {
             unjudged_items: 0,
             id_unaligned_items: 0,
             id_trimmed_items: 0,
+            independent_items: 0,
             fields: FIELD_NAMES
                 .iter()
                 .map(|name| (name.to_string(), FieldScore::default()))
@@ -928,14 +1015,31 @@ fn multiset_overlap(truth: &[String], pred: &[String]) -> usize {
     common
 }
 
-/// 逐字段比对：`truth` 是 expected release，`pred` 是引擎自动采纳的 release。
-fn judge_fields(truth: &ReleaseCandidate, pred: &ReleaseCandidate) -> FieldJudgement {
+/// 逐字段比对：`truth` 是 expected release（或由 `expected.fields` 覆盖），
+/// `pred` 是引擎自动采纳的 release。
+fn judge_fields(
+    truth: &ReleaseCandidate,
+    pred: &ReleaseCandidate,
+    independent: Option<&ExpectedFields>,
+) -> FieldJudgement {
     let mut judgement = FieldJudgement {
         counts: BTreeMap::new(),
         diffs: Vec::new(),
     };
     for field in FIELD_NAMES {
-        let truth_raw = field_raw_values(field, truth);
+        let truth_raw = match independent.and_then(|fields| {
+            let values = fields.values(field);
+            (!values.is_empty()).then(|| {
+                values
+                    .iter()
+                    .map(|v| v.as_text().trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .collect::<Vec<_>>()
+            })
+        }) {
+            Some(values) => values,
+            None => field_raw_values(field, truth),
+        };
         let pred_raw = field_raw_values(field, pred);
         let truth_keys: Vec<String> = truth_raw
             .iter()
@@ -988,6 +1092,8 @@ struct FieldAlignment {
     judgement: FieldJudgement,
     /// 两侧 id 只有 `trim()` 之后才对上（夹具 `release_id` 带首尾空白）。
     trimmed_to_align: bool,
+    /// 该条目使用了独立字段真值（`expected.fields`）。
+    independent: bool,
 }
 
 /// 从「夹具候选 + 报告条目」推导字段级比对；仅在自动采纳且能定位两个 release 时返回。
@@ -999,11 +1105,13 @@ fn judge_item_fields(album: &CandidateAlbum, item: &ItemOutcome) -> Option<Field
     let pred_id = item.got_release_id.as_deref()?;
     let (truth, truth_trimmed) = locate_release(album, truth_id)?;
     let (pred, pred_trimmed) = locate_release(album, pred_id)?;
+    let independent = album.expected.fields.as_ref();
     Some(FieldAlignment {
-        judgement: judge_fields(&truth.to_release(), &pred.to_release()),
+        judgement: judge_fields(&truth.to_release(), &pred.to_release(), independent),
         // 两侧任一带首尾空白都算「靠 trim 才对齐」：truth 侧（expected 指向的候选）
         // 与 pred 侧（引擎自动采纳的候选）都要计入，否则白空格在 expected 那侧时会被漏计。
         trimmed_to_align: truth_trimmed || pred_trimmed,
+        independent: independent.is_some(),
     })
 }
 
@@ -1059,6 +1167,9 @@ pub fn replay(albums: &[CandidateAlbum]) -> ReplayReport {
             Some(alignment) => {
                 if alignment.trimmed_to_align {
                     stats.field_f1.id_trimmed_items += 1;
+                }
+                if alignment.independent {
+                    stats.field_f1.independent_items += 1;
                 }
                 stats.field_f1.add(&alignment.judgement);
             }
@@ -1710,6 +1821,12 @@ mod tests {
         .expect("字段级 F1 探针夹具应可解析")
     }
 
+    fn with_fields(mut album: CandidateAlbum, fields: serde_json::Value) -> CandidateAlbum {
+        album.expected.fields =
+            Some(serde_json::from_value(fields).expect("expected.fields 应可解析"));
+        album
+    }
+
     #[test]
     fn field_f1_hand_computed_on_wrong_release() {
         // 手算基准（truth = expected 指向的 r-truth，预测 = 引擎自动采纳的 r-pick）：
@@ -1734,6 +1851,10 @@ mod tests {
         let f1 = &rep.train_stats.field_f1;
         assert_eq!(f1.judged_items, 1, "自动采纳且有 ground truth 的条目要计入");
         assert_eq!(f1.unjudged_items, 0);
+        assert_eq!(
+            f1.independent_items, 0,
+            "没写 expected.fields 时不得算独立真值"
+        );
         // #366：本探针（`field_probe`）的 id 不带空白 ⇒ 两个新增计数必须都是 0
         //（不改变既有口径）。出厂夹具上的同款断言见 `golden_fixtures_have_no_trimmed_or_unaligned_items`。
         assert_eq!(f1.id_unaligned_items, 0, "没有 id 被跳过");
@@ -1789,6 +1910,147 @@ mod tests {
             vec!["One (Live)".to_string(), "Two (Live)".to_string()]
         );
         assert_eq!(title_diff.got, vec!["One".to_string(), "Two".to_string()]);
+    }
+
+    #[test]
+    fn field_f1_uses_independent_expected_fields() {
+        let id = train_id("cand-field-f1-independent");
+        let album = with_fields(
+            field_probe(&id, "r-truth"),
+            serde_json::json!({
+                "title": ["One", "Two"],
+                "artist": ["Artist"],
+                "album": ["Album"],
+                "track_no": [1, 2],
+                "year": [2000]
+            }),
+        );
+        let rep = replay(&[album]);
+        let item = &rep.items[0];
+        assert_eq!(item.got_release_id.as_deref(), Some("r-pick"));
+        assert_eq!(item.expected_release_id.as_deref(), Some("r-truth"));
+        assert!(
+            item.field_diffs.is_empty(),
+            "独立真值与预测一致时不应报字段差异：{:?}",
+            item.field_diffs
+        );
+        let f1 = &rep.train_stats.field_f1;
+        assert_eq!(f1.judged_items, 1);
+        assert_eq!(f1.independent_items, 1);
+        for name in FIELD_NAMES {
+            let f = f1.field(name).expect("五字段都必须有统计");
+            assert_eq!(f.f1, Some(1.0), "{name} 用独立真值应为 1.0");
+        }
+    }
+
+    #[test]
+    fn field_f1_independent_fields_can_flag_wrong_field() {
+        let id = train_id("cand-field-f1-independent-wrong");
+        let album = with_fields(
+            field_probe(&id, "r-truth"),
+            serde_json::json!({
+                "title": ["One (Live)"],
+                "artist": ["Artist"],
+                "album": ["Album"],
+                "track_no": [1, 2],
+                "year": [2000]
+            }),
+        );
+        let rep = replay(&[album]);
+        let item = &rep.items[0];
+        let f1 = &rep.train_stats.field_f1;
+        assert_eq!(f1.independent_items, 1);
+        let title = f1.field("title").expect("title 必须有统计");
+        assert_eq!((title.tp, title.fp, title.fn_missed), (0, 2, 1));
+        assert_eq!(title.f1, Some(0.0));
+        for name in ["artist", "album", "track_no", "year"] {
+            assert_eq!(
+                f1.field(name).expect("字段必须有统计").f1,
+                Some(1.0),
+                "{name} 用独立真值且与预测一致"
+            );
+        }
+        let title_diff = item
+            .field_diffs
+            .iter()
+            .find(|d| d.field == "title")
+            .expect("title 差异必须写入 field_diffs");
+        assert_eq!(title_diff.expected, vec!["One (Live)".to_string()]);
+        assert_eq!(title_diff.got, vec!["One".to_string(), "Two".to_string()]);
+    }
+
+    #[test]
+    fn field_f1_partial_independent_fields_fall_back_to_expected_release() {
+        let id = train_id("cand-field-f1-partial");
+        let album = with_fields(
+            field_probe(&id, "r-truth"),
+            serde_json::json!({ "title": ["One", "Two"] }),
+        );
+        let rep = replay(&[album]);
+        let f1 = &rep.train_stats.field_f1;
+        assert_eq!(f1.independent_items, 1);
+        // title 用独立真值命中预测；未列出的字段回落 expected release（r-truth）。
+        assert_eq!(f1.field("title").expect("title").f1, Some(1.0));
+        assert_eq!(f1.field("artist").expect("artist").f1, Some(1.0));
+        assert_eq!(f1.field("track_no").expect("track_no").f1, Some(1.0));
+        assert_eq!(f1.field("album").expect("album").f1, Some(0.0));
+        assert_eq!(f1.field("year").expect("year").f1, Some(0.0));
+    }
+
+    #[test]
+    fn field_f1_independent_fields_trim_and_normalize() {
+        let id = train_id("cand-field-f1-normalize");
+        let album = with_fields(
+            field_probe(&id, "r-truth"),
+            serde_json::json!({
+                "title": [" one ", "TWO"],
+                "artist": ["  artist "],
+                "album": ["album"],
+                "track_no": ["1", 2],
+                "year": ["2000"]
+            }),
+        );
+        let rep = replay(&[album]);
+        assert_eq!(rep.train_stats.field_f1.independent_items, 1);
+        for name in FIELD_NAMES {
+            assert_eq!(
+                rep.train_stats
+                    .field_f1
+                    .field(name)
+                    .expect("字段必须有统计")
+                    .f1,
+                Some(1.0),
+                "{name} 应 trim + normalize 后命中"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_rejects_invalid_expected_fields() {
+        let id = train_id("cand-field-f1-invalid");
+        let mut album = field_probe(&id, "r-truth");
+        album.expected.fields =
+            Some(serde_json::from_value(serde_json::json!({"title": []})).unwrap());
+        assert!(
+            validate_album(&album).is_err(),
+            "空 expected.fields 应被拒绝"
+        );
+
+        album.expected.fields = Some(
+            serde_json::from_value(serde_json::json!({"title": [], "artist": ["A"]})).unwrap(),
+        );
+        assert!(
+            validate_album(&album).is_err(),
+            "混合空数组（title 空、artist 有值）也应被拒绝，不能静默回落"
+        );
+
+        album.expected.fields =
+            Some(serde_json::from_value(serde_json::json!({"year": ["  "]})).unwrap());
+        assert!(validate_album(&album).is_err(), "空白真值应被拒绝");
+
+        let unknown = r#"{"id":"cand-field-f1-unknown","hard_case":"script_variant","artist":"A","album":"B","year":2000,"tracks":[{"title":"t"}],"candidates":[{"release_id":"r1"}],"expected":{"decision":"auto","release_id":"r1","fields":{"bogus":["x"]}}}"#;
+        let parsed: Result<CandidateAlbum, _> = serde_json::from_str(unknown);
+        assert!(parsed.is_err(), "未知字段名应被拒绝");
     }
 
     #[test]
