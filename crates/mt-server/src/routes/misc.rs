@@ -106,8 +106,8 @@ pub(crate) async fn healthz(
         .map(|n| n.to_string())
         .collect();
     let wd = crate::watchdog::stats();
-    // 超时线程长期不降 = 大量读卡在系统调用里；超过 64 视为异常（正常并发远低于）。
-    if wd.active > 64 {
+    // 超时线程长期不降 = 大量读卡在系统调用里；达到上限 64 视为异常（正常并发远低于）。
+    if wd.active >= crate::watchdog::MAX_ACTIVE {
         stalled.push("watchdog".to_string());
     }
     let ok = db_ok && db_ms < 1000 && stalled.is_empty();
