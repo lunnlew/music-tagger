@@ -17,7 +17,7 @@ pub const FP_TIMEOUT_SECS: u64 = 120;
 pub const CONTENT_FP_TIMEOUT_SECS: u64 = 30;
 /// 同时存活的看门狗线程上限（含已超时、但还没从系统调用返回的）。
 ///
-/// 与 `/healthz?deep=1` 的 `watchdog.active > 64` 异常阈值对齐（#1071）：
+/// 与 `/healthz?deep=1` 的 `watchdog.active >= 64` 异常阈值对齐（#1071）：
 /// 达到上限后新调用排队等空槽，避免 SMB 挂起风暴无限开线程。
 pub const MAX_ACTIVE: usize = 64;
 
