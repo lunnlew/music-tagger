@@ -749,11 +749,17 @@ pub async fn run_server_with_hooks(
             // 实测句柄数 121→172、吞吐随轮次衰减（104→36 首/分钟）。
             // 30 秒 busy_timeout：这个连接负责「抢占」（UPDATE ... RETURNING），
             // 是长事务 + 大量行锁；默认 5 秒会让它自己撞上扫描的写事务。
-            let fp_conn = match worker_conn(&wdb_path) {
-                Some(c) => c,
-                None => {
-                    tracing::warn!("fingerprint worker: 无法打开数据库");
+            let fp_conn = loop {
+                if shutting_down() {
+                    tracing::info!("fingerprint worker: 收到退出信号，收尾");
                     return;
+                }
+                match worker_conn(&wdb_path) {
+                    Some(c) => break c,
+                    None => {
+                        tracing::warn!("fingerprint worker: 无法打开数据库，稍后重试");
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                    }
                 }
             };
             // 目录可达性每轮重判：共享盘可能中途掉线，而掉线时每首都会"读不到"
@@ -879,8 +885,14 @@ pub async fn run_server_with_hooks(
                             std::thread::Builder::new()
                                 .stack_size(WORKER_STACK_BYTES)
                                 .spawn(move || {
-                                    let Some(c) = worker_conn(&wdb) else {
-                                        return;
+                                    let c = loop {
+                                        if let Some(c) = worker_conn(&wdb) {
+                                            break c;
+                                        }
+                                        if shutting_down() {
+                                            return;
+                                        }
+                                        std::thread::sleep(std::time::Duration::from_secs(1));
                                     };
                                     for id in chunk {
                                         crate::beat("fp");
@@ -1292,7 +1304,9 @@ pub async fn run_server_with_hooks(
                 }
 
                 let Ok(conn) = mt_db::open_migrated(&wdb) else {
-                    return;
+                    tracing::warn!("tag backfill: 打开写连接失败，稍后重试");
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    continue;
                 };
                 // BEGIN IMMEDIATE：这是明确的写事务。用 deferred 的话，
                 // 事务里"先读后写"升级写锁失败会立刻返回 SQLITE_BUSY，
@@ -1325,7 +1339,8 @@ pub async fn run_server_with_hooks(
                 }
                 if !began {
                     tracing::warn!("tag backfill: 连续拿不到写锁，本轮放弃（下一轮再来）");
-                    return;
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    continue;
                 }
                 let mut tx_broken = false;
                 let mut transient = 0usize;
