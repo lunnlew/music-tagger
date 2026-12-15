@@ -42,7 +42,7 @@
 | `candidates[].tracks[]` | 否 | 逐曲字段可省，artist/album/year/source_trust 从候选层继承 |
 | `expected.decision` | 是 | `auto` / `review` / `none` |
 | `expected.release_id` | auto 必填 | 必须是 `candidates[].release_id` 之一；review 可选（优先核对项） |
-| `expected.fields` | 否 | 独立字段真值（#1053）：`title` / `artist` / `album` / `track_no` / `year` 各给一个可接受值数组（字符串或整数）。提供时字段级 F1 逐字段改用这里的真值，未列出的字段回落 `expected.release_id` 对应候选的字段值 |
+| `expected.fields` | 否 | 独立字段真值（#1053）：`title` / `artist` / `album` / `track_no` / `year` 各给一个可接受值数组（字符串或整数；数组不能为空，不支持 null，缺省键等同未列该字段）。提供时字段级 F1 逐字段改用这里的真值，未列出的字段回落 `expected.release_id` 对应候选的字段值 |
 
 `mt-eval::replay::validate_album` 会逐条检查：id/hard_case 非空且合法、本地曲目非空、
 候选非空、同专辑 release_id 唯一、decision 合法、auto 必须有 release_id、expected

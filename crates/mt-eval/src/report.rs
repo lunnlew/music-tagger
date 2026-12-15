@@ -495,4 +495,24 @@ mod tests {
             "计数 >0 时必须输出告警行（#366 的可观测性要求不能因为只在 >0 输出而丢掉）：\n{md}"
         );
     }
+
+    /// #1055 / R154：字段级 F1 标题必须显示独立字段真值条数（>0 与 0 都显示）。
+    #[test]
+    fn field_f1_header_shows_independent_items() {
+        let mut rep = minimal_report();
+        rep.train_stats.field_f1.independent_items = 3;
+        let md = render(&rep);
+        assert!(
+            md.contains(
+                "### train（参与统计 0 条；其中独立字段真值 3 条；自动采纳但无 ground truth 0 条）"
+            ),
+            "train 标题应显示独立真值 3 条：\n{md}"
+        );
+        assert!(
+            md.contains(
+                "### holdout（参与统计 0 条；其中独立字段真值 0 条；自动采纳但无 ground truth 0 条）"
+            ),
+            "holdout 标题应显示独立真值 0 条：\n{md}"
+        );
+    }
 }

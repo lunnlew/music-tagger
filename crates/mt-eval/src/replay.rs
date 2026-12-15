@@ -159,16 +159,27 @@ impl ExpectedFieldValue {
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExpectedFields {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_expected_values")]
     pub title: Option<Vec<ExpectedFieldValue>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_expected_values")]
     pub artist: Option<Vec<ExpectedFieldValue>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_expected_values")]
     pub album: Option<Vec<ExpectedFieldValue>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_expected_values")]
     pub track_no: Option<Vec<ExpectedFieldValue>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_expected_values")]
     pub year: Option<Vec<ExpectedFieldValue>>,
+}
+
+/// 字段出现时必须是数组；显式 `null`/非数组在解析阶段拒绝（#1055 / R156）。
+/// 缺省键由 `#[serde(default)]` 处理为 `None`（等同未列该字段）。
+fn deserialize_expected_values<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<ExpectedFieldValue>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    <Vec<ExpectedFieldValue> as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
 impl ExpectedFields {
@@ -2051,6 +2062,12 @@ mod tests {
         let unknown = r#"{"id":"cand-field-f1-unknown","hard_case":"script_variant","artist":"A","album":"B","year":2000,"tracks":[{"title":"t"}],"candidates":[{"release_id":"r1"}],"expected":{"decision":"auto","release_id":"r1","fields":{"bogus":["x"]}}}"#;
         let parsed: Result<CandidateAlbum, _> = serde_json::from_str(unknown);
         assert!(parsed.is_err(), "未知字段名应被拒绝");
+
+        let with_null = r#"{"id":"cand-field-f1-null","hard_case":"script_variant","artist":"A","album":"B","year":2000,"tracks":[{"title":"t"}],"candidates":[{"release_id":"r1"}],"expected":{"decision":"auto","release_id":"r1","fields":{"title":null,"artist":["A"]}}}"#;
+        assert!(
+            serde_json::from_str::<CandidateAlbum>(with_null).is_err(),
+            "显式 null 应被拒绝（缺省键才等同未列）"
+        );
     }
 
     #[test]
