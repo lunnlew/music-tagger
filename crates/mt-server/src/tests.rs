@@ -5751,3 +5751,52 @@ async fn organize_route_read_only_apply_and_reverse_still_forbidden() {
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// #1036：高频只读端点走独立只读连接，不排队等全局写锁。
+///
+/// 另起线程把 `st.db`（全局写锁）占住 900ms，同时请求这些 GET 端点：
+/// 一旦某个 handler 仍用 `st.db.lock()`，请求会等到锁释放（>900ms），
+/// 400ms 的 timeout 会红。走 `read_conn()` 的 handler 在 WAL 下不被写锁阻塞。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_only_routes_do_not_wait_for_the_global_write_lock() {
+    let d = tmp("read-conn-no-write-lock");
+    let st = state(&d, Auth::new(Some("t".into()), None, false));
+    let app = crate::routes::build(st.clone());
+    let holder_state = st.clone();
+    let holder = std::thread::spawn(move || {
+        let _guard = holder_state.db.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::sleep(std::time::Duration::from_millis(900));
+    });
+    // 等 holder 真正拿到写锁，再开始计时
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
+    for path in [
+        "/api/duplicates",
+        "/api/versions?limit=10",
+        "/api/libraries/1/gaps",
+        "/api/libraries/1/gaps/no_track_no",
+        "/api/scrape/resolved",
+        "/api/scrape/proposals",
+    ] {
+        let app2 = app.clone();
+        let res = tokio::time::timeout(std::time::Duration::from_millis(400), async move {
+            app2.oneshot(
+                HttpRequest::get(path)
+                    .header("authorization", "Bearer t")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{path} 等待全局写锁超时（应走 read_conn）"));
+        assert!(
+            res.status().is_success(),
+            "{path} 应返回 2xx，实际 {}",
+            res.status()
+        );
+    }
+    holder.join().unwrap();
+    let _ = std::fs::remove_dir_all(d);
+}

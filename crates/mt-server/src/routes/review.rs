@@ -14,7 +14,10 @@ use crate::automation;
 use crate::duplicates;
 
 pub(crate) async fn api_duplicates(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    // #1036：只读查询走独立连接，扫描/写入持全局锁时不再排队。
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, "数据库打不开");
+    };
     // 用户标过「不重复」的组不再返回（#491 验收 2）——否则界面每次刷新又会把它们列出来。
     let ignored = duplicates::ignored(&conn);
     let keep = |key: &str| !ignored.iter().any(|k| k == key);
@@ -110,11 +113,25 @@ mod tests {
     /// 走**真实路由**：`routes::build` 外面套着 AuthGate，无凭据一律 401，
     /// 所以这里开「设置了密码」的 Auth 并带匹配的 Bearer（与 e2e 同一条路径）。
     fn state(read_only: bool) -> AppState {
-        let conn = mt_db::open_migrated(":memory:").unwrap();
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // read_conn 会按 db_path 另开连接；测试库必须是文件（`:memory:` 打不开同一份库）。
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test")
+            .join(format!(
+                "mt-review-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("t.db");
+        let conn = mt_db::open_migrated(&db_path).unwrap();
         let db = Arc::new(Mutex::new(conn));
         AppState {
-            data_dir: std::path::PathBuf::from("."),
-            db_path: std::path::PathBuf::from(":memory:"),
+            data_dir: dir,
+            db_path,
             music_dir: None,
             read_only,
             db: db.clone(),
@@ -579,6 +596,8 @@ mod tests {
 }
 
 pub(crate) async fn automation_state(State(st): State<AppState>) -> Response {
+    // state_after 会把新状态写回偏好表（状态机迁移），所以这里仍需写锁；
+    // #1036 只迁纯读 handler（api_duplicates）。
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match automation::state_after(&conn) {
         Ok(snap) => {
@@ -609,6 +628,7 @@ pub(crate) async fn automation_state(State(st): State<AppState>) -> Response {
 /// 闭环：自动写入（每 N 次抽一条）→ 这里列出 → 用户判定 →
 /// precision_stat → Wilson 下界 → 熔断状态机 → 反过来拦住自动写入。
 pub(crate) async fn api_audit_pending(State(st): State<AppState>) -> Response {
+    // pending_audit 会先把过期的在途批次落成待办（写），不能用只读连接。
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let items = automation::pending_audit(&conn);
     let snap = automation::state_after(&conn).ok();

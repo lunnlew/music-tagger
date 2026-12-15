@@ -31,7 +31,10 @@ pub(crate) async fn api_versions_timeline(
     State(st): State<AppState>,
     Query(q): Query<TimelineQuery>,
 ) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    // #1036：只读查询走独立连接，避免被扫描/写入的全局写锁拖住。
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, "数据库打不开");
+    };
     match timeline(
         &conn,
         q.limit.unwrap_or(DEFAULT_LIMIT),
@@ -143,11 +146,25 @@ mod tests {
     use tower::ServiceExt;
 
     fn state() -> AppState {
-        let conn = mt_db::open_migrated(":memory:").unwrap();
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // read_conn 会按 db_path 另开连接；测试库必须是文件（`:memory:` 打不开同一份库）。
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test")
+            .join(format!(
+                "mt-history-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("t.db");
+        let conn = mt_db::open_migrated(&db_path).unwrap();
         let db = Arc::new(Mutex::new(conn));
         AppState {
-            data_dir: std::path::PathBuf::from("."),
-            db_path: std::path::PathBuf::from(":memory:"),
+            data_dir: dir,
+            db_path,
             music_dir: None,
             read_only: false,
             db: db.clone(),
