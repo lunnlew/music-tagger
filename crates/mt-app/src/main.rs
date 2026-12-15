@@ -191,6 +191,8 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         // 系统目录选择器（#1042）：前端通过 plugin:dialog|open 调用
         .plugin(tauri_plugin_dialog::init())
+        // 系统桌面通知（#1046）：前端通过 plugin:notification|notify 调用
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             win_minimize,
             win_maximize,
