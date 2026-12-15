@@ -94,6 +94,12 @@ function To-IntOrMinusOne($v) {
   try { return [int]$v } catch { return -1 }
 }
 
+function Quote-Arg([string]$v) {
+  # Start-Process 的数组参数会被按空格直接拼接；含空格/引号的路径必须自己加引号（R181）。
+  if ($v -match '[\s"]') { return '"' + ($v -replace '"', '\"') + '"' }
+  return $v
+}
+
 # 端口被占用就明确失败（避免误读别的服务）
 $probe = Invoke-CurlJson -Method 'GET' -Path '/healthz' -TimeoutSec 2 -TolerateError
 if ($probe.Code -eq 200) { throw "端口 $Bind 上已有服务在响应 /healthz，请换 -Bind 或先停掉它" }
@@ -101,8 +107,9 @@ if ($probe.Code -eq 200) { throw "端口 $Bind 上已有服务在响应 /healthz
 $env:MT_PASSWORD = $Password
 $serverArgs = @('--bind', $Bind, '--data', $DataDir, '--music', $musicFull, '--read-only')
 if (Test-Path -LiteralPath $dist) { $serverArgs += @('--dist', $dist) }
+$serverArgLine = ($serverArgs | ForEach-Object { Quote-Arg $_ }) -join ' '
 Write-Host "[soak] 启动 $ServerExe --read-only bind=$Bind music=$musicFull data=$DataDir"
-$proc = Start-Process -FilePath $ServerExe -ArgumentList $serverArgs -PassThru -WindowStyle Hidden `
+$proc = Start-Process -FilePath $ServerExe -ArgumentList $serverArgLine -PassThru -WindowStyle Hidden `
   -RedirectStandardOutput $outLog -RedirectStandardError $errLog
 
 $started = Get-Date
