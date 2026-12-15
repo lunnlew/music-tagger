@@ -160,27 +160,32 @@ impl ExpectedFieldValue {
 #[serde(deny_unknown_fields)]
 pub struct ExpectedFields {
     #[serde(default)]
-    pub title: Vec<ExpectedFieldValue>,
+    pub title: Option<Vec<ExpectedFieldValue>>,
     #[serde(default)]
-    pub artist: Vec<ExpectedFieldValue>,
+    pub artist: Option<Vec<ExpectedFieldValue>>,
     #[serde(default)]
-    pub album: Vec<ExpectedFieldValue>,
+    pub album: Option<Vec<ExpectedFieldValue>>,
     #[serde(default)]
-    pub track_no: Vec<ExpectedFieldValue>,
+    pub track_no: Option<Vec<ExpectedFieldValue>>,
     #[serde(default)]
-    pub year: Vec<ExpectedFieldValue>,
+    pub year: Option<Vec<ExpectedFieldValue>>,
 }
 
 impl ExpectedFields {
-    pub fn values(&self, field: &str) -> &[ExpectedFieldValue] {
+    /// 列出的字段返回 `Some(该字段的可接受值)`；未列出的字段返回 `None`。
+    pub fn field(&self, field: &str) -> Option<&[ExpectedFieldValue]> {
         match field {
-            "title" => &self.title,
-            "artist" => &self.artist,
-            "album" => &self.album,
-            "track_no" => &self.track_no,
-            "year" => &self.year,
-            _ => &[],
+            "title" => self.title.as_deref(),
+            "artist" => self.artist.as_deref(),
+            "album" => self.album.as_deref(),
+            "track_no" => self.track_no.as_deref(),
+            "year" => self.year.as_deref(),
+            _ => None,
         }
+    }
+
+    pub fn values(&self, field: &str) -> &[ExpectedFieldValue] {
+        self.field(field).unwrap_or(&[])
     }
 
     pub fn any_values(&self) -> bool {
@@ -314,7 +319,15 @@ pub fn validate_album(album: &CandidateAlbum) -> Result<(), ReplayError> {
             )));
         }
         for field in FIELD_NAMES {
-            for value in fields.values(field) {
+            let Some(values) = fields.field(field) else {
+                continue;
+            };
+            if values.is_empty() {
+                return Err(ReplayError::Validate(format!(
+                    "{id}: expected.fields.{field} 为空数组（要么不列该字段，要么至少给一个可接受值）"
+                )));
+            }
+            for value in values {
                 if value.as_text().trim().is_empty() {
                     return Err(ReplayError::Validate(format!(
                         "{id}: expected.fields.{field} 含空值"
@@ -1967,6 +1980,52 @@ mod tests {
     }
 
     #[test]
+    fn field_f1_partial_independent_fields_fall_back_to_expected_release() {
+        let id = train_id("cand-field-f1-partial");
+        let album = with_fields(
+            field_probe(&id, "r-truth"),
+            serde_json::json!({ "title": ["One", "Two"] }),
+        );
+        let rep = replay(&[album]);
+        let f1 = &rep.train_stats.field_f1;
+        assert_eq!(f1.independent_items, 1);
+        // title 用独立真值命中预测；未列出的字段回落 expected release（r-truth）。
+        assert_eq!(f1.field("title").expect("title").f1, Some(1.0));
+        assert_eq!(f1.field("artist").expect("artist").f1, Some(1.0));
+        assert_eq!(f1.field("track_no").expect("track_no").f1, Some(1.0));
+        assert_eq!(f1.field("album").expect("album").f1, Some(0.0));
+        assert_eq!(f1.field("year").expect("year").f1, Some(0.0));
+    }
+
+    #[test]
+    fn field_f1_independent_fields_trim_and_normalize() {
+        let id = train_id("cand-field-f1-normalize");
+        let album = with_fields(
+            field_probe(&id, "r-truth"),
+            serde_json::json!({
+                "title": [" one ", "TWO"],
+                "artist": ["  artist "],
+                "album": ["album"],
+                "track_no": ["1", 2],
+                "year": ["2000"]
+            }),
+        );
+        let rep = replay(&[album]);
+        assert_eq!(rep.train_stats.field_f1.independent_items, 1);
+        for name in FIELD_NAMES {
+            assert_eq!(
+                rep.train_stats
+                    .field_f1
+                    .field(name)
+                    .expect("字段必须有统计")
+                    .f1,
+                Some(1.0),
+                "{name} 应 trim + normalize 后命中"
+            );
+        }
+    }
+
+    #[test]
     fn validate_rejects_invalid_expected_fields() {
         let id = train_id("cand-field-f1-invalid");
         let mut album = field_probe(&id, "r-truth");
@@ -1975,6 +2034,14 @@ mod tests {
         assert!(
             validate_album(&album).is_err(),
             "空 expected.fields 应被拒绝"
+        );
+
+        album.expected.fields = Some(
+            serde_json::from_value(serde_json::json!({"title": [], "artist": ["A"]})).unwrap(),
+        );
+        assert!(
+            validate_album(&album).is_err(),
+            "混合空数组（title 空、artist 有值）也应被拒绝，不能静默回落"
         );
 
         album.expected.fields =
