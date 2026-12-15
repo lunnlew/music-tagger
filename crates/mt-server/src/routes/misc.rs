@@ -67,6 +67,39 @@ pub(crate) struct HealthDto {
     read_only: bool,
 }
 
+/// 后台 worker 停滞判定：healthz deep 与停滞通知后台任务共用，避免两边口径漂移。
+pub(crate) fn stalled_workers(
+    workers: &serde_json::Value,
+    stale_secs: u64,
+    wd: &crate::watchdog::WatchdogStats,
+) -> Vec<String> {
+    let mut stalled: Vec<String> = ["fp", "tags", "scrape"]
+        .iter()
+        .filter(|n| {
+            workers
+                .get(**n)
+                .and_then(|v| v.as_u64())
+                .map(|age| age > stale_secs)
+                .unwrap_or(false)
+        })
+        .map(|n| n.to_string())
+        .collect();
+    // 超时线程长期不降 = 大量读卡在系统调用里；达到上限 64 视为异常（正常并发远低于）。
+    if wd.active >= crate::watchdog::MAX_ACTIVE {
+        stalled.push("watchdog".to_string());
+    }
+    stalled
+}
+
+/// 按当前配置/心跳计算此刻的停滞 worker 名单（停滞通知后台任务用）。
+pub(crate) fn stalled_now() -> Vec<String> {
+    let workers = beats_age();
+    let stale_secs: u64 = config::cached_i64("health.stale_secs")
+        .filter(|v| *v > 0)
+        .unwrap_or(300) as u64;
+    stalled_workers(&workers, stale_secs, &crate::watchdog::stats())
+}
+
 pub(crate) async fn healthz(
     State(st): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
@@ -94,22 +127,8 @@ pub(crate) async fn healthz(
     let stale_secs: u64 = config::cached_i64("health.stale_secs")
         .filter(|v| *v > 0)
         .unwrap_or(300) as u64;
-    let mut stalled: Vec<String> = ["fp", "tags", "scrape"]
-        .iter()
-        .filter(|n| {
-            workers
-                .get(**n)
-                .and_then(|v| v.as_u64())
-                .map(|age| age > stale_secs)
-                .unwrap_or(false)
-        })
-        .map(|n| n.to_string())
-        .collect();
     let wd = crate::watchdog::stats();
-    // 超时线程长期不降 = 大量读卡在系统调用里；达到上限 64 视为异常（正常并发远低于）。
-    if wd.active >= crate::watchdog::MAX_ACTIVE {
-        stalled.push("watchdog".to_string());
-    }
+    let stalled = stalled_workers(&workers, stale_secs, &wd);
     let ok = db_ok && db_ms < 1000 && stalled.is_empty();
     // 启动时的写盘 journal 收尾（#1003）：>0 说明上次是被硬杀的，值得看一眼
     let (journal_recovered, journal_suspicious) = super::infra::journal_recovery_stats();

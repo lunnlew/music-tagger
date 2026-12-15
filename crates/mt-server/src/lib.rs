@@ -715,6 +715,30 @@ pub async fn run_server_with_hooks(
         });
     }
 
+    // 后台 worker 停滞告警（#1075）：每 60 秒用与 healthz deep 相同的口径检查；
+    // 每个停滞 episode 只写一条 warn 通知，恢复后自动重置（不自动重启 worker）。
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            let mut tracker = notify::StallAlertTracker::default();
+            loop {
+                tick.tick().await;
+                if shutting_down() {
+                    break;
+                }
+                let stalled = crate::routes::misc::stalled_now();
+                if let Some(names) = tracker.observe(&stalled) {
+                    let body = notify::stall_body(&names);
+                    if let Ok(conn) = st.db.lock() {
+                        let _ = notify::push(&conn, "warn", "后台任务可能停滞", Some(&body));
+                    }
+                    tracing::warn!(workers = %names.join(","), "worker stall alert notified");
+                }
+            }
+        });
+    }
+
     // 音频指纹后台任务：持续把待算曲目算完；空闲时低频轮询，不阻塞任何请求
     {
         let db = state.db.clone();
