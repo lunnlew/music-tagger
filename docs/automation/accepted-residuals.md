@@ -201,6 +201,11 @@
 | R171 | `crates/mt-server/src/lib.rs` tag worker 活性回归（#1065 判决残余 1） | 缺少 tag worker 活性自动回归：恢复批次日志双重 `gov.lock()` 死锁后，现有 ctest 与 e2e 仍全绿，只有手工 healthz/DB 探针能发现（tags 心跳停涨、pending 不降）。 | 测试形状缺口；修复行为已由独立验证用 3 spec + healthz/pending 探针证明。补它需要 worker 级可测性（抽出锁取值/日志或可注入 governor）或新增 e2e 断言健康心跳。按 `verification.md` §7 记清单、不开单（避免残余自增殖）。 | 有人再改 tag worker 循环/日志字段或补 worker 活性测试时 |
 | R172 | 全仓同类「同表达式双重加锁」防护（#1065 判决残余 2） | 全仓单行扫描未发现其它同表达式两次 `.lock()`，`gov.lock()` 站点均已单独取锁；但没有 clippy/lint 规则防止再犯（如 tracing 字段里两次 lock）。 | 守卫/规则缺口；代码当前无同类问题。按 `verification.md` §7 记清单、不开单。 | 有人补 extensible lint/clippy 规则或新增 governor 日志字段时 |
 | R173 | `health.stale_secs` 配得过小时的空闲假 stalled（#1065 判决残余 3） | 若把 `health.stale_secs` 配成 <5s，tag worker 空库轮询（5s sleep）与写锁退避（最长 ~10.5s）期间无 beat，会假报 stalled；默认 120s 下无影响。 | 配置边界；正常配置（≥30s）不受影响。按 `verification.md` §7 记清单、不开单。 | 有人调低 `health.stale_secs` 到个位数或改空闲轮询周期时 |
+| R174 | `web/src/components/NotificationBell.tsx` 缺 items 防御（#1067 判决残余 1） | NotificationBell 对非约定形状（缺 items）的防御无专门测试：删掉 `Array.isArray` 防御、保持 spec 用真实 `{items:[]}` 桩时 track-accept-high 仍绿；旧形状导致整页崩溃的用户可见回归不再被钉住。 | 测试形状缺口；行为当下正确（head dist + 旧桩 `[]` 已验证 2 条绿）。按 `verification.md` §7 记清单、不开单（避免残余自增殖）。 | 有人改 NotificationBell 通知列表解析或补组件级容错测试时 |
+| R175 | `web/e2e/specs/settings.spec.ts` invalid-number 断言（#1067 判决残余 2） | settings invalid-number 只断言 `auto-cfg-msg` 可见与配置真值不变，未断言提示文案/请求体；PUT 被桩 400，未触达服务端对 `99:99-not-a-time` 的真实校验。 | 既有测试形状；服务端校验另有单测。按 `verification.md` §7 记清单、不开单。 | 有人改配置校验提示或补设置页错误文案断言时 |
+| R176 | 全量 e2e 共享一次性 server 的顺序依赖（#1067 判决残余 3） | 全量 suite 共享同一临时 server：同一 server 二次运行 organize 副本时 `conflict-skip` 在 apply 后 rel_path 未变超时；全新 server 首跑 168/168 通过，第二次依赖执行顺序/残留曲目。 | 测试基建限制（fixtures 约定一次性 server）；单 spec 独立跑与全新 server 全量均通过。按 `verification.md` §7 记清单、不开单。 | 有人改 e2e 基建为 per-spec 隔离或重跑全量于同一 server 时 |
+| R177 | `web/e2e/specs/organize-history.spec.ts` 模板切换重取（#1067 判决残余 4） | helper 不一致时把模板改带空格再切回，依赖 React Query 默认 `staleTime=0`/`refetchOnMount`；每次不一致多发 2 次全局 plan 请求；默认值或输入行为变更会使 helper 失效。 | 测试机制；默认值下实测有效、确定性用例验证过（删切换即超时）。按 `verification.md` §7 记清单、不开单。 | 有人改 React Query 默认 staleTime/refetchOnMount 或 organize 模板输入行为时 |
+
 
 
 
