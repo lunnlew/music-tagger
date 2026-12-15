@@ -36,7 +36,9 @@ export function NotificationBell() {
   const seenRef = useRef<number | null>(null);
   useEffect(() => {
     if (!q.data) return;
-    const { fresh, nextSeenId } = pickNewUnread(q.data.items, seenRef.current);
+    // 旧客户端/旧测试桩可能回数组或其它形状；缺 items 时按空列表处理，避免整页崩溃。
+    const rows = Array.isArray(q.data.items) ? q.data.items : [];
+    const { fresh, nextSeenId } = pickNewUnread(rows, seenRef.current);
     seenRef.current = nextSeenId;
     for (const n of fresh) {
       void sendDesktopNotification(t(n.title), n.body ?? "");

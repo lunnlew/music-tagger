@@ -60,6 +60,11 @@ async function expectUiCountsMatchPlan(
         const want = planCounts(fresh.rows, strategy);
         const uiConflict = (await tid(page, "org-conflict-count").innerText()).trim();
         const uiMovable = (await tid(page, "org-move-count").innerText()).trim();
+        // 后台补标签会改变全局预演分布；UI 只在挂载/模板变化时取 plan。
+        // 不一致时触发一次窗口聚焦（React Query 的 refetchOnWindowFocus），让 UI 取到此刻 plan。
+        if (uiConflict !== String(want.conflict) || uiMovable !== String(want.movable)) {
+          await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        }
         return `冲突 ${uiConflict}/${want.conflict} 可移动 ${uiMovable}/${want.movable}`;
       },
       { timeout: 20_000, intervals: [300, 600, 1000] },
