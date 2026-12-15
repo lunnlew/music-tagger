@@ -45,3 +45,27 @@ fn mark_library_offline_roundtrips() {
     assert_eq!(read(&conn), None, "扫描成功后应清掉离线标记");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #1061：带 library_id 只失效该库；无 library_id 清空全部。
+#[test]
+fn invalidate_counts_cache_clears_library_or_all() {
+    let a = 909_971i64;
+    let b = 909_972i64;
+    let empty = serde_json::json!({ "total": 0 });
+    crate::routes::library::counts_cache_store(a, &empty);
+    crate::routes::library::counts_cache_store(b, &empty);
+    invalidate_counts_cache(Some(a));
+    assert!(
+        crate::routes::library::counts_cache_hit(a).is_none(),
+        "带 library_id 应失效该库"
+    );
+    assert!(
+        crate::routes::library::counts_cache_hit(b).is_some(),
+        "带 library_id 不应误伤其它库"
+    );
+
+    crate::routes::library::counts_cache_store(a, &empty);
+    invalidate_counts_cache(None);
+    assert!(crate::routes::library::counts_cache_hit(a).is_none());
+    assert!(crate::routes::library::counts_cache_hit(b).is_none());
+}
