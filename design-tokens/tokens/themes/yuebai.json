@@ -162,6 +162,30 @@
         "$value": "#F85149"
       }
     },
+    "success-on-tint": {
+      "light": {
+        "$value": "#14603C"
+      },
+      "dark": {
+        "$value": "#74E0A9"
+      }
+    },
+    "warning-on-tint": {
+      "light": {
+        "$value": "#7A4700"
+      },
+      "dark": {
+        "$value": "#E9BC6A"
+      }
+    },
+    "danger-on-tint": {
+      "light": {
+        "$value": "#A81F18"
+      },
+      "dark": {
+        "$value": "#F98D84"
+      }
+    },
     "focus-ring": {
       "light": {
         "$value": "#1661AB"

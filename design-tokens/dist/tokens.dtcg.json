@@ -83,6 +83,18 @@
           "$type": "color",
           "$value": "#CF222E"
         },
+        "color.success-on-tint": {
+          "$type": "color",
+          "$value": "#14603C"
+        },
+        "color.warning-on-tint": {
+          "$type": "color",
+          "$value": "#7A4700"
+        },
+        "color.danger-on-tint": {
+          "$type": "color",
+          "$value": "#A81F18"
+        },
         "color.focus-ring": {
           "$type": "color",
           "$value": "#1661AB"
@@ -172,6 +184,18 @@
         "color.danger": {
           "$type": "color",
           "$value": "#F85149"
+        },
+        "color.success-on-tint": {
+          "$type": "color",
+          "$value": "#74E0A9"
+        },
+        "color.warning-on-tint": {
+          "$type": "color",
+          "$value": "#E9BC6A"
+        },
+        "color.danger-on-tint": {
+          "$type": "color",
+          "$value": "#F98D84"
         },
         "color.focus-ring": {
           "$type": "color",
@@ -265,6 +289,18 @@
           "$type": "color",
           "$value": "#CF222E"
         },
+        "color.success-on-tint": {
+          "$type": "color",
+          "$value": "#14603C"
+        },
+        "color.warning-on-tint": {
+          "$type": "color",
+          "$value": "#7A4700"
+        },
+        "color.danger-on-tint": {
+          "$type": "color",
+          "$value": "#A81F18"
+        },
         "color.focus-ring": {
           "$type": "color",
           "$value": "#862617"
@@ -354,6 +390,18 @@
         "color.danger": {
           "$type": "color",
           "$value": "#F85149"
+        },
+        "color.success-on-tint": {
+          "$type": "color",
+          "$value": "#74E0A9"
+        },
+        "color.warning-on-tint": {
+          "$type": "color",
+          "$value": "#E9BC6A"
+        },
+        "color.danger-on-tint": {
+          "$type": "color",
+          "$value": "#F98D84"
         },
         "color.focus-ring": {
           "$type": "color",
@@ -447,6 +495,18 @@
           "$type": "color",
           "$value": "#CF222E"
         },
+        "color.success-on-tint": {
+          "$type": "color",
+          "$value": "#14603C"
+        },
+        "color.warning-on-tint": {
+          "$type": "color",
+          "$value": "#7A4700"
+        },
+        "color.danger-on-tint": {
+          "$type": "color",
+          "$value": "#A81F18"
+        },
         "color.focus-ring": {
           "$type": "color",
           "$value": "#0969DA"
@@ -536,6 +596,18 @@
         "color.danger": {
           "$type": "color",
           "$value": "#F85149"
+        },
+        "color.success-on-tint": {
+          "$type": "color",
+          "$value": "#74E0A9"
+        },
+        "color.warning-on-tint": {
+          "$type": "color",
+          "$value": "#E9BC6A"
+        },
+        "color.danger-on-tint": {
+          "$type": "color",
+          "$value": "#F98D84"
         },
         "color.focus-ring": {
           "$type": "color",
@@ -629,6 +701,18 @@
           "$type": "color",
           "$value": "#CF222E"
         },
+        "color.success-on-tint": {
+          "$type": "color",
+          "$value": "#14603C"
+        },
+        "color.warning-on-tint": {
+          "$type": "color",
+          "$value": "#7A4700"
+        },
+        "color.danger-on-tint": {
+          "$type": "color",
+          "$value": "#A81F18"
+        },
         "color.focus-ring": {
           "$type": "color",
           "$value": "#9D2933"
@@ -719,6 +803,18 @@
           "$type": "color",
           "$value": "#F85149"
         },
+        "color.success-on-tint": {
+          "$type": "color",
+          "$value": "#74E0A9"
+        },
+        "color.warning-on-tint": {
+          "$type": "color",
+          "$value": "#E9BC6A"
+        },
+        "color.danger-on-tint": {
+          "$type": "color",
+          "$value": "#F98D84"
+        },
         "color.focus-ring": {
           "$type": "color",
           "$value": "#D6858C"
@@ -769,7 +865,7 @@
         },
         "color.text-soft": {
           "$type": "color",
-          "$value": "#5C6B64"
+          "$value": "#57665F"
         },
         "color.text-inverse": {
           "$type": "color",
@@ -810,6 +906,18 @@
         "color.danger": {
           "$type": "color",
           "$value": "#CF222E"
+        },
+        "color.success-on-tint": {
+          "$type": "color",
+          "$value": "#14603C"
+        },
+        "color.warning-on-tint": {
+          "$type": "color",
+          "$value": "#7A4700"
+        },
+        "color.danger-on-tint": {
+          "$type": "color",
+          "$value": "#A81F18"
         },
         "color.focus-ring": {
           "$type": "color",
@@ -901,6 +1009,18 @@
           "$type": "color",
           "$value": "#F85149"
         },
+        "color.success-on-tint": {
+          "$type": "color",
+          "$value": "#74E0A9"
+        },
+        "color.warning-on-tint": {
+          "$type": "color",
+          "$value": "#E9BC6A"
+        },
+        "color.danger-on-tint": {
+          "$type": "color",
+          "$value": "#F98D84"
+        },
         "color.focus-ring": {
           "$type": "color",
           "$value": "#A9BD9E"
@@ -951,7 +1071,7 @@
         },
         "color.text-soft": {
           "$type": "color",
-          "$value": "#65707D"
+          "$value": "#626D79"
         },
         "color.text-inverse": {
           "$type": "color",
@@ -992,6 +1112,18 @@
         "color.danger": {
           "$type": "color",
           "$value": "#CF222E"
+        },
+        "color.success-on-tint": {
+          "$type": "color",
+          "$value": "#14603C"
+        },
+        "color.warning-on-tint": {
+          "$type": "color",
+          "$value": "#7A4700"
+        },
+        "color.danger-on-tint": {
+          "$type": "color",
+          "$value": "#A81F18"
         },
         "color.focus-ring": {
           "$type": "color",
@@ -1082,6 +1214,18 @@
         "color.danger": {
           "$type": "color",
           "$value": "#F85149"
+        },
+        "color.success-on-tint": {
+          "$type": "color",
+          "$value": "#74E0A9"
+        },
+        "color.warning-on-tint": {
+          "$type": "color",
+          "$value": "#E9BC6A"
+        },
+        "color.danger-on-tint": {
+          "$type": "color",
+          "$value": "#F98D84"
         },
         "color.focus-ring": {
           "$type": "color",

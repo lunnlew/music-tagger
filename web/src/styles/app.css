@@ -204,9 +204,9 @@ button { font: inherit; color: inherit; }
 .nav-item svg { width: 15px; height: 15px; color: var(--color-text-muted); flex: none; }
 .nav-item .count { margin-left: auto; font-size: var(--t-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 .nav-item:hover { background: var(--glass); }
-.nav-item.active { background: var(--color-primary-tint); color: var(--color-primary-active); font-weight: 600; }
+.nav-item.active { background: var(--color-primary-tint); color: var(--color-on-primary-tint); font-weight: 600; }
 .nav-item.active svg { color: var(--color-primary); }
-.nav-item.active .count { color: var(--color-primary-active); }
+.nav-item.active .count { color: var(--color-on-primary-tint); }
 .nav-item.warn .count { color: var(--warning); font-weight: 600; }
 
 .artist-item { display: flex; align-items: center; gap: 8px; }
@@ -332,8 +332,8 @@ button { font: inherit; color: inherit; }
   white-space: nowrap;
 }
 .badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-.badge.ok { color: var(--success-ink); background: var(--tint-success); }
-.badge.wait { color: var(--warning-ink); background: var(--tint-warning); }
+.badge.ok { color: var(--success-on-tint); background: var(--tint-success); }
+.badge.wait { color: var(--warning-on-tint); background: var(--tint-warning); }
 .badge.none { color: var(--none-ink); background: var(--none-bg); }
 .badge.fail { color: var(--danger-on-tint); background: var(--tint-danger); }
 

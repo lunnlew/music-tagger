@@ -20,6 +20,9 @@
   --color-success: #1A7F37;
   --color-warning: #9A6700;
   --color-danger: #CF222E;
+  --color-success-on-tint: #14603C;
+  --color-warning-on-tint: #7A4700;
+  --color-danger-on-tint: #A81F18;
   --color-focus-ring: #1661AB;
   --color-overlay: rgb(23 32 28 / 0.45);
   --radius-none: 0;

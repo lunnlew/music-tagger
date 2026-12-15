@@ -61,11 +61,11 @@
 .btn { transition: background var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard); }
 /* 深色下实心主按钮会变成荧光点：改成品牌淡底 + 细边 */
 [data-theme="dark"] .btn-primary {
-  background: color-mix(in srgb, var(--color-primary) 22%, var(--color-surface));
+  background: color-mix(in srgb, var(--color-primary) 18%, var(--color-surface));
   color: var(--color-on-primary-tint);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 40%, transparent);
 }
-[data-theme="dark"] .btn-primary:hover { background: color-mix(in srgb, var(--color-primary) 30%, var(--color-surface)); }
+[data-theme="dark"] .btn-primary:hover { background: color-mix(in srgb, var(--color-primary) 20%, var(--color-surface)); }
 /* 次按钮：默认无边界，hover 才出现，避免两个"发光空框" */
 .drawer-body .btn:not(.btn-primary) { border-color: transparent; color: var(--color-text-muted); }
 .drawer-body .btn:not(.btn-primary):hover { border-color: var(--color-line-strong); color: var(--color-text); }

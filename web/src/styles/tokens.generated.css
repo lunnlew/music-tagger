@@ -23,6 +23,9 @@
   --color-success: #1A7F37;
   --color-warning: #9A6700;
   --color-danger: #CF222E;
+  --color-success-on-tint: #14603C;
+  --color-warning-on-tint: #7A4700;
+  --color-danger-on-tint: #A81F18;
   --color-focus-ring: #1661AB;
   --color-overlay: rgb(23 32 28 / 0.45);
   --radius-none: 0;
@@ -63,6 +66,9 @@
   --color-success: #3FB950;
   --color-warning: #D29922;
   --color-danger: #F85149;
+  --color-success-on-tint: #74E0A9;
+  --color-warning-on-tint: #E9BC6A;
+  --color-danger-on-tint: #F98D84;
   --color-focus-ring: #6FA6DC;
   --color-overlay: rgb(0 0 0 / 0.62);
   --elevation-0: none;
@@ -93,6 +99,9 @@
   --color-success: #1A7F37;
   --color-warning: #9A6700;
   --color-danger: #CF222E;
+  --color-success-on-tint: #14603C;
+  --color-warning-on-tint: #7A4700;
+  --color-danger-on-tint: #A81F18;
   --color-focus-ring: #862617;
   --color-overlay: rgb(23 32 28 / 0.45);
 }
@@ -118,6 +127,9 @@
   --color-success: #3FB950;
   --color-warning: #D29922;
   --color-danger: #F85149;
+  --color-success-on-tint: #74E0A9;
+  --color-warning-on-tint: #E9BC6A;
+  --color-danger-on-tint: #F98D84;
   --color-focus-ring: #DE8A7C;
   --color-overlay: rgb(0 0 0 / 0.62);
 }
@@ -143,6 +155,9 @@
   --color-success: #1A7F37;
   --color-warning: #9A6700;
   --color-danger: #CF222E;
+  --color-success-on-tint: #14603C;
+  --color-warning-on-tint: #7A4700;
+  --color-danger-on-tint: #A81F18;
   --color-focus-ring: #0969DA;
   --color-overlay: rgb(23 32 28 / 0.45);
 }
@@ -168,6 +183,9 @@
   --color-success: #3FB950;
   --color-warning: #D29922;
   --color-danger: #F85149;
+  --color-success-on-tint: #74E0A9;
+  --color-warning-on-tint: #E9BC6A;
+  --color-danger-on-tint: #F98D84;
   --color-focus-ring: #6EA8ED;
   --color-overlay: rgb(0 0 0 / 0.62);
 }
@@ -193,6 +211,9 @@
   --color-success: #1A7F37;
   --color-warning: #9A6700;
   --color-danger: #CF222E;
+  --color-success-on-tint: #14603C;
+  --color-warning-on-tint: #7A4700;
+  --color-danger-on-tint: #A81F18;
   --color-focus-ring: #9D2933;
   --color-overlay: rgb(20 16 12 / 0.45);
 }
@@ -218,6 +239,9 @@
   --color-success: #3FB950;
   --color-warning: #D29922;
   --color-danger: #F85149;
+  --color-success-on-tint: #74E0A9;
+  --color-warning-on-tint: #E9BC6A;
+  --color-danger-on-tint: #F98D84;
   --color-focus-ring: #D6858C;
   --color-overlay: rgb(0 0 0 / 0.62);
 }
@@ -232,7 +256,7 @@
   --color-line-strong: #BECEC6;
   --color-text: #17201C;
   --color-text-muted: #4C5A54;
-  --color-text-soft: #5C6B64;
+  --color-text-soft: #57665F;
   --color-text-inverse: #F6FBF8;
   --color-primary: #5E7A4E;
   --color-primary-hover: #556E46;
@@ -243,6 +267,9 @@
   --color-success: #1A7F37;
   --color-warning: #9A6700;
   --color-danger: #CF222E;
+  --color-success-on-tint: #14603C;
+  --color-warning-on-tint: #7A4700;
+  --color-danger-on-tint: #A81F18;
   --color-focus-ring: #5E7A4E;
   --color-overlay: rgb(20 16 12 / 0.45);
 }
@@ -268,6 +295,9 @@
   --color-success: #3FB950;
   --color-warning: #D29922;
   --color-danger: #F85149;
+  --color-success-on-tint: #74E0A9;
+  --color-warning-on-tint: #E9BC6A;
+  --color-danger-on-tint: #F98D84;
   --color-focus-ring: #A9BD9E;
   --color-overlay: rgb(0 0 0 / 0.62);
 }
@@ -282,7 +312,7 @@
   --color-line-strong: #C2CAD4;
   --color-text: #181C22;
   --color-text-muted: #55606C;
-  --color-text-soft: #65707D;
+  --color-text-soft: #626D79;
   --color-text-inverse: #FFFFFF;
   --color-primary: #6750A4;
   --color-primary-hover: #5D4894;
@@ -293,6 +323,9 @@
   --color-success: #1A7F37;
   --color-warning: #9A6700;
   --color-danger: #CF222E;
+  --color-success-on-tint: #14603C;
+  --color-warning-on-tint: #7A4700;
+  --color-danger-on-tint: #A81F18;
   --color-focus-ring: #6750A4;
   --color-overlay: rgb(20 16 12 / 0.45);
 }
@@ -318,6 +351,9 @@
   --color-success: #3FB950;
   --color-warning: #D29922;
   --color-danger: #F85149;
+  --color-success-on-tint: #74E0A9;
+  --color-warning-on-tint: #E9BC6A;
+  --color-danger-on-tint: #F98D84;
   --color-focus-ring: #A396C5;
   --color-overlay: rgb(0 0 0 / 0.62);
 }
@@ -334,14 +370,14 @@
   --color-surface-3: color-mix(in srgb, var(--color-primary) 7%, var(--color-surface));
   --success: var(--color-success);
   --success-soft: color-mix(in srgb, var(--color-success) 12%, transparent);
-  --success-on-tint: var(--color-success);
+  --success-on-tint: var(--color-success-on-tint);
   --warning: var(--color-warning);
   --warning-soft: color-mix(in srgb, var(--color-warning) 14%, transparent);
-  --warning-on-tint: var(--color-warning);
+  --warning-on-tint: var(--color-warning-on-tint);
   --danger: var(--color-danger);
-  --danger-hover: color-mix(in srgb, var(--color-danger) 88%, #000);
+  --danger-hover: color-mix(in srgb, var(--color-danger) 88%, var(--color-text));
   --danger-soft: color-mix(in srgb, var(--color-danger) 12%, transparent);
-  --danger-on-tint: var(--color-danger);
+  --danger-on-tint: var(--color-danger-on-tint);
   --accent: var(--color-primary);
   --accent-soft: var(--color-primary-tint);
   --accent-on-tint: var(--color-on-primary-tint);

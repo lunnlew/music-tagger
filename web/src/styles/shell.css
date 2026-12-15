@@ -149,7 +149,7 @@ button.shell-search:hover { border-color: var(--text-arrow); }
   .rail-item:hover { background: var(--hover); color: var(--color-text); }
   .rail-item.on { background: var(--color-primary-tint); color: var(--color-primary); font-weight: 600; }
   .rail-item .cnt { margin-left: auto; font-family: var(--font-num); font-size: var(--f-xs); color: var(--color-text-muted); }
-  .rail-item .cnt.running { color: var(--busy); font-weight: 600; }
+  .rail-item .cnt.running { color: var(--color-primary); font-weight: 600; }
   
 /* ---- 主区 ---- */
 /* min-height:0 + overflow:hidden 必须有：.main 作为 grid item 的自动最小尺寸
@@ -504,8 +504,8 @@ td.fill { max-width: none; }
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.libcard-row b.warn { color: var(--warning-ink); }
-.libcard-row b.ok { color: var(--success-ink); }
+.libcard-row b.warn { color: var(--warning-on-tint); }
+.libcard-row b.ok { color: var(--success-on-tint); }
 .libcard-row i {
   font-style: normal;
   font-size: var(--f-2xs);

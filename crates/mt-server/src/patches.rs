@@ -389,7 +389,7 @@ fn field_is_empty(field: &mt_core::Field, tags: &mt_core::TagSet) -> bool {
         Field::Lyricist => tags.lyricist.is_none(),
         Field::Comment => tags.comment.is_none(),
         Field::Lyrics => tags.lyrics.is_none(),
-        Field::Extra(key) => !tags.extras.get(key).is_some_and(|v| !v.trim().is_empty()),
+        Field::Extra(key) => tags.extras.get(key).is_none_or(|v| v.trim().is_empty()),
     }
 }
 
@@ -589,6 +589,7 @@ fn split_by_field_confidence(
 /// `review` 路径的 margin 也回落到同一份 payload）、
 /// **来源冲突字段**、来源、改了哪些字段、是否被抽检。
 /// 没记的：无（`batch_id` 由「全部接受」填入；单条写入为 null）。
+#[allow(clippy::too_many_arguments)]
 pub fn decision_json(
     conn: &Connection,
     req: &mt_api::PatchRequest,

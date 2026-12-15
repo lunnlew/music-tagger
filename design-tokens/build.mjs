@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TOKENS = path.join(HERE, "tokens");
 const DIST = path.join(HERE, "dist");
+const WEB_STYLES = path.join(HERE, "..", "web", "src", "styles");
 const CHECK_ONLY = process.argv.includes("--check-only");
 
 const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
@@ -122,9 +123,9 @@ css += `@supports not (backdrop-filter: blur(1px)) {\n  :root { --material-glass
 const ALIAS = {
   'color-surface-2': 'color-mix(in srgb, var(--color-primary) 4%, var(--color-surface))',
   'color-surface-3': 'color-mix(in srgb, var(--color-primary) 7%, var(--color-surface))',
-  success: 'var(--color-success)', 'success-soft': 'color-mix(in srgb, var(--color-success) 12%, transparent)', 'success-on-tint': 'var(--color-success)',
-  warning: 'var(--color-warning)', 'warning-soft': 'color-mix(in srgb, var(--color-warning) 14%, transparent)', 'warning-on-tint': 'var(--color-warning)',
-  danger: 'var(--color-danger)', 'danger-hover': 'color-mix(in srgb, var(--color-danger) 88%, #000)', 'danger-soft': 'color-mix(in srgb, var(--color-danger) 12%, transparent)', 'danger-on-tint': 'var(--color-danger)',
+  success: 'var(--color-success)', 'success-soft': 'color-mix(in srgb, var(--color-success) 12%, transparent)', 'success-on-tint': 'var(--color-success-on-tint)',
+  warning: 'var(--color-warning)', 'warning-soft': 'color-mix(in srgb, var(--color-warning) 14%, transparent)', 'warning-on-tint': 'var(--color-warning-on-tint)',
+  danger: 'var(--color-danger)', 'danger-hover': 'color-mix(in srgb, var(--color-danger) 88%, var(--color-text))', 'danger-soft': 'color-mix(in srgb, var(--color-danger) 12%, transparent)', 'danger-on-tint': 'var(--color-danger-on-tint)',
   accent: 'var(--color-primary)', 'accent-soft': 'var(--color-primary-tint)', 'accent-on-tint': 'var(--color-on-primary-tint)',
   hover: 'color-mix(in srgb, var(--color-text) 6%, transparent)', 'hover-strong': 'color-mix(in srgb, var(--color-text) 11%, transparent)',
   // 玻璃只用于「有 backdrop-filter 的容器」（顶栏/侧栏）。浮层（菜单/通知/对话框）必须不透明，
@@ -191,6 +192,9 @@ fs.writeFileSync(path.join(DIST, 'legacy-bridge.css'), bridgeCss);
 
 fs.mkdirSync(DIST, { recursive: true });
 fs.writeFileSync(path.join(DIST, "tokens.css"), css);
+// web 端直接引用同一份产物，避免 dist/ 与 web/src/styles/ 双份手抄漂移
+fs.mkdirSync(WEB_STYLES, { recursive: true });
+fs.writeFileSync(path.join(WEB_STYLES, "tokens.generated.css"), css);
 fs.writeFileSync(path.join(DIST, "tokens.ts"), ts);
 fs.writeFileSync(path.join(DIST, "tailwind.tokens.css"), tw);
 fs.writeFileSync(path.join(DIST, "tokens.dtcg.json"), JSON.stringify(flat, null, 2));

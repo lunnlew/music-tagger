@@ -19,15 +19,16 @@ const foucScript = inlineScripts.find(
 );
 assert.ok(foucScript, "index.html 必须包含同步主题与 color-scheme 的 FOUC 内联脚本");
 
-function runFouc(storedTheme, prefersDark) {
+function runFouc(storedTheme, prefersDark, storedSkin = null) {
   const meta = { content: "light dark" }; // 静态 <meta> 的初值
   const dataset = {};
   const context = vm.createContext({
     console,
     localStorage: {
       getItem: (key) => {
-        assert.equal(key, "mt.theme");
-        return storedTheme;
+        if (key === "mt.theme") return storedTheme;
+        if (key === "mt.skin") return storedSkin;
+        assert.fail(`unexpected localStorage key: ${key}`);
       },
     },
     matchMedia: (query) => {
@@ -43,25 +44,61 @@ function runFouc(storedTheme, prefersDark) {
     },
   });
   vm.runInContext(foucScript, context, { filename: "index.html<inline-theme-script>" });
-  return { theme: dataset.theme, colorScheme: meta.content };
+  return { theme: dataset.theme, skin: dataset.skin, colorScheme: meta.content };
 }
 
 test("null theme + light preference defaults to dark in both CSS and native UI", () => {
-  assert.deepEqual(runFouc(null, false), { theme: "dark", colorScheme: "dark" });
+  assert.deepEqual(runFouc(null, false), {
+    theme: "dark",
+    skin: "yuebai",
+    colorScheme: "dark",
+  });
 });
 
 test("system theme + dark preference follows the system in both places", () => {
-  assert.deepEqual(runFouc("system", true), { theme: "dark", colorScheme: "light dark" });
+  assert.deepEqual(runFouc("system", true), {
+    theme: "dark",
+    skin: "yuebai",
+    colorScheme: "light dark",
+  });
 });
 
 test("explicit light theme stays light in both places", () => {
-  assert.deepEqual(runFouc("light", true), { theme: "light", colorScheme: "light" });
+  assert.deepEqual(runFouc("light", true), {
+    theme: "light",
+    skin: "yuebai",
+    colorScheme: "light",
+  });
 });
 
 test("explicit dark theme stays dark in both places", () => {
-  assert.deepEqual(runFouc("dark", false), { theme: "dark", colorScheme: "dark" });
+  assert.deepEqual(runFouc("dark", false), {
+    theme: "dark",
+    skin: "yuebai",
+    colorScheme: "dark",
+  });
 });
 
 test("invalid stored theme falls back to dark like getTheme()", () => {
-  assert.deepEqual(runFouc("bogus", false), { theme: "dark", colorScheme: "dark" });
+  assert.deepEqual(runFouc("bogus", false), {
+    theme: "dark",
+    skin: "yuebai",
+    colorScheme: "dark",
+  });
+});
+
+test("valid stored skin is applied before first paint", () => {
+  assert.deepEqual(runFouc("light", false, "xuanzhi"), {
+    theme: "light",
+    skin: "xuanzhi",
+    colorScheme: "light",
+  });
+});
+
+test("invalid stored skin falls back to the default skin like getSkin()", () => {
+  assert.deepEqual(runFouc("light", false, "bogus"), {
+    theme: "light",
+    skin: "yuebai",
+    colorScheme: "light",
+  });
 });

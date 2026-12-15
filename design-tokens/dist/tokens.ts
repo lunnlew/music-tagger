@@ -22,6 +22,9 @@ export const themes = {
       "success": "#1A7F37",
       "warning": "#9A6700",
       "danger": "#CF222E",
+      "success-on-tint": "#14603C",
+      "warning-on-tint": "#7A4700",
+      "danger-on-tint": "#A81F18",
       "focus-ring": "#1661AB",
       "overlay": "rgb(23 32 28 / 0.45)"
     },
@@ -46,6 +49,9 @@ export const themes = {
       "success": "#3FB950",
       "warning": "#D29922",
       "danger": "#F85149",
+      "success-on-tint": "#74E0A9",
+      "warning-on-tint": "#E9BC6A",
+      "danger-on-tint": "#F98D84",
       "focus-ring": "#6FA6DC",
       "overlay": "rgb(0 0 0 / 0.62)"
     }
@@ -72,6 +78,9 @@ export const themes = {
       "success": "#1A7F37",
       "warning": "#9A6700",
       "danger": "#CF222E",
+      "success-on-tint": "#14603C",
+      "warning-on-tint": "#7A4700",
+      "danger-on-tint": "#A81F18",
       "focus-ring": "#862617",
       "overlay": "rgb(23 32 28 / 0.45)"
     },
@@ -96,6 +105,9 @@ export const themes = {
       "success": "#3FB950",
       "warning": "#D29922",
       "danger": "#F85149",
+      "success-on-tint": "#74E0A9",
+      "warning-on-tint": "#E9BC6A",
+      "danger-on-tint": "#F98D84",
       "focus-ring": "#DE8A7C",
       "overlay": "rgb(0 0 0 / 0.62)"
     }
@@ -122,6 +134,9 @@ export const themes = {
       "success": "#1A7F37",
       "warning": "#9A6700",
       "danger": "#CF222E",
+      "success-on-tint": "#14603C",
+      "warning-on-tint": "#7A4700",
+      "danger-on-tint": "#A81F18",
       "focus-ring": "#0969DA",
       "overlay": "rgb(23 32 28 / 0.45)"
     },
@@ -146,6 +161,9 @@ export const themes = {
       "success": "#3FB950",
       "warning": "#D29922",
       "danger": "#F85149",
+      "success-on-tint": "#74E0A9",
+      "warning-on-tint": "#E9BC6A",
+      "danger-on-tint": "#F98D84",
       "focus-ring": "#6EA8ED",
       "overlay": "rgb(0 0 0 / 0.62)"
     }
@@ -172,6 +190,9 @@ export const themes = {
       "success": "#1A7F37",
       "warning": "#9A6700",
       "danger": "#CF222E",
+      "success-on-tint": "#14603C",
+      "warning-on-tint": "#7A4700",
+      "danger-on-tint": "#A81F18",
       "focus-ring": "#9D2933",
       "overlay": "rgb(20 16 12 / 0.45)"
     },
@@ -196,6 +217,9 @@ export const themes = {
       "success": "#3FB950",
       "warning": "#D29922",
       "danger": "#F85149",
+      "success-on-tint": "#74E0A9",
+      "warning-on-tint": "#E9BC6A",
+      "danger-on-tint": "#F98D84",
       "focus-ring": "#D6858C",
       "overlay": "rgb(0 0 0 / 0.62)"
     }
@@ -211,7 +235,7 @@ export const themes = {
       "line-strong": "#BECEC6",
       "text": "#17201C",
       "text-muted": "#4C5A54",
-      "text-soft": "#5C6B64",
+      "text-soft": "#57665F",
       "text-inverse": "#F6FBF8",
       "primary": "#5E7A4E",
       "primary-hover": "#556E46",
@@ -222,6 +246,9 @@ export const themes = {
       "success": "#1A7F37",
       "warning": "#9A6700",
       "danger": "#CF222E",
+      "success-on-tint": "#14603C",
+      "warning-on-tint": "#7A4700",
+      "danger-on-tint": "#A81F18",
       "focus-ring": "#5E7A4E",
       "overlay": "rgb(20 16 12 / 0.45)"
     },
@@ -246,6 +273,9 @@ export const themes = {
       "success": "#3FB950",
       "warning": "#D29922",
       "danger": "#F85149",
+      "success-on-tint": "#74E0A9",
+      "warning-on-tint": "#E9BC6A",
+      "danger-on-tint": "#F98D84",
       "focus-ring": "#A9BD9E",
       "overlay": "rgb(0 0 0 / 0.62)"
     }
@@ -261,7 +291,7 @@ export const themes = {
       "line-strong": "#C2CAD4",
       "text": "#181C22",
       "text-muted": "#55606C",
-      "text-soft": "#65707D",
+      "text-soft": "#626D79",
       "text-inverse": "#FFFFFF",
       "primary": "#6750A4",
       "primary-hover": "#5D4894",
@@ -272,6 +302,9 @@ export const themes = {
       "success": "#1A7F37",
       "warning": "#9A6700",
       "danger": "#CF222E",
+      "success-on-tint": "#14603C",
+      "warning-on-tint": "#7A4700",
+      "danger-on-tint": "#A81F18",
       "focus-ring": "#6750A4",
       "overlay": "rgb(20 16 12 / 0.45)"
     },
@@ -296,6 +329,9 @@ export const themes = {
       "success": "#3FB950",
       "warning": "#D29922",
       "danger": "#F85149",
+      "success-on-tint": "#74E0A9",
+      "warning-on-tint": "#E9BC6A",
+      "danger-on-tint": "#F98D84",
       "focus-ring": "#A396C5",
       "overlay": "rgb(0 0 0 / 0.62)"
     }
