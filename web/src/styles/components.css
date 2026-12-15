@@ -468,8 +468,8 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   background: currentColor;
   flex: none;
 }
-.pill-ok { background: var(--success-soft); color: var(--success-ink); }
-.pill-done { background: var(--warning-soft); color: var(--warning-ink); }
+.pill-ok { background: var(--success-soft); color: var(--success-on-tint); }
+.pill-done { background: var(--warning-soft); color: var(--warning-on-tint); }
 .pill-none { background: var(--none-bg); color: var(--none-ink); }
 .pill-busy { background: var(--tint-accent); color: var(--accent-on-tint); }
 
@@ -512,12 +512,12 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   gap: var(--s2);
   padding: 9px var(--s4);
   background: var(--warning-soft);
-  color: var(--warning-ink);
+  color: var(--warning-on-tint);
   font-size: var(--f-xs);
   border-bottom: 1px solid var(--color-line);
 }
 .warnbar svg { width: 15px; height: 15px; flex: none; }
-.warnbar a { color: var(--warning-ink); font-weight: 600; text-decoration: underline; }
+.warnbar a { color: var(--warning-on-tint); font-weight: 600; text-decoration: underline; }
 
 /* ============ 10. 视图 chips ============ */
 .vtab {
@@ -851,7 +851,7 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   padding: var(--s2) var(--s4);
   margin: 0;
   background: var(--color-primary-tint);
-  color: var(--color-primary-active);
+  color: var(--color-on-primary-tint);
   font-size: var(--f-xs);
   border-bottom: 1px solid var(--color-line);
 }

@@ -427,7 +427,7 @@
   background: var(--color-field);
 }
 .pill.done {
-  color: var(--success-ink);
+  color: var(--success-on-tint);
   border-color: color-mix(in oklab, var(--success) 30%, var(--color-line));
 }
 .pill.fail {
@@ -439,7 +439,7 @@
   border-color: color-mix(in oklab, var(--accent) 30%, var(--color-line));
 }
 .pill.paused {
-  color: var(--warning-ink);
+  color: var(--warning-on-tint);
   border-color: color-mix(in oklab, var(--warning) 30%, var(--color-line));
 }
 

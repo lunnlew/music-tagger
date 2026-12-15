@@ -162,10 +162,10 @@
 /* 六种稳定配色：取主色 / 强调 / 成功 / 警告 / 危险 / 蓝，都是变量，深色主题自动适配 */
 .bv-tone-0 { background: linear-gradient(140deg, var(--color-primary), var(--color-primary-active)); }
 .bv-tone-1 { background: linear-gradient(140deg, var(--accent), var(--accent)); filter: saturate(0.95); }
-.bv-tone-2 { background: linear-gradient(140deg, var(--success), var(--success-ink)); }
-.bv-tone-3 { background: linear-gradient(140deg, var(--warning), var(--warning-ink)); }
+.bv-tone-2 { background: linear-gradient(140deg, var(--success), var(--success-on-tint)); }
+.bv-tone-3 { background: linear-gradient(140deg, var(--warning), var(--warning-on-tint)); }
 .bv-tone-4 { background: linear-gradient(140deg, var(--danger), var(--danger)); filter: saturate(0.9) brightness(0.9); }
-.bv-tone-5 { background: linear-gradient(140deg, var(--busy), var(--accent)); filter: saturate(0.8); }
+.bv-tone-5 { background: linear-gradient(140deg, var(--color-primary), var(--accent)); filter: saturate(0.8); }
 
 /* 名称 / 元信息 / 覆盖率条 */
 .bv-name {

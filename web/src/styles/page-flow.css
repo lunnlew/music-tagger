@@ -58,7 +58,7 @@
   min-width: 0;
 }
 .onb-promise .t { font-size: var(--f-sm); font-weight: 600; color: var(--success); }
-.onb-promise .d { font-size: var(--f-xs); color: var(--success-ink, var(--success)); margin-top: 2px; line-height: 1.5; }
+.onb-promise .d { font-size: var(--f-xs); color: var(--success-on-tint, var(--success)); margin-top: 2px; line-height: 1.5; }
 
 .onb-field { margin-bottom: var(--s5); min-width: 0; }
 .onb-field label { display: block; font-size: var(--f-sm); font-weight: 600; margin-bottom: var(--s2); }

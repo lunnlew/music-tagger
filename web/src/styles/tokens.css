@@ -21,19 +21,16 @@
   /* ---- 主色 / 强调 / 语义 ---- */
 
 
-  /* ---- tint 底上的文字（#608 / 裁决 #620 选项 1）----
-     同族品牌色压在同族半透明 tint 上时原色不达 WCAG AA：--primary 3.61:1、
-     --accent 3.97:1、--success 3.85:1、--warning 3.80:1（最差表面 --surface-3）。
-     这一组只用于「tint 底上的文字」；底色侧继续用 --primary / --accent /
-     --success / --warning，所以按钮、状态点、进度条的观感不变。
-     取值与 --primary-deep / --success-ink / --warning-ink 同值，避免多造一层配色。 */
-  /* #729：danger 族同款。浅色主题原色 #B3261E 压在 tint-danger 上已是 4.58:1，
-     仍单独立一支，让深色主题能把文字单独提亮而不动底色。 */
+  /* ---- tint 底上的文字（#608 / 裁决 #620 选项 1；#729 补 danger 族）----
+     由 tokens.generated.css 从主题令牌提供（--color-on-primary-tint /
+     --*-on-tint），只用于 tint 底上的文字；底色侧继续用原色，
+     所以按钮、状态点、进度条的观感不变。 */
 
   /* ---- 文字专用色 ---- */
-  /* 同上：--text-arrow 是差异视图里的「→」箭头字，浅色主题下旧值只有 3.06:1。 */
-  --text-on-danger: #FFFFFF;
-  --text-on-success: #FFFFFF;
+  /* 实色 danger/success 底上的字：浅色用 near-white、深色用 near-black，
+     跟随 --color-text-inverse 随主题自适应（深色 #F85149 上写死 #FFF 只有 3.35:1）。 */
+  --text-on-danger: var(--color-text-inverse);
+  --text-on-success: var(--color-text-inverse);
 
   /* ---- 毛玻璃 ---- */
 

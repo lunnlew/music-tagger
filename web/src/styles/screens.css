@@ -89,7 +89,7 @@
   color: var(--color-text); text-decoration: none; font-size: var(--t-sm);
 }
 .snav a:hover { background: var(--hover); }
-.snav a.on { background: var(--color-primary-tint); color: var(--color-primary-active); font-weight: 600; }
+.snav a.on { background: var(--color-primary-tint); color: var(--color-on-primary-tint); font-weight: 600; }
 .snav svg { width: 15px; height: 15px; color: var(--color-text-muted); }
 
 .form-title {
@@ -460,7 +460,7 @@
 .field-lock:hover { opacity: 1; color: var(--color-text); background: var(--hover); }
 .field-lock:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
 .field-lock.on { opacity: 1; color: var(--color-primary); }
-.field-lock.on:hover { background: var(--color-primary-tint); }
+.field-lock.on:hover { background: var(--color-primary-tint); color: var(--color-on-primary-tint); }
 .field-lock svg { width: 14px; height: 14px; }
 /* 锁定字段：输入框视觉上「冻结」，避免用户以为还能改 */
 .field-lock-wrap > input:read-only { background: var(--hover); color: var(--color-text-muted); cursor: default; }
@@ -708,7 +708,7 @@
 .log-time { color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 .log-level { font-weight: 600; letter-spacing: .02em; }
 .lv-info { color: var(--accent); }
-.lv-warn { color: var(--warning-ink); }
+.lv-warn { color: var(--warning-on-tint); }
 .lv-error { color: var(--danger); }
 .lv-quiet { color: var(--color-text-muted); }
 .log-target { color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -734,7 +734,7 @@
 .log-stat b { font-size: var(--t-lg); font-variant-numeric: tabular-nums; }
 .log-stat span { font-size: var(--f-xs); color: var(--color-text-muted); letter-spacing: .08em; }
 .log-stat.bad b { color: var(--danger); }
-.log-stat.warn b { color: var(--warning-ink); }
+.log-stat.warn b { color: var(--warning-on-tint); }
 .log-note p { margin: 0 0 6px; font-size: var(--t-xs); color: var(--color-text-muted); line-height: 1.7; }
 .log-actions { display: grid; gap: 6px; }
 .log-actions .btn { justify-content: center; }
@@ -857,7 +857,7 @@
 .detail-sub { font-size: var(--t-xs); color: var(--color-text-muted); margin-top: 2px; }
 .detail-path { font-family: var(--mono); font-size: var(--f-xs); color: var(--color-text-muted); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .diff-head { display: flex; align-items: center; gap: 8px; padding: 0 12px 6px; }
-.src-tag { font-size: var(--f-xs); padding: 2px 6px; border-radius: var(--radius-full); background: var(--color-primary-tint); color: var(--color-primary-active); }
+.src-tag { font-size: var(--f-xs); padding: 2px 6px; border-radius: var(--radius-full); background: var(--color-primary-tint); color: var(--color-on-primary-tint); }
 .conf-badge { font-size: var(--f-xs); font-weight: 600; color: var(--color-primary-active); }
 .diff-list { display: grid; gap: 2px; padding: 0 12px; }
 .diff-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) 14px minmax(0, 1fr); gap: 6px; align-items: baseline; padding: 3px 0; font-size: var(--t-xs); }
@@ -955,7 +955,7 @@
 }
 .cfg-apply.apply-restart {
   background: var(--warn-bg, var(--color-surface-2));
-  color: var(--warn, var(--color-text-muted));
+  color: var(--warning-on-tint);
 }
 
 /* 设置页：标签与控件成组，不再拉到屏幕两端 */
