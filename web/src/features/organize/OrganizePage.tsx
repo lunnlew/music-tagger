@@ -29,11 +29,13 @@ const fmt = (n: number) => n.toLocaleString("zh-CN");
 const statusPill = (s: string) =>
   s === "ok"
     ? { cls: "pill-ok", label: t("可移动") }
-    : s === "skip-in-place"
-      ? { cls: "pill-none", label: t("已就位") }
-      : s === "skip-exists" || s === "skip-conflict"
-        ? { cls: "pill-pending", label: t("冲突") }
-        : { cls: "pill-none", label: t("跳过") };
+    : s === "keep-both"
+      ? { cls: "pill-ok", label: t("保留两份") }
+      : s === "skip-in-place"
+        ? { cls: "pill-none", label: t("已就位") }
+        : s === "skip-exists" || s === "skip-conflict"
+          ? { cls: "pill-pending", label: t("冲突") }
+          : { cls: "pill-none", label: t("跳过") };
 
 /** 执行结果的逐行徽标：成功 / 失败 / 跳过 */
 const resultPill = (s: string) =>
@@ -48,8 +50,7 @@ export function OrganizePage() {
   const navigate = useNavigate();
   const { current } = useLibrary();
   const [template, setTemplate] = useState(DEFAULT_TEMPLATE);
-  // 冲突策略：默认「跳过」（R5）。后端目前只实现跳过——其它选项如实告知不生效
-  // TODO(V2): 后端 organize/apply 支持策略参数后接通
+  // 冲突策略：默认「跳过」（R5）；「保留两份」由后端唯一化目标文件名（#1030）。
   const [strategy, setStrategy] = useState("skip");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -57,8 +58,8 @@ export function OrganizePage() {
   const [report, setReport] = useState<OrganizeReport | null>(null);
 
   const planQ = useQuery({
-    queryKey: ["organize-plan", template],
-    queryFn: () => organizeApi.plan(template),
+    queryKey: ["organize-plan", template, strategy],
+    queryFn: () => organizeApi.plan(template, strategy),
     enabled: current.id > 0,
     retry: 1,
   });
@@ -72,21 +73,33 @@ export function OrganizePage() {
   // #487 验收 1 后半：没有待撤销的整理时，「恢复上次」保持禁用（后端按反向清单判定）。
   // 旧后端不返回该字段时按「可撤销」处理，避免升级前端后把已有反向清单锁死。
   const reversible = planQ.data?.reversible ?? true;
-  const okCount = useMemo(() => plan.filter((r) => r.status === "ok").length, [plan]);
-  // 冲突 = 目标已在磁盘上 + 同批多首指向同一路径
-  const conflictCount = useMemo(
+  // 「将移动」= 直接可移动 + keep-both 待唯一化（两者执行时都会移动）。
+  const movableCount = useMemo(
+    () => plan.filter((r) => r.status === "ok" || r.status === "keep-both").length,
+    [plan],
+  );
+  // 冲突 = 目标已在磁盘上 + 同批多首指向同一路径；keep-both 也属于被策略化解的冲突。
+  const skippedConflictCount = useMemo(
     () => plan.filter((r) => r.status === "skip-exists" || r.status === "skip-conflict").length,
     [plan],
   );
-  const skipCount = plan.length - okCount - conflictCount;
+  const conflictCount = useMemo(
+    () =>
+      plan.filter(
+        (r) =>
+          r.status === "skip-exists" || r.status === "skip-conflict" || r.status === "keep-both",
+      ).length,
+    [plan],
+  );
+  const skipCount = plan.length - movableCount - skippedConflictCount;
   const root = current.roots[0] ?? "";
-  const sample = plan.find((r) => r.status === "ok")?.new_rel ?? null;
+  const sample = plan.find((r) => r.status === "ok" || r.status === "keep-both")?.new_rel ?? null;
 
   const run = async (kind: "apply" | "reverse") => {
     setBusy(true);
     try {
       const r =
-        kind === "apply" ? await organizeApi.apply(template) : await organizeApi.reverse();
+        kind === "apply" ? await organizeApi.apply(template, strategy) : await organizeApi.reverse();
       setReport((r.rows ?? []).length > 0 ? r : null);
       setMsg(
         kind === "apply"
@@ -133,10 +146,10 @@ export function OrganizePage() {
           <button
             className="btn btn-danger"
             data-testid="mbar-org-apply"
-            disabled={busy || !live || okCount === 0}
+            disabled={busy || !live || movableCount === 0}
             onClick={() => void run("apply")}
           >
-            {t("移动 {n} 首", { n: okCount })}
+            {t("移动 {n} 首", { n: movableCount })}
           </button>
           <button
             className="btn"
@@ -203,17 +216,23 @@ export function OrganizePage() {
           {failed
             ? t("预览没取到：下面的 0 不代表没有冲突，也不代表没有可整理的条目。")
             : conflictCount > 0
-              ? t("有 {n} 首的目标路径已被占用（同名文件已存在，或同批多首指向同一路径），按当前策略「跳过」处理，不会覆盖已有文件。", {
-                  n: conflictCount,
-                })
-              : t("没有发现同名文件冲突，按当前策略「跳过」处理，不会覆盖已有文件。")}
+              ? strategy === "keep-both"
+                ? t("有 {n} 首的目标路径已被占用（同名文件已存在，或同批多首指向同一路径），按当前策略「保留两份」处理：不会覆盖已有文件，冲突项会用唯一文件名另存。", {
+                    n: conflictCount,
+                  })
+                : t("有 {n} 首的目标路径已被占用（同名文件已存在，或同批多首指向同一路径），按当前策略「跳过」处理，不会覆盖已有文件。", {
+                    n: conflictCount,
+                  })
+              : strategy === "keep-both"
+                ? t("没有发现同名文件冲突，不会覆盖已有文件。")
+                : t("没有发现同名文件冲突，按当前策略「跳过」处理，不会覆盖已有文件。")}
         </span>
       </div>
 
       {/* 统计条 + 冲突策略 */}
       <div className="ops">
         <span className="mstat mov">
-          <b className="num" data-testid="org-move-count">{fmtOrDash(okCount)}</b> {t("首将移动")}
+          <b className="num" data-testid="org-move-count">{fmtOrDash(movableCount)}</b> {t("首将移动")}
         </span>
         <span className="mstat cft">
           <b className="num" data-testid="org-conflict-count">{fmtOrDash(conflictCount)}</b> {t("首冲突")}
@@ -235,14 +254,8 @@ export function OrganizePage() {
           aria-label={t("冲突策略")}
         >
           <option value="skip">{t("跳过")}</option>
-          <option value="overwrite">{t("覆盖")}</option>
           <option value="keep-both">{t("保留两份")}</option>
         </select>
-        {strategy !== "skip" && (
-          <span className="label" style={{ color: "var(--warning)" }}>
-            {t("当前版本只支持「跳过」，选择不会改变移动行为")}
-          </span>
-        )}
       </div>
 
       {/* 预览表：每行先看得见会发生什么（foobar2000 模式） */}
@@ -336,11 +349,11 @@ export function OrganizePage() {
             <button
               className="btn btn-danger btn-lg"
               data-testid="org-apply"
-              disabled={busy || !live || okCount === 0}
+              disabled={busy || !live || movableCount === 0}
               title={t("移动会改动文件的所在目录；移动后 7 天内可一键还原")}
               onClick={() => void run("apply")}
             >
-              {t("移动 {n} 首", { n: okCount })}
+              {t("移动 {n} 首", { n: movableCount })}
             </button>
             <button className="btn btn-lg" onClick={() => navigate("/library")}>
               {t("取消")}

@@ -9,9 +9,21 @@ use rusqlite::params;
 
 use crate::AppState;
 use crate::api_err;
+use crate::organize::OrganizeStrategy;
 use crate::routes::library::OrganizeReq;
 use crate::trash;
 use crate::{JobFlow, spawn_job};
+
+/// 解析整理策略：未提供 = 旧调用方默认 `Skip`；只认 `skip` / `keep-both`。
+///
+/// 返回 Err 时由调用方回 400（非法值不能静默回落到跳过）。
+fn strategy_of(req: &OrganizeReq) -> Result<OrganizeStrategy, String> {
+    match req.strategy.as_deref() {
+        None => Ok(OrganizeStrategy::Skip),
+        Some(raw) => OrganizeStrategy::parse(raw)
+            .ok_or_else(|| format!("不支持的整理策略：{raw}（支持 skip / keep-both）")),
+    }
+}
 
 pub(crate) async fn api_list_trash(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -25,12 +37,22 @@ pub(crate) async fn api_organize_plan(
     State(st): State<AppState>,
     Json(req): Json<OrganizeReq>,
 ) -> Response {
+    let strategy = match strategy_of(&req) {
+        Ok(s) => s,
+        Err(msg) => return api_err(StatusCode::BAD_REQUEST, 2, msg),
+    };
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let tpl = req
         .template
         .as_deref()
         .unwrap_or(crate::organize::DEFAULT_TEMPLATE);
-    match crate::organize::plan_organize(&conn, tpl) {
+    let planned = match strategy {
+        OrganizeStrategy::Skip => crate::organize::plan_organize(&conn, tpl),
+        OrganizeStrategy::KeepBoth => {
+            crate::organize::plan_organize_with_strategy(&conn, tpl, strategy)
+        }
+    };
+    match planned {
         Ok(rows) => {
             let ok = rows.iter().filter(|r| r.status == "ok").count();
             // #487 验收 1 后半：「恢复上次」是否有内容可撤销由反向清单决定。
@@ -49,16 +71,32 @@ pub(crate) async fn api_organize_apply(
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝移动");
     }
+    let strategy = match strategy_of(&req) {
+        Ok(s) => s,
+        Err(msg) => return api_err(StatusCode::BAD_REQUEST, 2, msg),
+    };
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let tpl = req
         .template
         .as_deref()
         .unwrap_or(crate::organize::DEFAULT_TEMPLATE);
-    let rows = match crate::organize::plan_organize(&conn, tpl) {
+    let planned = match strategy {
+        OrganizeStrategy::Skip => crate::organize::plan_organize(&conn, tpl),
+        OrganizeStrategy::KeepBoth => {
+            crate::organize::plan_organize_with_strategy(&conn, tpl, strategy)
+        }
+    };
+    let rows = match planned {
         Ok(r) => r,
         Err(e) => return api_err(StatusCode::BAD_REQUEST, 2, e.to_string()),
     };
-    match crate::organize::apply_organize(&conn, &st.data_dir, &rows) {
+    let applied = match strategy {
+        OrganizeStrategy::Skip => crate::organize::apply_organize(&conn, &st.data_dir, &rows),
+        OrganizeStrategy::KeepBoth => {
+            crate::organize::apply_organize_with_strategy(&conn, &st.data_dir, &rows, strategy)
+        }
+    };
+    match applied {
         Ok(rep) => Json(rep).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }

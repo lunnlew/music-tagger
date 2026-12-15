@@ -672,6 +672,8 @@ pub(crate) async fn api_patches(
 #[derive(Debug, Deserialize)]
 pub(crate) struct OrganizeReq {
     pub(crate) template: Option<String>,
+    /// `skip`（缺省）| `keep-both`；非法值由 `/api/organize/plan|apply` 回 400（#1030）。
+    pub(crate) strategy: Option<String>,
 }
 
 type CountsCache = std::sync::Mutex<std::collections::HashMap<i64, (std::time::Instant, String)>>;

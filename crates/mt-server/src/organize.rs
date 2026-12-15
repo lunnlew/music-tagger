@@ -48,6 +48,18 @@ pub enum OrganizeStrategy {
     KeepBoth,
 }
 
+impl OrganizeStrategy {
+    /// 接口层的策略字符串（#1030）：未提供时调用方按 `Skip` 处理；
+    /// 这里只认 `skip` / `keep-both`，其余（含旧的 `overwrite`）返回 `None` 由路由回 400。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "skip" => Some(Self::Skip),
+            "keep-both" => Some(Self::KeepBoth),
+            _ => None,
+        }
+    }
+}
+
 /// 执行结果的逐行记录：每首受影响的曲目一行，成功/失败/跳过都能归属到具体曲目。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ApplyRow {
