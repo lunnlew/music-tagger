@@ -299,15 +299,15 @@ export interface OrganizeReport {
 }
 
 export const organizeApi = {
-  plan: (template?: string) =>
+  plan: (template?: string, strategy?: string) =>
     api<{ rows: OrganizePlanRow[]; ok: number; reversible?: boolean }>("/api/organize/plan", {
       method: "POST",
-      body: JSON.stringify({ template }),
+      body: JSON.stringify({ template, strategy }),
     }),
-  apply: (template?: string) =>
+  apply: (template?: string, strategy?: string) =>
     api<OrganizeReport>("/api/organize/apply", {
       method: "POST",
-      body: JSON.stringify({ template }),
+      body: JSON.stringify({ template, strategy }),
     }),
   reverse: () => api<OrganizeReport>("/api/organize/reverse", { method: "POST" }),
 };

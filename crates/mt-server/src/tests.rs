@@ -5579,3 +5579,175 @@ async fn sources_put_rejects_unknown_ids_and_keeps_defaults() {
 
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// #1030：给整理路由用例建一个可写库根 + 一首带完整标签的曲目。
+/// 返回曲目 id；音频文件由调用方写到 `root/rel`。
+fn seed_organize_route_track(st: &AppState, root: &std::path::Path, rel: &str, title: &str) -> i64 {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let root_s = root.to_string_lossy().to_string();
+    conn.execute(
+        "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', ?1)",
+        rusqlite::params![root_s],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO library_root (library_id, path) VALUES (1, ?1)",
+        rusqlite::params![root_s],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO track (library_id, path_key, rel_path) VALUES (1, ?1, ?2)",
+        rusqlite::params![rel.to_lowercase(), rel],
+    )
+    .unwrap();
+    let tid = conn.last_insert_rowid();
+    let commit = mt_db::create_commit(&conn, Some(1), "test", Some("seed")).unwrap();
+    let tags = mt_core::TagSet {
+        title: Some(title.to_string()),
+        artist: Some("A".into()),
+        album_artist: Some("A".into()),
+        album: Some("Alb".into()),
+        track_no: Some(1),
+        year: Some(2020),
+        ..Default::default()
+    };
+    mt_db::save_version(&conn, mt_core::TrackId(tid), commit, &tags).unwrap();
+    tid
+}
+
+/// #1030：`/api/organize/plan|apply` 的 `strategy` 只认 `skip` / `keep-both`；
+/// 非法值必须 400（含前端已移除的 `overwrite`），不能静默回落到跳过。
+#[tokio::test]
+async fn organize_route_rejects_unknown_strategy() {
+    let d = tmp("organize-route-strategy");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    for (path, body) in [
+        ("/api/organize/plan", r#"{"strategy":"overwrite"}"#),
+        ("/api/organize/apply", r#"{"strategy":"bogus"}"#),
+    ] {
+        let res = post_json(app.clone(), path, body).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{path} {body}");
+        let text = body_json(res).await;
+        assert!(
+            text.contains("不支持的整理策略"),
+            "{path} 的 400 要说清原因: {text}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// #1030 路由级端到端：缺省仍是 skip；keep-both 预演标 `keep-both`，
+/// 执行唯一化到 `taken (2).flac` 且不覆盖已有文件，`/api/organize/reverse` 能还原。
+#[tokio::test]
+async fn organize_route_keep_both_plans_applies_and_reverses() {
+    let d = tmp("organize-route-keep-both");
+    let root = d.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("src.flac"), b"source-bytes").unwrap();
+    std::fs::write(root.join("taken.flac"), b"original-bytes").unwrap();
+    let st = state(&d, Auth::new(Some("t".into()), None, false));
+    let tid = seed_organize_route_track(&st, &root, "src.flac", "taken");
+    let app = crate::routes::build(st.clone());
+
+    // 缺省策略保持旧行为：目标已存在 → skip-exists。
+    let res = post_json(
+        app.clone(),
+        "/api/organize/plan",
+        r#"{"template":"{title}.flac"}"#,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let row = v["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["track_id"].as_i64() == Some(tid))
+        .unwrap();
+    assert_eq!(row["status"], "skip-exists", "{body}");
+
+    // keep-both 预演：同一行变成 keep-both。
+    let plan_body = r#"{"template":"{title}.flac","strategy":"keep-both"}"#;
+    let res = post_json(app.clone(), "/api/organize/plan", plan_body).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let row = v["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["track_id"].as_i64() == Some(tid))
+        .unwrap();
+    assert_eq!(row["status"], "keep-both", "{body}");
+
+    // 执行：唯一化到 taken (2).flac，不覆盖原文件。
+    let res = post_json(app.clone(), "/api/organize/apply", plan_body).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["moved"], 1, "{body}");
+    let apply_row = v["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["track_id"].as_i64() == Some(tid))
+        .unwrap();
+    assert_eq!(apply_row["status"], "moved", "{body}");
+    assert_eq!(apply_row["new_rel"], "taken (2).flac", "{body}");
+    assert_eq!(
+        std::fs::read(root.join("taken.flac")).unwrap(),
+        b"original-bytes",
+        "已有目标文件不能被覆盖"
+    );
+    assert_eq!(
+        std::fs::read(root.join("taken (2).flac")).unwrap(),
+        b"source-bytes"
+    );
+    assert!(!root.join("src.flac").exists());
+    let rel: String = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT rel_path FROM track WHERE id=?1",
+            rusqlite::params![tid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rel, "taken (2).flac");
+
+    // 反向：唯一化后的实际落点也能还原回原路径。
+    let res = post_json(app, "/api/organize/reverse", "{}").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["moved"], 1, "{body}");
+    assert_eq!(
+        std::fs::read(root.join("src.flac")).unwrap(),
+        b"source-bytes"
+    );
+    assert!(!root.join("taken (2).flac").exists());
+    assert_eq!(
+        std::fs::read(root.join("taken.flac")).unwrap(),
+        b"original-bytes"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// #1030：只读模式下 `/api/organize/apply` 与 `/reverse` 仍必须 403（即使带新 strategy）。
+#[tokio::test]
+async fn organize_route_read_only_apply_and_reverse_still_forbidden() {
+    let (d, st) = readonly_state("organize-readonly-1030");
+    let app = crate::routes::build(st);
+    let res = post_json(
+        app.clone(),
+        "/api/organize/apply",
+        r#"{"strategy":"keep-both"}"#,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = post_json(app, "/api/organize/reverse", "{}").await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let _ = std::fs::remove_dir_all(d);
+}

@@ -24,10 +24,18 @@ import { tid } from "../helpers/selectors";
  * `expectUiCountsMatchPlan` 是「重新取一次预演 → 再比界面」，并包在 `expect.poll`
  * 里等它收敛。
  */
-function planCounts(rows: PlanRow[]) {
-  const movable = rows.filter((r) => r.status === "ok").length;
-  const conflict = rows.filter((r) => r.status === "skip-exists" || r.status === "skip-conflict").length;
-  return { movable, conflict, skipped: rows.length - movable - conflict };
+function planCounts(rows: PlanRow[], strategy = "skip") {
+  const keepBoth = strategy === "keep-both";
+  const movable = rows.filter(
+    (r) => r.status === "ok" || (keepBoth && r.status === "keep-both"),
+  ).length;
+  const skippedConflict = rows.filter(
+    (r) => r.status === "skip-exists" || r.status === "skip-conflict",
+  ).length;
+  const conflict = keepBoth
+    ? rows.filter((r) => r.status === "keep-both").length
+    : skippedConflict;
+  return { movable, conflict, skipped: rows.length - movable - skippedConflict };
 }
 
 /**
@@ -39,12 +47,17 @@ function planCounts(rows: PlanRow[]) {
  *
  * 返回字符串而不是布尔：超时信息里能直接看到两边各自的数字（排障用）。
  */
-async function expectUiCountsMatchPlan(api: TestApi, page: import("playwright").Page, template: string) {
+async function expectUiCountsMatchPlan(
+  api: TestApi,
+  page: import("playwright").Page,
+  template: string,
+  strategy = "skip",
+) {
   await expect
     .poll(
       async () => {
-        const fresh = await writeApi<Plan>(api, "/api/organize/plan", "POST", { template });
-        const want = planCounts(fresh.rows);
+        const fresh = await writeApi<Plan>(api, "/api/organize/plan", "POST", { template, strategy });
+        const want = planCounts(fresh.rows, strategy);
         const uiConflict = (await tid(page, "org-conflict-count").innerText()).trim();
         const uiMovable = (await tid(page, "org-move-count").innerText()).trim();
         return `冲突 ${uiConflict}/${want.conflict} 可移动 ${uiMovable}/${want.movable}`;
@@ -193,6 +206,91 @@ test.describe("#498 整理默认模板", () => {
     } finally {
       await dropLibrary(api, lib.id);
       if (fs.existsSync(uniquePath)) fs.rmSync(uniquePath, { force: true });
+    }
+  });
+});
+
+/**
+ * #1030：整理页的「保留两份」策略端到端。
+ *
+ * 目标路径已被同名文件占用时，选 keep-both 后：
+ *   ① 预览状态从「冲突」变成「保留两份」，统计条按 keep-both 口径（可移动含 keep-both）；
+ *   ② 执行后原目标文件不被覆盖、曲目落到唯一的 `(2)` 文件名；
+ *   ③ 「恢复上次」能把曲目还原回原路径，且原目标文件仍在。
+ */
+test.describe("Iter 3 整理策略 [#1030]", () => {
+  test("[OL-19:keep-both] 冲突目标按「保留两份」执行，唯一化不改原文件且可反向", async ({ page, api }) => {
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const srcRel = `e2e-org-kb-src-${stamp}.flac`;
+    const takenRel = `e2e-org-kb-taken-${stamp}.flac`;
+    const takenStem = takenRel.replace(/\.flac$/, "");
+    const srcPath = path.join(HOST_MUSIC_DIR, srcRel);
+    const takenPath = path.join(HOST_MUSIC_DIR, takenRel);
+    fs.copyFileSync(path.join(HOST_MUSIC_DIR, "alpha01.flac"), srcPath);
+    fs.copyFileSync(path.join(HOST_MUSIC_DIR, "alpha01.flac"), takenPath);
+
+    const lib = await writeApi<{ id: number }>(api, "/api/libraries", "POST", {
+      name: `e2e-orgkb-${stamp}`,
+      base_dir: MUSIC_DIR,
+    });
+    let track: TrackRow | undefined;
+    let reversed = false;
+    try {
+      const scan = await writeApi<{ job_id?: number }>(api, "/api/scan", "POST", { library_id: lib.id });
+      await expect
+        .poll(async () => (await api.job(scan.job_id!)).status, { timeout: 60_000, intervals: [300, 600, 1000] })
+        .toBe("done");
+      const list = await api.get<{ items: TrackRow[] }>(`/api/tracks?library_id=${lib.id}&limit=50`);
+      track = list.items.find((t) => t.rel_path === srcRel);
+      expect(track, `扫描应收录 ${srcRel}`).toBeTruthy();
+      await patchFullTags(api, track!, takenStem);
+
+      const template = `{title}.flac`;
+      await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
+      await page.goto("/organize");
+      await tid(page, "app-shell").waitFor({ state: "visible" });
+      await tid(page, "org-template").fill(template);
+      await expect(tid(page, `org-preview-row-${track!.id}`)).toBeVisible();
+      // 默认跳过：显示冲突，且下拉里不再有未实现的 overwrite。
+      await expect(tid(page, `org-preview-status-${track!.id}`)).toHaveText("冲突");
+      await expect(tid(page, "org-strategy")).toHaveValue("skip");
+      const optionValues = await tid(page, "org-strategy").locator("option").evaluateAll((els) =>
+        els.map((e) => (e as HTMLOptionElement).value),
+      );
+      expect(optionValues).toEqual(["skip", "keep-both"]);
+      await expectUiCountsMatchPlan(api, page, template);
+
+      // 切到「保留两份」：同一行变成「保留两份」，按钮可用。
+      await tid(page, "org-strategy").selectOption("keep-both");
+      await expect(tid(page, `org-preview-status-${track!.id}`)).toHaveText("保留两份");
+      await expectUiCountsMatchPlan(api, page, template, "keep-both");
+      await expect(tid(page, "org-apply")).toBeEnabled();
+      await tid(page, "org-apply").click();
+      await expect(tid(page, "org-msg")).toContainText("已移动");
+
+      const uniqueRel = `${takenStem} (2).flac`;
+      await expect
+        .poll(async () => (await api.get<{ track: TrackRow }>(`/api/tracks/${track!.id}`)).track.rel_path)
+        .toBe(uniqueRel);
+      expect(fs.existsSync(takenPath), "原目标文件必须仍在（不能被覆盖）").toBe(true);
+      expect(fs.existsSync(path.join(HOST_MUSIC_DIR, uniqueRel)), "唯一化后的文件应存在").toBe(true);
+
+      // 反向：曲目回到原路径，唯一化文件消失，原目标文件仍在。
+      await tid(page, "org-reverse").click();
+      await expect
+        .poll(async () => (await api.get<{ track: TrackRow }>(`/api/tracks/${track!.id}`)).track.rel_path)
+        .toBe(srcRel);
+      reversed = true;
+      expect(fs.existsSync(path.join(HOST_MUSIC_DIR, uniqueRel))).toBe(false);
+      expect(fs.existsSync(takenPath)).toBe(true);
+    } finally {
+      if (!reversed) {
+        await writeApi<unknown>(api, "/api/organize/reverse", "POST").catch(() => undefined);
+      }
+      await dropLibrary(api, lib.id);
+      for (const p of [srcPath, takenPath, path.join(HOST_MUSIC_DIR, `${takenStem} (2).flac`)]) {
+        if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+      }
     }
   });
 });
