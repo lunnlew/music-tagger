@@ -34,7 +34,16 @@ pub struct TrayJobSummary {
 }
 
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
-    let status = MenuItem::with_id(app, "status", status_text(&TrayJobSummary { active: 0, first: None }), false, None::<&str>)?;
+    let status = MenuItem::with_id(
+        app,
+        "status",
+        status_text(&TrayJobSummary {
+            active: 0,
+            first: None,
+        }),
+        false,
+        None::<&str>,
+    )?;
     let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 音橱", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&status, &show, &quit])?;
@@ -70,15 +79,17 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
 fn spawn_status_poller<R: Runtime>(handle: AppHandle<R>, status_item: MenuItem<R>) {
     let _ = std::thread::Builder::new()
         .name("tray-status".into())
-        .spawn(move || loop {
-            if let Some(summary) = fetch_summary() {
-                ACTIVE_TASKS.store(summary.active, Ordering::SeqCst);
-                let _ = status_item.set_text(status_text(&summary));
-                if let Some(tray) = handle.tray_by_id("main-tray") {
-                    let _ = tray.set_tooltip(Some(tooltip_text(&summary)));
+        .spawn(move || {
+            loop {
+                if let Some(summary) = fetch_summary() {
+                    ACTIVE_TASKS.store(summary.active, Ordering::SeqCst);
+                    let _ = status_item.set_text(status_text(&summary));
+                    if let Some(tray) = handle.tray_by_id("main-tray") {
+                        let _ = tray.set_tooltip(Some(tooltip_text(&summary)));
+                    }
                 }
+                std::thread::sleep(Duration::from_secs(2));
             }
-            std::thread::sleep(Duration::from_secs(2));
         });
 }
 
@@ -234,7 +245,10 @@ mod tests {
             })
         );
         assert_eq!(status_text(&s), "运行中：2 个任务 · 刮削 12/100");
-        assert_eq!(tooltip_text(&s), "音橱 Music Shelf · 运行中：2 个任务 · 刮削 12/100");
+        assert_eq!(
+            tooltip_text(&s),
+            "音橱 Music Shelf · 运行中：2 个任务 · 刮削 12/100"
+        );
     }
 
     #[test]
@@ -290,7 +304,9 @@ mod tests {
             let (mut sock, _) = listener.accept().unwrap();
             let mut req = [0u8; 1024];
             let _ = sock.read(&mut req);
-            let _ = sock.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = sock.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
         });
         assert!(get_fail(port));
         server.join().unwrap();
