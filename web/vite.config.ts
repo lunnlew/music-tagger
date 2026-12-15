@@ -15,5 +15,16 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        // #1037：页面已按路由懒加载；再把框架依赖与两套 i18n 词典拆成独立 chunk，
+        // 让首屏主包稳定低于 Vite 的 500 kB 告警线（各 chunk 仍会被浏览器缓存）。
+        manualChunks(id) {
+          if (id.includes("node_modules")) return "vendor";
+          if (/[\\/]src[\\/]i18n[\\/]/.test(id)) return "i18n";
+          return undefined;
+        },
+      },
+    },
   },
 });
