@@ -52,8 +52,9 @@ fn invalidate_counts_cache_clears_library_or_all() {
     let a = 909_971i64;
     let b = 909_972i64;
     let empty = serde_json::json!({ "total": 0 });
-    crate::routes::library::counts_cache_store(a, &empty);
-    crate::routes::library::counts_cache_store(b, &empty);
+    let e = crate::routes::library::counts_cache_epoch();
+    crate::routes::library::counts_cache_store(a, &empty, e);
+    crate::routes::library::counts_cache_store(b, &empty, e);
     invalidate_counts_cache(Some(a));
     assert!(
         crate::routes::library::counts_cache_hit(a).is_none(),
@@ -64,8 +65,36 @@ fn invalidate_counts_cache_clears_library_or_all() {
         "带 library_id 不应误伤其它库"
     );
 
-    crate::routes::library::counts_cache_store(a, &empty);
+    let e = crate::routes::library::counts_cache_epoch();
+    crate::routes::library::counts_cache_store(a, &empty, e);
     invalidate_counts_cache(None);
     assert!(crate::routes::library::counts_cache_hit(a).is_none());
     assert!(crate::routes::library::counts_cache_hit(b).is_none());
+}
+
+/// #1063 / R167：失效前开始的 GET 在失效后完成时不得把旧值写回缓存。
+#[test]
+fn stale_counts_store_after_invalidate_is_rejected() {
+    let id = 909_973i64;
+    let old = crate::routes::library::counts_cache_epoch();
+    crate::routes::library::counts_cache_store(id, &serde_json::json!({ "total": 0 }), old);
+    assert!(crate::routes::library::counts_cache_hit(id).is_some());
+    crate::routes::library::counts_cache_invalidate(id);
+    // 模拟失效前开始、失效后才完成的旧 GET
+    crate::routes::library::counts_cache_store(id, &serde_json::json!({ "total": 0 }), old);
+    assert!(
+        crate::routes::library::counts_cache_hit(id).is_none(),
+        "旧 epoch 的 store 不得写回缓存"
+    );
+    // 新 epoch 正常写入
+    let now = crate::routes::library::counts_cache_epoch();
+    crate::routes::library::counts_cache_store(id, &serde_json::json!({ "total": 13 }), now);
+    assert_eq!(
+        crate::routes::library::counts_cache_hit(id).as_deref(),
+        Some("{\"total\":13}")
+    );
+    // clear 同样递增 epoch，旧 epoch 不能再写回
+    crate::routes::library::counts_cache_clear();
+    crate::routes::library::counts_cache_store(id, &serde_json::json!({ "total": 13 }), now);
+    assert!(crate::routes::library::counts_cache_hit(id).is_none());
 }
