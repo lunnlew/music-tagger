@@ -237,6 +237,13 @@ pub(crate) fn counts_cache_invalidate(id: i64) {
     }
 }
 
+/// 清空全部 counts 缓存（#1061：按根/路径扫描时不知道会影响哪些库）。
+pub(crate) fn counts_cache_clear() {
+    if let Ok(mut g) = counts_cache().lock() {
+        g.clear();
+    }
+}
+
 /// 「待补标签」的单一判据：与补标签批次（`lib.rs` 的 batch 查询）同口径。
 ///
 /// 两种已知状态都不该算待补：

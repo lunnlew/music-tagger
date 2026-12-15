@@ -57,6 +57,18 @@ fn mark_library_offline(conn: &rusqlite::Connection, library_id: Option<i64>, of
     let _ = conn.execute(sql, params![lib]);
 }
 
+/// 扫描结束（含失败/取消）后让 counts 缓存失效（#1061）。
+///
+/// 必须在 `ctx.finish`/`ctx.fail` **之前**调用：前端看到任务终态会立刻重取
+/// counts，若终态先落库，缓存里仍是扫描前的旧值，界面就停在 0。
+/// 请求带 library_id 时只失效该库；按根/路径扫描（无 library_id）时清空全部。
+fn invalidate_counts_cache(lib: Option<i64>) {
+    match lib {
+        Some(id) => crate::routes::library::counts_cache_invalidate(id),
+        None => crate::routes::library::counts_cache_clear(),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct ScanReq {
     pub(crate) path: Option<String>,
@@ -122,6 +134,7 @@ pub(crate) fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Respon
             .unwrap_or(false)
         {
             // 扫描 worker 被禁用：任务已建，必须给出终态而不是永远 running
+            invalidate_counts_cache(lib);
             ctx.fail("扫描 worker 已被 MT_NO_WORKERS 禁用（去掉 3 或 all 才能扫描）");
             return;
         }
@@ -147,6 +160,7 @@ pub(crate) fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Respon
                     "库根不可达：{}（网络共享或磁盘离线，已标记为离线）",
                     r.display()
                 );
+                invalidate_counts_cache(lib);
                 ctx.fail(&reason);
                 return;
             }
@@ -178,6 +192,7 @@ pub(crate) fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Respon
                             Some(&format!("{}: {e}", r.display())),
                         );
                     }
+                    invalidate_counts_cache(lib);
                     ctx.finish("failed", "{}");
                     return;
                 }
@@ -197,6 +212,7 @@ pub(crate) fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Respon
             if cancelled { done_count } else { audio_total },
             audio_total,
         );
+        invalidate_counts_cache(lib);
         ctx.finish(status, &payload);
         // 通知中心：扫描结束写一条（成功 / 取消）
         {
