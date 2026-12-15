@@ -210,6 +210,11 @@
 | R180 | `scripts/nas-soak.ps1` 的 8–24h 长跑与 7 万首 counts（#1069 判决残余 3） | 8–24h 真实 NAS 长跑未真跑；counts 对 7 万首大库的耗时/30s 超时行为未验（脚本 counts 采样超时容忍并留空）。 | 环境/时长限制；脚本正是为人工长跑准备。按 `verification.md` §7 记清单、不开单。 | 人工在真实 NAS 跑 8–24h（#1024/#1021）时 |
 | R181 | `scripts/nas-soak.ps1` 路径含空格/中文（#1069 判决残余 4） | `Start-Process -ArgumentList` 数组未给参数加引号；`-MusicDir`/`-DataDir` 含空格时可能被服务端拆成多个参数（本次路径无空格未覆盖）。 | 边界输入；常见仓库/临时路径无空格即可用。按 `verification.md` §7 记清单、不开单。 | 有人用含空格的 NAS/目录路径运行脚本或改启动参数时 |
 | R182 | `scripts/nas-soak.ps1` 的 `-KeepServer` 清理（#1069 判决残余 5） | `-KeepServer` 保留服务，但 finally 仍删除 cookies.txt/resp/req；续用会话需重新登录。 | 调试便利性取舍；重新登录即可。按 `verification.md` §7 记清单、不开单。 | 有人依赖 KeepServer 保持已登录会话时 |
+| R183 | `crates/mt-server/src/routes/misc.rs` healthz deep watchdog 阈值（#1071 判决残余 1） | healthz 的 `active >= MAX_ACTIVE` 判据无测试钉住（现有只有 healthz_is_public，无 deep 断言）；把阈值改回 `>` 不会被现有测试发现。 | 测试形状缺口；行为当下正确（cap 生效后 active 不会超过 64）。按 `verification.md` §7 记清单、不开单。 | 有人改 healthz deep watchdog 阈值或补 healthz deep 测试时 |
+| R184 | `crates/mt-server/src/watchdog.rs` 公开入口接线（#1071 判决残余 2） | 新测试只调私有 `run_with_timeout_cap`，未覆盖公开 `run_with_timeout` 到 `MAX_ACTIVE` 的接线；若公开入口改成绕过 cap，测试仍绿。 | 纯测试形状缺口；行为正确（公开入口直接 `run_with_timeout_cap(secs, MAX_ACTIVE, ...)`）。按 `verification.md` §7 记清单、不开单。 | 有人改 run_with_timeout 公开入口或补接线测试时 |
+| R185 | `crates/mt-server/src/watchdog.rs` 测试锁范围（#1071 判决残余 3） | 测试锁只覆盖 watchdog 模块；ACTIVE 是进程级，fingerprint 等其它模块测试并行调用 `run_with_timeout` 时，`stats().active == 0` / cap=1 用例存在偶发失败风险（本次 821 用例全绿）。 | 测试并行基建限制；正常 ctest 多轮暂未见失败。按 `verification.md` §7 记清单、不开单。 | 该模块测试偶发失败或有人并行跑更多 watchdog 测试时 |
+| R186 | `crates/mt-server/src/watchdog.rs` 固定上限与 50ms 排队轮询（#1071 判决评估） | `MAX_ACTIVE=64` 固定不可配；排队空槽用 50ms 轮询（槽位释放后最多约 50ms 延迟）；若将来可配，healthz 阈值需共用同一配置。 | 当前正常并发远低于 64，不造成排队；50ms 延迟可忽略。按 `verification.md` §7 记清单、不开单。 | 有人需要按机器调整看门狗并发上限或对延迟敏感时 |
+
 
 
 
