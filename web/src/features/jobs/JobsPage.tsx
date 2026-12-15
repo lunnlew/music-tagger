@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
 import { ErrorState } from "../../components/ui";
 import { t, useLang, type Lang } from "../../i18n";
-import { ApiError, countsApi, jobsApi, logsApi, type JobRow } from "../../api/client";
+import { ApiError, countsApi, jobsApi, logsApi, systemApi, type JobRow } from "../../api/client";
 import { useLibrary } from "../../state/library";
 import {
   canResumeJob,
@@ -163,6 +163,15 @@ export function JobsPage() {
     staleTime: 30_000,
     retry: 0,
   });
+  // #1059：后台 worker 停滞时 /healthz?deep=1 会回 503 + stalled；在任务中心可见，别让用户以为任务在跑。
+  const healthQ = useQuery({
+    queryKey: ["health-deep"],
+    queryFn: systemApi.healthDeep,
+    refetchInterval: 15000,
+    staleTime: 10_000,
+    retry: 0,
+  });
+  const stalled = healthQ.data?.stalled ?? [];
 
   const jobs: JobRow[] = q.data?.items ?? [];
   // #495：任务列表请求失败时，页面原先照样说「还没有任务 / 0 个任务」——
@@ -365,6 +374,14 @@ export function JobsPage() {
       }
     >
       <div className="jobs-page">
+        {stalled.length > 0 && (
+          <div className="err-banner" role="status" data-testid="jobs-stall-banner">
+            <span>
+              <b>{t("后台任务可能停滞", lang)}</b>{" "}
+              {t("停滞的 worker：{list}。任务中心每 15 秒检查一次后台心跳，可查看日志或重启服务。", { list: stalled.join(", ") }, lang)}
+            </span>
+          </div>
+        )}
         {/* 结果摘要：用人话，不用 32/32 100% */}
         <div className="jobs-result">
           <h1>

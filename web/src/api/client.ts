@@ -28,20 +28,45 @@ const inTauri =
   (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
 const base = () => window.__MT_BASE__ ?? (inTauri ? DESKTOP_API_BASE : "");
 
-export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+function requestInit(init?: RequestInit): RequestInit {
   const headers = new Headers(init?.headers);
   headers.set("Accept", "application/json");
   const token = window.__MT_TOKEN__;
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (init?.body) headers.set("Content-Type", "application/json");
+  return { ...init, headers };
+}
 
-  const res = await fetch(`${base()}${path}`, { ...init, headers });
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${base()}${path}`, requestInit(init));
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new ApiError(res.status, body);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+/**
+ * 容忍非 2xx 仍解析 JSON 的请求（#1059：`/healthz?deep=1` 降级时回 503 + 诊断 JSON）。
+ * 只有非 2xx 且 body 不是 JSON 时才抛 ApiError。
+ */
+export async function apiJsonWithStatus<T>(
+  path: string,
+  init?: RequestInit,
+): Promise<{ status: number; data: T | null }> {
+  const res = await fetch(`${base()}${path}`, requestInit(init));
+  const text = await res.text().catch(() => "");
+  let data: T | null = null;
+  if (text) {
+    try {
+      data = JSON.parse(text) as T;
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok && data === null) throw new ApiError(res.status, text);
+  return { status: res.status, data };
 }
 
 export class ApiError extends Error {
@@ -486,7 +511,26 @@ export const pipelineApi = {
 export const systemApi = {
   me: () => api<MeDto>("/api/me"),
   health: () => api<{ ok: boolean; version: string; read_only: boolean }>("/healthz"),
+  healthDeep: async (): Promise<HealthDeepDto> => {
+    const r = await apiJsonWithStatus<HealthDeepDto>("/healthz?deep=1");
+    return r.data ?? { ok: false, status: "unknown" };
+  },
 };
+
+/** `/healthz?deep=1` 的降级诊断（#1024 看门狗/worker 心跳）。 */
+export interface HealthDeepDto {
+  ok: boolean;
+  status?: string;
+  db_ok?: boolean;
+  db_ms?: number;
+  workers_age_secs?: Record<string, number | null>;
+  stalled?: string[];
+  watchdog?: {
+    active: number;
+    timed_out: number;
+    last_timeout_age_secs: number | null;
+  };
+}
 
 export interface BackupFile {
   name: string;

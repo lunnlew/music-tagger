@@ -1,0 +1,65 @@
+/**
+ * #1059：任务中心显示后台 worker 停滞告警（父单 #1024）。
+ *
+ * `/healthz?deep=1` 降级时回 503 + 诊断 JSON；任务中心必须把它显示出来，
+ * 不能只藏在健康检查接口里。打桩只用 page.route，服务端数据不动。
+ */
+import { test, expect } from "../fixtures";
+import { tid, expectShell } from "../helpers/selectors";
+
+const deepHealthPattern = /\/healthz\?deep=1$/;
+
+const degraded = {
+  ok: false,
+  status: "degraded",
+  db_ok: true,
+  db_ms: 2,
+  workers_age_secs: { tags: 999, fp: 1200, scrape: 3 },
+  stalled: ["tags", "fp"],
+  watchdog: { active: 0, timed_out: 0, last_timeout_age_secs: null },
+};
+
+const healthy = {
+  ok: true,
+  status: "ok",
+  db_ok: true,
+  db_ms: 1,
+  workers_age_secs: { tags: 2, fp: 3, scrape: 1 },
+  stalled: [],
+  watchdog: { active: 0, timed_out: 0, last_timeout_age_secs: null },
+};
+
+test.describe("任务中心停滞告警 [#1059]", () => {
+  test("[OL-30:jobs-stall-banner] deep healthz 报 stalled 时任务中心显示告警并列出 worker", async ({
+    page,
+  }) => {
+    await page.route(deepHealthPattern, (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify(degraded),
+      }),
+    );
+
+    await page.goto("/jobs");
+    await expectShell(page);
+    const banner = tid(page, "jobs-stall-banner");
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText("tags");
+    await expect(banner).toContainText("fp");
+  });
+
+  test("[OL-30:jobs-stall-clear] deep healthz 正常时不显示停滞告警", async ({ page }) => {
+    await page.route(deepHealthPattern, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(healthy),
+      }),
+    );
+
+    await page.goto("/jobs");
+    await expectShell(page);
+    await expect(tid(page, "jobs-stall-banner")).toHaveCount(0);
+  });
+});
