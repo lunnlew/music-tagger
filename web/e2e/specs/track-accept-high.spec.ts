@@ -84,7 +84,7 @@ async function stub(page: Page, proposals: ReturnType<typeof payloadFor>) {
     }
     if (path === "/api/me") return json({ ok: true });
     if (path === "/api/libraries") return json([]);
-    if (path === "/api/notifications") return json([]);
+    if (path === "/api/notifications") return json({ items: [] });
     if (path === "/api/scrape/proposals") return json(proposals);
     if (path === `/api/tracks/${TRACK_ID}`) return json(trackDetail);
     if (path === "/api/locks") return json({ items: [] });

@@ -83,9 +83,9 @@ test.describe("Iter 2 设置与自动化 [OL-27][OL-28]", () => {
     await driveInputCase(tid(page, "auto-quiet-hours"), "input", {
       branch: "invalid",
       value: "99:99-not-a-time",
-      // 浏览器原生 time/number 控件会拒收非法串并将其清空——这是正确行为，
-      // 断言「被清成空」而不是「保留非法值」。真正的错误提示由 UI 消息承担。
-      expected: "",
+      // 该控件是 text input（区间 "02:00-06:00" 不是单一 time 值），浏览器不会清空非法串；
+      // 断言原样保留，由服务端校验失败提示与配置真值不变承担正确性。
+      expected: "99:99-not-a-time",
     });
     await expect(tid(page, "auto-cfg-msg")).toBeVisible();
     await expect
