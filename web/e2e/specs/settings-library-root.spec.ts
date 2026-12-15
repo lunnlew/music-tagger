@@ -77,4 +77,78 @@ test.describe("#496 库与根设置", () => {
     await tid(page, "dlg-confirm").click();
     await expect.poll(() => levelOf(api, fixtureLibrary.id)).toBe("L3");
   });
+
+  test("[OL-28:dir-picker-settings] 设置页新建库/根行/根目录对话框的浏览按钮回填并调 dialog open", async ({
+    page,
+    fixtureLibrary,
+  }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        __MT_BASE__?: string;
+        __mtPicks?: string[];
+        __mtCalls?: { cmd: string; args?: Record<string, unknown> }[];
+        __TAURI_INTERNALS__?: {
+          invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+        };
+      };
+      w.__MT_BASE__ = window.location.origin;
+      w.__mtPicks = ["/picked/row", "/picked/new", "/picked/dialog"];
+      w.__mtCalls = [];
+      w.__TAURI_INTERNALS__ = {
+        invoke: async (cmd, args) => {
+          w.__mtCalls!.push({ cmd, args });
+          if (cmd === "plugin:dialog|open") return w.__mtPicks!.shift() ?? null;
+          return null;
+        },
+      };
+    });
+
+    await page.goto("/#/settings-library");
+    await expectShell(page);
+    await tid(page, `settings-lib-item-${fixtureLibrary.id}`).click();
+
+    // 1) 现有根行的「浏览…」
+    await tid(page, "settings-lib-root-browse").first().click();
+    await expect(tid(page, "settings-lib-root-input").first()).toHaveValue("/picked/row");
+
+    // 2) 新建库表单的「浏览…」
+    await tid(page, "settings-lib-create-toggle").click();
+    await tid(page, "settings-lib-dir-browse").click();
+    await expect(tid(page, "settings-lib-dir")).toHaveValue("/picked/new");
+
+    // 3) 根目录对话框的「浏览…」并添加根
+    await tid(page, "settings-lib-roots-add").click();
+    const dlg = page.getByRole("dialog");
+    await expect(dlg).toBeVisible();
+    await tid(page, "roots-dialog-browse").click();
+    await expect(tid(page, "roots-dialog-path")).toHaveValue("/picked/dialog");
+    await tid(page, "roots-dialog-add").click();
+    await expect(dlg).toContainText("/picked/dialog");
+
+    const calls = await page.evaluate(
+      () =>
+        (window as unknown as { __mtCalls?: { cmd: string; args?: Record<string, unknown> }[] })
+          .__mtCalls ?? [],
+    );
+    const dialogs = calls.filter((c) => c.cmd === "plugin:dialog|open");
+    expect(dialogs, "三个入口应各调一次 dialog open").toHaveLength(3);
+    for (const call of dialogs) {
+      const options = (call.args as { options?: { directory?: boolean; multiple?: boolean } })
+        ?.options;
+      expect(options?.directory, "必须是目录选择").toBe(true);
+      expect(options?.multiple, "必须单选").toBe(false);
+    }
+  });
+
+  test("[OL-28:dir-picker-settings-browser] 网页版设置页浏览给出降级提示且不覆盖输入", async ({
+    page,
+    fixtureLibrary,
+  }) => {
+    await openLibraryPage(page, fixtureLibrary.id);
+    await tid(page, "settings-lib-create-toggle").click();
+    await tid(page, "settings-lib-dir").fill("E:\\Music");
+    await tid(page, "settings-lib-dir-browse").click();
+    await expect(tid(page, "settings-lib-notice")).toBeVisible();
+    await expect(tid(page, "settings-lib-dir")).toHaveValue("E:\\Music");
+  });
 });
