@@ -18,6 +18,7 @@ mt-core = { path = "../mt-core", version = "0.2.4" }
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
 
 [features]
 # 生产构建：把前端资源编进二进制。

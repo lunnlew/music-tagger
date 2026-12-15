@@ -8,6 +8,11 @@ import { backupApi, systemApi } from "../../api/client";
 import { getDensity, getSkin, getTheme, setDensity, setSkin, setTheme, SKINS, type Density, type Skin, type ThemeMode } from "../../theme";
 import { inTauri, invokeTauri, type UpdateInfo } from "../../lib/tauri";
 import { desktopOnlyState } from "../../api/client";
+import {
+  desktopNotifyEnabled,
+  requestDesktopNotifyPermission,
+  setDesktopNotifyEnabled,
+} from "../../lib/desktopNotify";
 
 const readPref = (k: string, fallback: string) => localStorage.getItem(k) ?? fallback;
 const writePref = (k: string, v: string) => localStorage.setItem(k, v);
@@ -29,6 +34,7 @@ export function SettingsGeneralPage() {
   const [autostart, setAutostart] = useState(() => readPref("mt.autostart", "0") === "1");
   const [tray, setTray] = useState(() => readPref("mt.tray", "1") === "1");
   const [single, setSingle] = useState(() => readPref("mt.single", "1") === "1");
+  const [desktopNotifyOn, setDesktopNotifyOn] = useState(() => desktopNotifyEnabled());
   // 自动更新：只在桌面壳里可用
   const [upd, setUpd] = useState<UpdateInfo | null>(null);
   const [updState, setUpdState] = useState<"idle" | "checking" | "updating" | "none" | "error">("idle");
@@ -55,6 +61,21 @@ export function SettingsGeneralPage() {
   const toggle = (key: string, value: boolean, setter: (v: boolean) => void) => {
     writePref(key, value ? "1" : "0");
     setter(value);
+  };
+  const toggleDesktopNotify = async (next: boolean) => {
+    if (!next) {
+      setDesktopNotifyEnabled(false);
+      setDesktopNotifyOn(false);
+      return;
+    }
+    const ok = await requestDesktopNotifyPermission();
+    if (!ok) {
+      setMsg(t("系统通知未授权，无法开启桌面通知", lang));
+      return;
+    }
+    setDesktopNotifyEnabled(true);
+    setDesktopNotifyOn(true);
+    setMsg(t("桌面通知已开启", lang));
   };
 
   useEffect(() => {
@@ -212,6 +233,24 @@ export function SettingsGeneralPage() {
             />
           </div>
           <span className="val">{t("第二次启动会唤醒已有窗口")}</span>
+        </div>
+      </div>
+
+      <div className="form-section" data-testid="settings-notify">
+        <h2>{t("通知", lang)}</h2>
+        <div className="row">
+          <span className="label">
+            {t("系统桌面通知", lang)}
+            <small>{t("任务完成或失败时提醒", lang)}</small>
+          </span>
+          <div className="ctl">
+            <Switch
+              on={desktopNotifyOn}
+              label={t("系统桌面通知")}
+              testId="settings-desktop-notify"
+              onChange={(v) => void toggleDesktopNotify(v)}
+            />
+          </div>
         </div>
       </div>
 

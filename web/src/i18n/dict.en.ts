@@ -2194,4 +2194,8 @@ Object.assign(EN, {
   "共 {total} 条记录，这里只显示最近 {n} 条": "{total} records in total — showing the latest {n}",
   "还有 {n} 个任务": "{n} more jobs",
   "查看全部任务": "View all jobs",
+  "系统桌面通知": "Desktop notifications",
+  "任务完成或失败时提醒": "Notify when a task finishes or fails",
+  "系统通知未授权，无法开启桌面通知": "Notification permission was denied; desktop notifications stay off",
+  "桌面通知已开启": "Desktop notifications enabled",
 });

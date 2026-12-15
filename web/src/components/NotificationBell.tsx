@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { notificationsApi, type NotificationItem } from "../api/client";
 import { t } from "../i18n";
+import { pickNewUnread, sendDesktopNotification } from "../lib/desktopNotify";
 
 /**
  * 通知点开去哪（#482 验收：通知可点击直达结果）。
@@ -31,6 +32,16 @@ export function NotificationBell() {
     retry: 1,
   });
   const items: NotificationItem[] = q.data?.items ?? [];
+  // 首次加载只记基线（不把历史未读补弹）；之后只对新出现的未读通知发系统通知。
+  const seenRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!q.data) return;
+    const { fresh, nextSeenId } = pickNewUnread(q.data.items, seenRef.current);
+    seenRef.current = nextSeenId;
+    for (const n of fresh) {
+      void sendDesktopNotification(t(n.title), n.body ?? "");
+    }
+  }, [q.data]);
   const unread = items.filter((i) => i.read_at === null).length;
 
   const read = (id: number) => {

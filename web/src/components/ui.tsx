@@ -86,18 +86,21 @@ export function Switch({
   onChange,
   label,
   disabled,
+  testId,
   className = "",
 }: {
   on: boolean;
   onChange: (v: boolean) => void;
   label?: string;
   disabled?: boolean;
+  testId?: string;
   className?: string;
 }) {
   return (
     <button
       type="button"
       role="switch"
+      data-testid={testId}
       aria-checked={on}
       aria-label={label}
       disabled={disabled}
