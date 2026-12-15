@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use rusqlite::params;
 use serde::Deserialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::AppState;
 use crate::api_err;
@@ -222,8 +223,21 @@ pub(crate) fn counts_cache_hit(id: i64) -> Option<String> {
     (at.elapsed() < std::time::Duration::from_secs(3)).then(|| body.clone())
 }
 
-pub(crate) fn counts_cache_store(id: i64, payload: &serde_json::Value) {
+/// 缓存代号（#1063）：失效/清空时递增；在失效前开始、失效后才完成的 GET
+/// 拿旧 epoch 调 [`counts_cache_store`] 时不得把旧值写回缓存。
+static COUNTS_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn counts_cache_epoch() -> u64 {
+    COUNTS_EPOCH.load(Ordering::SeqCst)
+}
+
+pub(crate) fn counts_cache_store(id: i64, payload: &serde_json::Value, epoch: u64) {
     if let Ok(mut g) = counts_cache().lock() {
+        // epoch 检查与写入必须在同一临界区（失效也在同一把锁内递增），
+        // 否则检查通过后仍可能被并发失效插入。
+        if epoch != COUNTS_EPOCH.load(Ordering::SeqCst) {
+            return;
+        }
         // 顺手清过期条目，库多了也不会无限增长
         g.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(30));
         g.insert(id, (std::time::Instant::now(), payload.to_string()));
@@ -234,6 +248,7 @@ pub(crate) fn counts_cache_store(id: i64, payload: &serde_json::Value) {
 pub(crate) fn counts_cache_invalidate(id: i64) {
     if let Ok(mut g) = counts_cache().lock() {
         g.remove(&id);
+        COUNTS_EPOCH.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -241,6 +256,7 @@ pub(crate) fn counts_cache_invalidate(id: i64) {
 pub(crate) fn counts_cache_clear() {
     if let Ok(mut g) = counts_cache().lock() {
         g.clear();
+        COUNTS_EPOCH.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -347,6 +363,7 @@ pub(crate) async fn api_library_counts(
         )
             .into_response();
     }
+    let epoch = counts_cache_epoch();
     let Some(conn) = st.read_conn() else {
         return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
     };
@@ -455,7 +472,7 @@ pub(crate) async fn api_library_counts(
         "tag_pending": tag_pending, "unreadable": unreadable, "no_cover": no_cover,
         "no_embedded": no_embedded,
     });
-    counts_cache_store(id, &payload);
+    counts_cache_store(id, &payload, epoch);
     Json(payload).into_response()
 }
 
