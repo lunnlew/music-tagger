@@ -42,6 +42,7 @@
 | `candidates[].tracks[]` | 否 | 逐曲字段可省，artist/album/year/source_trust 从候选层继承 |
 | `expected.decision` | 是 | `auto` / `review` / `none` |
 | `expected.release_id` | auto 必填 | 必须是 `candidates[].release_id` 之一；review 可选（优先核对项） |
+| `expected.fields` | 否 | 独立字段真值（#1053）：`title` / `artist` / `album` / `track_no` / `year` 各给一个可接受值数组（字符串或整数）。提供时字段级 F1 逐字段改用这里的真值，未列出的字段回落 `expected.release_id` 对应候选的字段值 |
 
 `mt-eval::replay::validate_album` 会逐条检查：id/hard_case 非空且合法、本地曲目非空、
 候选非空、同专辑 release_id 唯一、decision 合法、auto 必须有 release_id、expected
@@ -375,9 +376,11 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
 
 - 字段：`title`（曲名）、`artist`、`album`、`track_no`、`year`；每字段给 TP/FP/FN +
   precision/recall/F1；**train / holdout 分别统计**（不是只给总体）。
-- **口径与缺口**：夹具只有 `expected.release_id`，没有 `docs/09-accuracy.md` §25.3 的
-  逐字段 accept 集合。因此 ground truth = expected release 的字段值、预测 = 引擎**自动采纳**
-  的那个 release 的字段值（都从既有 per-fixture 结果推导，不新增夹具字段）。
+- **口径**：默认 ground truth = expected release 的字段值、预测 = 引擎**自动采纳**
+  的那个 release 的字段值（从既有 per-fixture 结果推导）。夹具也可写 `expected.fields`
+  （#1053，`docs/09-accuracy.md` §25.3 的逐字段 accept 集合）：写出的字段改用独立真值，
+  未写出的字段仍回落 expected release。示例：
+  `"expected":{"decision":"auto","release_id":"mb-…","fields":{"title":["One","Two"],"artist":["Artist"],"album":["Album"],"track_no":[1,2],"year":[2000]}}`。
   只有「自动采纳且 expected 给了 release_id」的条目进分母；review / none 是决策问题，
   不算字段错误（否则「正确拒判」会被记成字段错）。文本字段按 `mt_core::normalize`
   归一（简繁/全半角/大小写/标点统一）后做 multiset 比对。
@@ -389,6 +392,8 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
   - `unjudged_items`：自动采纳但 expected 没给 release_id（无从判定字段）；
   - `id_trimmed_items`：`judged_items` 的**子集**——id 带首尾空白、`trim()` 之后才对上的
     条目数（#366 新增；>0 即证明夹具里有带空白的 `release_id`）；
+  - `independent_items`：`judged_items` 的**子集**——使用了 `expected.fields` 独立真值
+    （至少一个字段）的条目数（#1053 新增；随仓 61 张夹具当前为 0）；
   - `id_unaligned_items`：有 `expected.release_id` 却定位不到候选、进不了分母的条目数
     （#366 新增）。**正常加载路径恒为 0**：`load_dir` → `validate_set` → `validate_album`
     已保证 `expected.release_id` 必是某候选 `trim()` 后的值，`got_release_id` 必来自候选，
@@ -436,9 +441,9 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
   （批次2/3 也全是「正确行为 = 引擎现在的行为」），真实的失败夹具样本仍缺。
 - **`mt-eval replay` 仍不做门禁判定**（保持 exit 0，语义不变）；门禁判定在新增的
   `mt-eval replay-gate` 上，`run_replay_gate` 与它共用 `gate_verdict` 的同一份口径。
-- **字段级 F1 的鉴别力有限**：决策正确时字段必然全对（ground truth 与预测是同一候选），
-  F1 主要在「auto 选错 release」时体现哪些字段还幸存；这是现有夹具结构（无逐字段
-  accept 集合）的必然结果，已在报告口径里写明。
+- **字段级 F1 的鉴别力有限**：未写 `expected.fields` 时，决策正确则字段必然全对
+  （ground truth 与预测是同一候选），F1 只在「auto 选错 release」时体现哪些字段幸存。
+  #1053 已支持逐字段独立真值；随仓 61 张夹具尚未标注 `expected.fields`，仍是 0 条独立真值。
 - **8 类必检硬例的 train 侧覆盖**（批次2 已补）：首批里 `live_remaster` / `feat_collab` 整类只在
   holdout，train 侧门禁实际只覆盖 6/8 类；批次2 给这两类各补了落在 train 的样本
   （`b-live-nevermind` / `b-live-unplugged` / `b-feat-yuanfen`），现在 8 类都有 train 侧样本。

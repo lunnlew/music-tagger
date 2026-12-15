@@ -184,8 +184,8 @@ fn render_track_engine(out: &mut String, rep: &ReplayReport) {
 fn render_field_f1(out: &mut String, label: &str, stats: &FieldF1Stats) {
     writeln!(
         out,
-        "### {label}（参与统计 {} 条；自动采纳但无 ground truth {} 条）",
-        stats.judged_items, stats.unjudged_items
+        "### {label}（参与统计 {} 条；其中独立字段真值 {} 条；自动采纳但无 ground truth {} 条）",
+        stats.judged_items, stats.independent_items, stats.unjudged_items
     )
     .expect("写 String 不会失败");
     writeln!(out).expect("写 String 不会失败");
@@ -242,6 +242,8 @@ fn render_field_f1_section(out: &mut String, rep: &ReplayReport) {
         out,
         "口径：只在「自动采纳（会写入）且 expected 给了 release_id」的条目上统计；\
          文本字段按 `mt_core::normalize` 归一后做 multiset 比对，`year` / `track_no` 按原值。\
+         若夹具提供 `expected.fields`（每字段可接受值集合），该字段改用独立真值，\
+         未列出的字段回落 expected release。\
          未自动采纳的条目（review / none）不进字段级分母——那是决策问题，见 auto recall / 失败样例。\
          字段级 F1 是 `docs/09-accuracy.md` §25.2 的监控项，不单独阻断门禁。"
     )

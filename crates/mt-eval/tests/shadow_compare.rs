@@ -59,6 +59,7 @@ fn album(
                 "none".to_string()
             },
             release_id: expected_release.map(str::to_string),
+            fields: None,
         },
     }
 }

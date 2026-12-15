@@ -107,6 +107,7 @@ impl SampleAlbum {
             expected: crate::replay::CandidateExpected {
                 decision: "auto".to_string(),
                 release_id: self.expected.release_id.clone(),
+                fields: None,
             },
         }
     }
