@@ -18,6 +18,13 @@ type NotifyWindow = {
   Notification?: unknown;
 };
 
+type NotificationRow = {
+  id: number;
+  title: string;
+  body: string | null;
+  read_at: number | null;
+};
+
 test.describe("系统桌面通知 [#1046]", () => {
   test("[OL-28:desktop-notify-toggle] 浏览器设置页默认关闭，开启时申请权限并写入偏好", async ({ page }) => {
     await page.addInitScript(() => {
@@ -94,23 +101,36 @@ test.describe("系统桌面通知 [#1046]", () => {
         )
         .toBe(true);
 
-      const firstList = page.waitForResponse(
-        (r) => r.request().method() === "GET" && new URL(r.url()).pathname === "/api/notifications",
-      );
+      const before = await api.get<{ items: NotificationRow[] }>("/api/notifications");
+      const seed = before.items.find((i) => i.title === "扫描完成" && i.read_at === null);
+      expect(seed, "应已预置一条未读的历史扫描通知").toBeTruthy();
+      const seedMaxId = Math.max(0, ...before.items.map((i) => i.id));
+      const seedBody = seed!.body ?? "";
+
       await page.goto("/#/library");
       await tid(page, "app-shell").waitFor({ state: "visible" });
       await expect(tid(page, "notification-bell")).toBeVisible();
-      await firstList;
-      // 让首次列表与基线 effect 先跑完
-      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-      expect(
-        await page.evaluate(() => (window as unknown as NotifyWindow).__mtNotifyCalls ?? []),
-        "首次加载不应把历史未读补弹",
-      ).toEqual([]);
+      // 未读角标出现 = 首次通知列表已经渲染；基线 effect 已在该次渲染后建立。
+      await expect(tid(page, "notification-bell").locator(".ntf-dot")).toBeVisible();
 
       const secondScan = await api.scan(lib.id);
       expect(secondScan.job_id, "第二次扫描任务应入队").toBeTruthy();
+
+      let newestBody = "";
+      await expect
+        .poll(
+          async () => {
+            const n = await api.get<{ items: NotificationRow[] }>("/api/notifications");
+            const newer = n.items
+              .filter((i) => i.id > seedMaxId && i.title === "扫描完成")
+              .sort((a, b) => b.id - a.id)[0];
+            newestBody = newer?.body ?? "";
+            return newestBody;
+          },
+          { timeout: 30_000, intervals: [300, 600, 1000], message: "第二次扫描应写入新的通知" },
+        )
+        .not.toBe("");
+      expect(newestBody, "第二次扫描的正文应与种子通知不同").not.toBe(seedBody);
 
       await expect
         .poll(
@@ -122,6 +142,14 @@ test.describe("系统桌面通知 [#1046]", () => {
           { timeout: 40_000, intervals: [500, 1000, 2000], message: "扫描完成后应触发系统通知" },
         )
         .toBe(true);
+      const calls = await page.evaluate(
+        () => (window as unknown as NotifyWindow).__mtNotifyCalls ?? [],
+      );
+      expect(
+        calls.length,
+        "整个会话只应发一次系统通知：历史未读不补弹",
+      ).toBe(1);
+      expect(calls[0].options).toEqual({ title: "扫描完成", body: newestBody });
     } finally {
       await api.deleteLibrary(lib.id).catch(() => undefined);
     }
@@ -133,10 +161,12 @@ test.describe("系统桌面通知 [#1046]", () => {
       class FakeNotification {
         static permission = "default";
         static async requestPermission() {
+          w.__mtPermAsked = (w.__mtPermAsked ?? 0) + 1;
           return "denied";
         }
       }
       w.Notification = FakeNotification;
+      w.__mtPermAsked = 0;
     });
 
     await page.goto("/settings");
@@ -145,7 +175,11 @@ test.describe("系统桌面通知 [#1046]", () => {
     await expect(sw).toHaveAttribute("aria-checked", "false");
     await sw.click();
     await expect(sw).toHaveAttribute("aria-checked", "false");
-    await expect(tid(page, "settings-msg")).toBeVisible();
+    await expect(tid(page, "settings-msg")).toContainText("未授权");
+    expect(
+      await page.evaluate(() => (window as unknown as NotifyWindow).__mtPermAsked ?? 0),
+      "开启时应向浏览器申请一次通知权限",
+    ).toBe(1);
     expect(await page.evaluate(() => localStorage.getItem("mt.desktopNotify"))).toBeNull();
   });
 
