@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// counts 缓存/epoch 是进程级共享状态（#1063）：这两个用例会清空缓存并递增
+/// 全局 epoch，必须串行，避免并行测试互相把对方的 store 判成旧 epoch（R170）。
+static COUNTS_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 可达 → true；不存在/不可达 → false（且不会拖过超时窗口）。
 #[test]
 fn probe_root_distinguishes_reachable_and_missing() {
@@ -49,6 +53,9 @@ fn mark_library_offline_roundtrips() {
 /// #1061：带 library_id 只失效该库；无 library_id 清空全部。
 #[test]
 fn invalidate_counts_cache_clears_library_or_all() {
+    let _guard = COUNTS_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let a = 909_971i64;
     let b = 909_972i64;
     let empty = serde_json::json!({ "total": 0 });
@@ -75,6 +82,9 @@ fn invalidate_counts_cache_clears_library_or_all() {
 /// #1063 / R167：失效前开始的 GET 在失效后完成时不得把旧值写回缓存。
 #[test]
 fn stale_counts_store_after_invalidate_is_rejected() {
+    let _guard = COUNTS_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let id = 909_973i64;
     let old = crate::routes::library::counts_cache_epoch();
     crate::routes::library::counts_cache_store(id, &serde_json::json!({ "total": 0 }), old);
