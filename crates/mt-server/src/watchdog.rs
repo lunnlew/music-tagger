@@ -79,6 +79,16 @@ fn record_timeout(secs: u64) -> TimeoutError {
     TimeoutError::TimedOut(secs)
 }
 
+/// 槽位守卫：工作线程结束或 panic 展开时都归还 ACTIVE（不能只在成功路径 fetch_sub，
+/// 否则 panic 会永久泄漏槽位，达到上限后看门狗全部阻塞）。
+struct ActiveGuard;
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// 在独立线程里跑 `work`，最多等 `secs` 秒（含排队等槽位的时间）。
 ///
 /// 超时返回 [`TimeoutError::TimedOut`]；后台线程继续跑完（结果丢弃）。
@@ -123,14 +133,14 @@ where
         return Err(record_timeout(secs));
     }
     let (tx, rx) = mpsc::channel();
+    let guard = ActiveGuard;
     let spawned = std::thread::Builder::new()
         .name("mt-read-watchdog".to_string())
         .spawn(move || {
+            let _guard = guard;
             let _ = tx.send(work());
-            ACTIVE.fetch_sub(1, Ordering::SeqCst);
         });
     if spawned.is_err() {
-        ACTIVE.fetch_sub(1, Ordering::SeqCst);
         return Err(TimeoutError::Panicked);
     }
     match rx.recv_timeout(remaining) {
@@ -274,5 +284,18 @@ mod tests {
         c.notify_all();
         assert_eq!(holder.join().unwrap(), Ok(1));
         assert_eq!(stats().active, 0, "结束时应归还槽位");
+    }
+
+    #[test]
+    fn panic_in_work_releases_slot() {
+        let _g = lock_tests();
+        let r = run_with_timeout_cap(2, 1, || -> i32 { panic!("boom") });
+        assert_eq!(r, Err(TimeoutError::Panicked));
+        let t0 = std::time::Instant::now();
+        while stats().active != 0 && t0.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(stats().active, 0, "panic 后槽位必须归还");
+        assert_eq!(run_with_timeout_cap(1, 1, || 5).unwrap(), 5);
     }
 }
