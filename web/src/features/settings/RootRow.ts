@@ -21,6 +21,8 @@ export interface RootRowProps {
   /** 保存中：保存/撤销按钮不可重复点。 */
   busy?: boolean;
   onChange: (next: string) => void;
+  /** 打开系统目录选择器（#1042）；不传则不渲染「浏览…」按钮。 */
+  onBrowse?: () => void;
   onSave: () => void;
   onRevert: () => void;
   onRemove: () => void;
@@ -33,7 +35,7 @@ export function isDirty(root: string, draft: string | undefined): boolean {
 }
 
 export function RootRow(props: RootRowProps) {
-  const { root, draft, busy, onChange, onSave, onRevert, onRemove, t } = props;
+  const { root, draft, busy, onChange, onBrowse, onSave, onRevert, onRemove, t } = props;
   const value = draft ?? root;
   const dirty = isDirty(root, draft);
   return h(
@@ -48,6 +50,17 @@ export function RootRow(props: RootRowProps) {
       spellCheck: false,
       onChange: (e: { target: { value: string } }) => onChange(e.target.value),
     }),
+    onBrowse &&
+      h(
+        "button",
+        {
+          className: "btn btn-subtle",
+          "data-testid": "settings-lib-root-browse",
+          disabled: Boolean(busy),
+          onClick: onBrowse,
+        },
+        t("浏览…"),
+      ),
     dirty &&
       h(
         "button",

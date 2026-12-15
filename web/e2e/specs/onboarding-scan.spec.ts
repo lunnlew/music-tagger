@@ -83,3 +83,56 @@ test.describe("#482 首用旅程 [OL-05][OL-06]", () => {
     await expect(page).toHaveURL(/\/library$/, { timeout: 15_000 });
   });
 });
+
+/**
+ * #1042：桌面壳目录选择器。浏览器里没有 Tauri IPC 时保持既有降级提示；
+ * 桌面壳里点「浏览…」调用 dialog 插件并把选中目录回填到输入框。
+ */
+test.describe("首用目录选择器 [#1042]", () => {
+  test("[OL-05:dir-picker-desktop] 桌面壳内「浏览…」调用 dialog 插件并回填目录", async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        __MT_BASE__?: string;
+        __TAURI_INTERNALS__?: {
+          invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+        };
+        __mtCalls?: { cmd: string; args?: Record<string, unknown> }[];
+      };
+      w.__MT_BASE__ = window.location.origin;
+      w.__mtCalls = [];
+      w.__TAURI_INTERNALS__ = {
+        invoke: async (cmd, args) => {
+          w.__mtCalls!.push({ cmd, args });
+          if (cmd === "plugin:dialog|open") return "/picked/Music";
+          return null;
+        },
+      };
+    });
+
+    await page.goto("/#/onboarding");
+    await tid(page, "app-shell").waitFor({ state: "visible" });
+    await tid(page, "onb-dir-browse").click();
+    await expect(tid(page, "onb-dir")).toHaveValue("/picked/Music");
+
+    const calls = await page.evaluate(
+      () =>
+        (window as unknown as { __mtCalls?: { cmd: string; args?: Record<string, unknown> }[] })
+          .__mtCalls ?? [],
+    );
+    const dialog = calls.find((c) => c.cmd === "plugin:dialog|open");
+    expect(dialog, "应调用 dialog 插件的 open 命令").toBeTruthy();
+    const options = (dialog?.args as { options?: { directory?: boolean; multiple?: boolean } })
+      ?.options;
+    expect(options?.directory, "必须是目录选择器").toBe(true);
+    expect(options?.multiple, "单选目录").toBe(false);
+  });
+
+  test("[OL-05:dir-picker-web] 浏览器环境「浏览…」给出降级提示而不抛错", async ({ page }) => {
+    await page.goto("/onboarding");
+    await tid(page, "app-shell").waitFor({ state: "visible" });
+    await tid(page, "onb-dir").fill("E:\\Music");
+    await tid(page, "onb-dir-browse").click();
+    await expect(tid(page, "onb-dir-hint")).toBeVisible();
+    await expect(tid(page, "onb-dir")).toHaveValue("E:\\Music");
+  });
+});

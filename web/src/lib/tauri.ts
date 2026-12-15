@@ -17,6 +17,37 @@ export async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>
   return (await api.invoke(cmd, args)) as T;
 }
 
+export interface DirectoryPickerOptions {
+  title?: string;
+  defaultPath?: string;
+}
+
+/**
+ * 系统原生目录选择器（#1042，仅桌面壳可用）。
+ *
+ * 直接调 dialog 插件的 `plugin:dialog|open`（options.directory=true），不额外引 npm 包。
+ * 返回选中的目录；用户取消、不在桌面壳内、或壳侧调用失败时返回 undefined（调用方据此保持原值）。
+ */
+export async function pickDirectory(
+  opts: DirectoryPickerOptions = {},
+): Promise<string | undefined> {
+  if (!inTauri()) return undefined;
+  try {
+    const res = await invokeTauri<string | string[] | null>("plugin:dialog|open", {
+      options: {
+        directory: true,
+        multiple: false,
+        title: opts.title,
+        defaultPath: opts.defaultPath || undefined,
+      },
+    });
+    if (Array.isArray(res)) return res[0];
+    return typeof res === "string" && res.length > 0 ? res : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface UpdateInfo {
   version: string;
   current_version: string;

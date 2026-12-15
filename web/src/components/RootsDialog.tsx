@@ -1,6 +1,7 @@
 import { t } from "../i18n";
 import { useState } from "react";
 import { ApiError, rootsApi } from "../api/client";
+import { inTauri, pickDirectory } from "../lib/tauri";
 
 /** 添加根目录对话框（T48）：设计稿的按钮是静态的，交互按 tokens 自建。 */
 export function RootsDialog({
@@ -78,6 +79,21 @@ export function RootsDialog({
     localStorage.setItem("mt.roots", JSON.stringify(next));
   };
 
+  const browse = async () => {
+    const picked = await pickDirectory({
+      title: t("音乐文件夹"),
+      defaultPath: path.trim() || undefined,
+    });
+    if (picked) {
+      setPath(picked);
+      setErr("");
+      return;
+    }
+    if (!inTauri()) {
+      setErr(t("网页预览里请直接粘贴路径；桌面端会打开系统目录选择器。"));
+    }
+  };
+
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true">
       <div className="panel panel-solid" style={{ width: 520, maxWidth: "92vw", padding: 18 }}>
@@ -95,12 +111,17 @@ export function RootsDialog({
         </p>
 
         <div className="field">
-          <input
-            value={path}
-            aria-label="根目录路径"
-            onChange={(e) => setPath(e.target.value)}
-            placeholder="D:\Music 或 \\nas\music"
-          />
+          <div style={{ display: "flex", gap: 8 }}>
+            <input
+              value={path}
+              aria-label="根目录路径"
+              onChange={(e) => setPath(e.target.value)}
+              placeholder="D:\Music 或 \\nas\music"
+            />
+            <button className="btn" data-testid="roots-dialog-browse" onClick={() => void browse()}>
+              {t("浏览…")}
+            </button>
+          </div>
         </div>
         {err && <div className="err-banner" style={{ marginTop: 8 }}>{err}</div>}
         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>

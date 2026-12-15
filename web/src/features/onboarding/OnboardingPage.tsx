@@ -6,6 +6,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { AppShell } from "../../components/AppShell";
 import { useLibrary } from "../../state/library";
 import { rememberPendingScanJob, type PendingScanJob } from "../jobs/jobResume";
+import { inTauri, pickDirectory } from "../../lib/tauri";
 
 export const DEFAULT_LIBRARY_NAME = "我的音乐";
 
@@ -79,6 +80,22 @@ export function OnboardingPage() {
   // 「浏览…」的提示：预览环境没有系统目录选择器
   const [hint, setHint] = useState<string | null>(null);
 
+  const browse = async () => {
+    const picked = await pickDirectory({
+      title: t("音乐文件夹"),
+      defaultPath: dir.trim() || undefined,
+    });
+    if (picked) {
+      setDir(picked);
+      setHint(null);
+      return;
+    }
+    // 桌面端取消选择：保持原值不动；浏览器/容器没有原生选择器，给既有降级提示。
+    if (!inTauri()) {
+      setHint(t("网页预览里请直接粘贴路径；桌面端会打开系统目录选择器。"));
+    }
+  };
+
   const start = async () => {
     if (!dir.trim()) {
       setErr(t("请先填写音乐文件夹的路径"));
@@ -144,18 +161,18 @@ export function OnboardingPage() {
                 />
                 <button
                   className="btn"
-                  onClick={() =>
-                    setHint(
-                      t("网页预览里请直接粘贴路径；桌面端会打开系统目录选择器。"),
-                    )
-                  }
+                  data-testid="onb-dir-browse"
+                  onClick={() => void browse()}
                 >
                   {t("浏览…")}
                 </button>
               </div>
               <div className="onb-hint">{t("可以选一个或多个文件夹。子文件夹也会一起扫描。")}</div>
-              {hint && <div className="onb-note">{hint}</div>}
-              {/* TODO(P0-3)：桌面壳接入系统目录选择器后，这里改为调用 Tauri dialog */}
+              {hint && (
+                <div className="onb-note" data-testid="onb-dir-hint">
+                  {hint}
+                </div>
+              )}
             </div>
 
             <div className="onb-field">

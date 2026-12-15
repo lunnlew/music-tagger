@@ -189,6 +189,8 @@ fn main() {
         }))
         // 自动更新：从 GitHub Releases 取清单，minisign 验签后下载安装
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // 系统目录选择器（#1042）：前端通过 plugin:dialog|open 调用
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             win_minimize,
             win_maximize,

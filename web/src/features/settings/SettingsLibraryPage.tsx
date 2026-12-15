@@ -8,6 +8,7 @@ import { useLibrary } from "../../state/library";
 import { ApiError, countsApi, librariesApi, scanApi } from "../../api/client";
 import { RootRow } from "./RootRow";
 import { AUTOMATION_LEVELS, levelConfirm, type AutomationLevel } from "./levelGuard";
+import { inTauri, pickDirectory } from "../../lib/tauri";
 
 /**
  * 库管理：左侧选库，右侧管理该库（根目录 / 策略 / 危险操作）。
@@ -33,6 +34,20 @@ export function SettingsLibraryPage() {
   );
 
   const refresh = () => void qc.invalidateQueries({ queryKey: ["libraries"] });
+
+  const browseDirectory = async (current: string, apply: (picked: string) => void) => {
+    const picked = await pickDirectory({
+      title: t("音乐文件夹", lang),
+      defaultPath: current.trim() || undefined,
+    });
+    if (picked) {
+      apply(picked);
+      return;
+    }
+    if (!inTauri()) {
+      setNotice(t("网页预览里请直接粘贴路径；桌面端会打开系统目录选择器。"));
+    }
+  };
 
   // 不可读曲目数：复检按钮要知道「有没有活可干」（#1007）
   const countsQ = useQuery({
@@ -226,6 +241,13 @@ export function SettingsLibraryPage() {
             onChange={(e) => setNewDir(e.target.value)}
             style={{ flex: 1 }}
           />
+          <button
+            className="btn"
+            data-testid="settings-lib-dir-browse"
+            onClick={() => void browseDirectory(newDir, setNewDir)}
+          >
+            {t("浏览…", lang)}
+          </button>
           <button className="btn btn-primary" data-testid="settings-lib-create-submit" onClick={() => void createLib()}>
             {t("创建", lang)}
           </button>
@@ -304,6 +326,11 @@ export function SettingsLibraryPage() {
               busy={busy}
               t={(k) => t(k, lang)}
               onChange={(next) => setEditPath((m) => ({ ...m, [r]: next }))}
+              onBrowse={() =>
+                void browseDirectory(editPath[r] ?? r, (picked) =>
+                  setEditPath((m) => ({ ...m, [r]: picked })),
+                )
+              }
               onSave={() => void changeRoot(r)}
               onRevert={() =>
                 setEditPath((m) => {
