@@ -1,31 +1,79 @@
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AuthGate } from "./components/AuthGate";
 import { DocumentTitle } from "./components/DocumentTitle";
 import { Placeholder } from "./pages/Placeholder";
-import { LibraryPage } from "./features/library/LibraryPage";
 import { LoginPage } from "./features/auth/LoginPage";
 import { OnboardingPage } from "./features/onboarding/OnboardingPage";
-import { MatchPage } from "./features/match/MatchPage";
-import { EncodingPage } from "./features/encoding/EncodingPage";
-import { OrganizePage } from "./features/organize/OrganizePage";
-import { HistoryPage } from "./features/history/HistoryPage";
-import { JobsPage } from "./features/jobs/JobsPage";
-import { ImportPage } from "./features/import1/ImportPage";
-import { ExportPage } from "./features/export1/ExportPage";
-import { TrashPage } from "./features/trash/TrashPage";
-import { GapsPage } from "./features/library/GapsPage";
-import { DuplicatesPage } from "./features/library/DuplicatesPage";
-import { SettingsGeneralPage } from "./features/settings/SettingsGeneralPage";
-import { SettingsAutomationPage } from "./features/settings/SettingsAutomationPage";
-import { LogsPage } from "./features/logs/LogsPage";
-import { SettingsSourcesPage } from "./features/settings/SettingsSourcesPage";
-import { SettingsTuningPage } from "./features/settings/SettingsTuningPage";
-import { SettingsLibraryPage } from "./features/settings/SettingsLibraryPage";
-import { PluginDetailPage } from "./features/plugins/PluginDetailPage";
-import { TrackPage } from "./features/track/TrackPage";
-import { ReviewPage } from "./features/review/ReviewPage";
+import { LibraryPage } from "./features/library/LibraryPage";
 import { aliasRoutes, placeholderRoutes, routes } from "./routes";
+import { t } from "./i18n";
+
+/**
+ * 非首屏页面按需加载（#1037）：首屏只带登录 / 曲库两块，
+ * 其余页面各自成 chunk，避免单个 JS 包接近 1 MB（局域网与桌面端冷启动都受益）。
+ */
+function lazyNamed<M, K extends keyof M>(load: () => Promise<M>, name: K) {
+  return lazy(async () => ({
+    default: (await load())[name] as ComponentType,
+  }));
+}
+
+const MatchPage = lazyNamed(() => import("./features/match/MatchPage"), "MatchPage");
+const EncodingPage = lazyNamed(() => import("./features/encoding/EncodingPage"), "EncodingPage");
+const OrganizePage = lazyNamed(() => import("./features/organize/OrganizePage"), "OrganizePage");
+const HistoryPage = lazyNamed(() => import("./features/history/HistoryPage"), "HistoryPage");
+const JobsPage = lazyNamed(() => import("./features/jobs/JobsPage"), "JobsPage");
+const ImportPage = lazyNamed(() => import("./features/import1/ImportPage"), "ImportPage");
+const ExportPage = lazyNamed(() => import("./features/export1/ExportPage"), "ExportPage");
+const TrashPage = lazyNamed(() => import("./features/trash/TrashPage"), "TrashPage");
+const GapsPage = lazyNamed(() => import("./features/library/GapsPage"), "GapsPage");
+const DuplicatesPage = lazyNamed(() => import("./features/library/DuplicatesPage"), "DuplicatesPage");
+const SettingsGeneralPage = lazyNamed(
+  () => import("./features/settings/SettingsGeneralPage"),
+  "SettingsGeneralPage",
+);
+const SettingsAutomationPage = lazyNamed(
+  () => import("./features/settings/SettingsAutomationPage"),
+  "SettingsAutomationPage",
+);
+const LogsPage = lazyNamed(() => import("./features/logs/LogsPage"), "LogsPage");
+const SettingsSourcesPage = lazyNamed(
+  () => import("./features/settings/SettingsSourcesPage"),
+  "SettingsSourcesPage",
+);
+const SettingsTuningPage = lazyNamed(
+  () => import("./features/settings/SettingsTuningPage"),
+  "SettingsTuningPage",
+);
+const SettingsLibraryPage = lazyNamed(
+  () => import("./features/settings/SettingsLibraryPage"),
+  "SettingsLibraryPage",
+);
+const PluginDetailPage = lazyNamed(
+  () => import("./features/plugins/PluginDetailPage"),
+  "PluginDetailPage",
+);
+const TrackPage = lazyNamed(() => import("./features/track/TrackPage"), "TrackPage");
+const ReviewPage = lazyNamed(() => import("./features/review/ReviewPage"), "ReviewPage");
+
+/** 路由懒加载期间的占位（复用现有 i18n 键，避免深链等待时整屏空白）。 */
+function RouteFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      style={{
+        minHeight: "100vh",
+        display: "grid",
+        placeItems: "center",
+        color: "var(--color-text-muted)",
+      }}
+    >
+      {t("加载中…")}
+    </div>
+  );
+}
 
 /** 设置类页面按设计不显示状态栏；登录页无外壳（T34 替换）。 */
 function hasStatusbar(path: string) {
@@ -88,32 +136,34 @@ export function App() {
   return (
     <>
       <DocumentTitle />
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
-        <Route element={<AuthGate />}>
-          {/* 别名一律走表里的 redirectTo：不再有第二份「别名 → 组件」映射，
-              否则 /import/map 的 redirectTo 会变成没人读的死数据（#497 验证残余 1）。 */}
-          {aliasRoutes.map((r) => (
-            <Route key={r.path} path={r.path} element={<Navigate to={r.redirectTo} replace />} />
-          ))}
-          {Object.entries(ROUTE_ELEMENTS).map(([path, el]) => (
-            <Route key={path} path={path} element={el} />
-          ))}
-          {placeholderRoutes.map((r) => (
-            <Route
-              key={r.path}
-              path={r.path}
-              element={
-                <Placeholder
-                  name={r.name}
-                  design={r.design ?? ""}
-                  statusbar={hasStatusbar(r.path)}
-                />
-              }
-            />
-          ))}
-        </Route>
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route element={<AuthGate />}>
+            {/* 别名一律走表里的 redirectTo：不再有第二份「别名 → 组件」映射，
+                否则 /import/map 的 redirectTo 会变成没人读的死数据（#497 验证残余 1）。 */}
+            {aliasRoutes.map((r) => (
+              <Route key={r.path} path={r.path} element={<Navigate to={r.redirectTo} replace />} />
+            ))}
+            {Object.entries(ROUTE_ELEMENTS).map(([path, el]) => (
+              <Route key={path} path={path} element={el} />
+            ))}
+            {placeholderRoutes.map((r) => (
+              <Route
+                key={r.path}
+                path={r.path}
+                element={
+                  <Placeholder
+                    name={r.name}
+                    design={r.design ?? ""}
+                    statusbar={hasStatusbar(r.path)}
+                  />
+                }
+              />
+            ))}
+          </Route>
+        </Routes>
+      </Suspense>
     </>
   );
 }
