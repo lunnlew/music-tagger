@@ -114,6 +114,7 @@ export function RootsDialog({
           <div style={{ display: "flex", gap: 8 }}>
             <input
               value={path}
+              data-testid="roots-dialog-path"
               aria-label="根目录路径"
               onChange={(e) => setPath(e.target.value)}
               placeholder="D:\Music 或 \\nas\music"
@@ -125,7 +126,7 @@ export function RootsDialog({
         </div>
         {err && <div className="err-banner" style={{ marginTop: 8 }}>{err}</div>}
         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-          <button className="btn btn-primary" onClick={() => void add()} disabled={busy}>
+          <button className="btn btn-primary" data-testid="roots-dialog-add" onClick={() => void add()} disabled={busy}>
             {busy ? "添加中…" : "添加"}
           </button>
           <button className="btn btn-ghost" onClick={onClose}>

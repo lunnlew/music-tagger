@@ -301,7 +301,7 @@ export function SettingsLibraryPage() {
               <button className="btn btn-ghost" disabled={busy} onClick={() => void scan()}>
                 {t("扫描此库", lang)}
               </button>
-              <button className="btn btn-ghost" onClick={() => setRootsOpen(true)}>
+              <button className="btn btn-ghost" data-testid="settings-lib-roots-add" onClick={() => setRootsOpen(true)}>
                 {t("添加根目录", lang)}
               </button>
             </div>
