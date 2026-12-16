@@ -497,7 +497,13 @@ mod tests {
             );
             let _ = sock.write_all(resp.as_bytes());
         });
-        let v = get_json(port, "/api/jobs").expect("应读到 JSON");
+        let v = get_json_with_timeout(
+            port,
+            "/api/jobs",
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        )
+        .expect("应读到 JSON");
         assert_eq!(v["items"].as_array().unwrap().len(), 0);
         server.join().unwrap();
     }
@@ -755,6 +761,12 @@ mod tests {
     }
 
     fn get_fail(port: u16) -> bool {
-        get_json(port, "/api/jobs").is_none()
+        get_json_with_timeout(
+            port,
+            "/api/jobs",
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        )
+        .is_none()
     }
 }
