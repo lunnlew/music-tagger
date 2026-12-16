@@ -14,8 +14,8 @@ const degraded = {
   status: "degraded",
   db_ok: true,
   db_ms: 2,
-  workers_age_secs: { tags: 999, fp: 1200, scrape: 3 },
-  stalled: ["tags", "fp"],
+  workers_age_secs: { tags: 999, fp: 1200, scrape: 3, watchdog: 0 },
+  stalled: ["tags", "fp", "scrape", "watchdog"],
   watchdog: { active: 0, timed_out: 0, last_timeout_age_secs: null },
 };
 
@@ -48,8 +48,12 @@ test.describe("任务中心停滞告警 [#1059]", () => {
     // 不把内部 worker key 直接给用户：显示可读名 + 最后推进秒数（#1079）
     await expect(banner).toContainText("标签补全（999 秒未推进）");
     await expect(banner).toContainText("指纹（1200 秒未推进）");
+    await expect(banner).toContainText("刮削（3 秒未推进）");
+    await expect(banner).toContainText("看门狗线程（0 秒未推进）");
     await expect(banner).not.toContainText("tags");
     await expect(banner).not.toContainText("fp");
+    await expect(banner).not.toContainText("scrape");
+    await expect(banner).not.toContainText("watchdog");
   });
 
   test("[OL-30:jobs-stall-unknown] 未知 worker 原样显示，缺年龄时只显示名称", async ({ page }) => {
@@ -60,7 +64,7 @@ test.describe("任务中心停滞告警 [#1059]", () => {
         body: JSON.stringify({
           ...degraded,
           workers_age_secs: { tags: 999 },
-          stalled: ["tags", "custom-worker"],
+          stalled: ["tags", "custom-worker", "scrape"],
         }),
       }),
     );
@@ -72,6 +76,9 @@ test.describe("任务中心停滞告警 [#1059]", () => {
     await expect(banner).toContainText("标签补全（999 秒未推进）");
     await expect(banner).toContainText("custom-worker");
     await expect(banner).not.toContainText("custom-worker（");
+    // 已知 key 但缺年龄：只显示名称，不显示 0 秒/空括号
+    await expect(banner).toContainText("刮削");
+    await expect(banner).not.toContainText("刮削（");
   });
 
   test("[OL-30:jobs-stall-clear] deep healthz 正常时不显示停滞告警", async ({ page }) => {
