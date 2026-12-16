@@ -156,10 +156,14 @@
 
 | R126 | `crates/mt-eval/src/shadow.rs::v2_album` 的 review 分支「清赢家取最高分」（#995 判决残余 1） | 新增测试 `shadow_review_picks_first_on_full_tie` 只钉**完全同分**（升/降序同结果），没钉「非平局 review 必须取最高分那条候选」：把 `ranked.sort_by` 的比较器改成**升序**（清赢家取最低分，用户可见 `changed`/`samples` 会错）后 `cargo test -p mt-eval shadow_compare` 仍 **7/7 绿**。 | 纯测试形状缺口（断言覆盖深度），行为当下正确（实现与 `mt-core` 的 `decide` 完全一致：`partial_cmp` 降序 + `unwrap_or(Equal)` + 稳定排序）。补它要一条「顶分候选明确领先但触 review（如 `min_pair < MIN_TRACK_PAIR`）⇒ 断言取最高分那条」的用例，属本切片预算外的补测；按 `verification.md` §7 限流记清单、不开单。 | 有人再动 `v2_album` review 分支的比较器（排序方向 / 平局处理 / 换回 `max_by`）时，或影子报告出现「review 选了最低分候选」的可疑样本时 |
 | R127 | `crates/mt-eval/src/shadow.rs::compare_album` 的 `changed_confident` review 专辑排除（`v2.decision != "review"`）（#995 判决残余 2） | 新测试 `shadow_confident_change_requires_legacy_pick` 只钉「漏选不计自信」，没钉「判 review 的专辑整张都不计自信」：把 `v2.decision != "review"` 这个守卫删掉后，review 专辑里旧引擎自信选中者会被计自信改动（用户可见 `changed_confident` 变大），而 `cargo test -p mt-eval shadow_compare` 仍 **7/7 绿**。 | 纯测试形状缺口（分支未覆盖），行为当下正确（review 专辑逐曲都不算自信改动是既有口径，diff 未改它）。补它要一条「review 专辑 + 旧引擎自信选中不同 release」⇒ 断言 `changed_confident` = 0 的用例，属本切片预算外的补测；按 `verification.md` §7 记清单、不开单。 | 有人再动 `changed_confident` 的判据（加条件 / 去掉 review 排除 / 换 `decision` 枚举判定）时，或影子报告的「自信改动数」再被判「把 review 也算进去」时 |
-| R128 | web/src/features/settings/SettingsSourcesPage.tsx 的失败态（#532 判决残余，父单已关，原 #551） | 4 处测试形状缺口：①重试按钮文案（把 etryLabel 换空串仍绿）②「查看日志」出口（删掉 ction 出口仍绿）③「正在读取源列表…」加载态零覆盖 ④只覆盖 503，未走「后端不可达」分支（page.route abort）。均不改用户可见行为（失败态已正确：可重试 ErrorState / 无假源行 / 重试恢复）。 | 纯测试形状缺口，行为当下正确；仓库 web 无组件测试基建（同 R8/R124），补 ①② 靠组件测试、③④ 靠 e2e（宿主编不出 release 二进制，R73）。按 erification.md §7 记清单、不开单。 | 有人再动 SettingsSourcesPage 失败态、或把 ErrorState 换成全局错误边界、或补该页 e2e 时，一并补这 4 条断言 |
+| R128 | web/src/features/settings/SettingsSourcesPage.tsx 的失败态（#532 判决残余，父单已关，原 #551） | 4 处测试形状缺口：①重试按钮文案（把 
+etryLabel 换空串仍绿）②「查看日志」出口（删掉 ction 出口仍绿）③「正在读取源列表…」加载态零覆盖 ④只覆盖 503，未走「后端不可达」分支（page.route abort）。均不改用户可见行为（失败态已正确：可重试 ErrorState / 无假源行 / 重试恢复）。 | 纯测试形状缺口，行为当下正确；仓库 web 无组件测试基建（同 R8/R124），补 ①② 靠组件测试、③④ 靠 e2e（宿主编不出 release 二进制，R73）。按 
+erification.md §7 记清单、不开单。 | 有人再动 SettingsSourcesPage 失败态、或把 ErrorState 换成全局错误边界、或补该页 e2e 时，一并补这 4 条断言 |
 | R129 | web/src/features/jobs/JobsPage.tsx 的统计口径（#512 判决残余，父单已关，原 #559） | 2 处测试形状缺口：①jobStatText(null) 返回 i18n key 无结果，英文界面翻成 No result 这条链路只被中文 e2e 与单测间接覆盖（改回不翻译，英文退回中文仍绿）②.jobs-cells 只做子串断言，把 .filter(s.value != null) 改成 && s.value > 0（「0 失败」格消失）仍绿。 | 纯测试形状缺口，行为当下正确（jobStatText 确经 	()，右栏 0 值格确实显示）；补 ① 要英文界面用例，补 ② 要 .jobs-cell 计数断言（write=4/purge=2）。 | 有人再动 JobsPage 的统计渲染 / jobStatText 签名，或补 jobs-vocab 英文界面与零值用例时 |
-| R130 | crates/mt-eval/src/shadow.rs 的报告口径（#593 判决残余，原 #594 第 1-3 项；第 4-6 项已由 #992/#996 解决） | 3 处测试形状缺口：①样例条数上限无测试（3→1 报告字节 37749→27943 仍绿）②判 review 专辑的呈现无测试（review 不取候选 → 改变条数 133→152 仍绿）③CLI e2e 只断言字段在、不断言数值（空壳也能过）。 | 纯测试形状缺口，行为当下正确；补 ① 断言 samples.len()==3、② 断言 review 专辑 2_errors==0 且取最高分、③ 断言 changed>0/legacy_errors>0。 | 有人再动 shadow.rs 的样例上限 / review 呈现 / CLI 输出，或做影子报告的前端切片时 |
-| R131 | crates/mt-server/src/organize.rs::unique_target（#998 判决残余） | 唯一化循环「直到不存在」未覆盖「(2) 也已被占 → 应 (3)」：把循环去掉、恒返回 (2)，keep_both_* 两测试仍全绿（exit 0），但在「(2) 已存在」这一合法输入下行为改变（本应 (3)，实际撞 dst.exists() 防线失败、丢 keep-both，用户可见）。 | 纯测试形状缺口，行为当下正确（unique_target 确实 while used/exists 循环递增）；补一条「目标 (1) 与 (2) 都预先占住 ⇒ keep-both 落 (3) 且两文件不被覆盖」即可，属本切片预算外的补测。按 erification.md §7 记清单、不开单。 | 有人再动 unique_target 的命名循环（改后缀 / 改步长 / 换 max 上限）时，或整理页再出现「(2) 也冲突」的可疑样本时 |
+| R130 | crates/mt-eval/src/shadow.rs 的报告口径（#593 判决残余，原 #594 第 1-3 项；第 4-6 项已由 #992/#996 解决） | 3 处测试形状缺口：①样例条数上限无测试（3→1 报告字节 37749→27943 仍绿）②判 review 专辑的呈现无测试（review 不取候选 → 改变条数 133→152 仍绿）③CLI e2e 只断言字段在、不断言数值（空壳也能过）。 | 纯测试形状缺口，行为当下正确；补 ① 断言 samples.len()==3、② 断言 review 专辑 
+2_errors==0 且取最高分、③ 断言 changed>0/legacy_errors>0。 | 有人再动 shadow.rs 的样例上限 / review 呈现 / CLI 输出，或做影子报告的前端切片时 |
+| R131 | crates/mt-server/src/organize.rs::unique_target（#998 判决残余） | 唯一化循环「直到不存在」未覆盖「(2) 也已被占 → 应 (3)」：把循环去掉、恒返回 (2)，keep_both_* 两测试仍全绿（exit 0），但在「(2) 已存在」这一合法输入下行为改变（本应 (3)，实际撞 dst.exists() 防线失败、丢 keep-both，用户可见）。 | 纯测试形状缺口，行为当下正确（unique_target 确实 while used/exists 循环递增）；补一条「目标 (1) 与 (2) 都预先占住 ⇒ keep-both 落 (3) 且两文件不被覆盖」即可，属本切片预算外的补测。按 
+erification.md §7 记清单、不开单。 | 有人再动 unique_target 的命名循环（改后缀 / 改步长 / 换 max 上限）时，或整理页再出现「(2) 也冲突」的可疑样本时 |
 | R132 | `web/scripts/lib/theme-contrast.mjs` 的 CSS 解析边界（#1033 验证判决残余 1） | 解析器把 `@media` / `@supports` / `@container` 内的规则按「总是生效」处理（不判定条件），且 `TINT_TEXT` / `COVER_GRADIENTS` 是手写的「选择器 → 底色」白名单（同族 tint 自动扫描抓不到父级底色）；新增依赖父级底色的样式可能漏检。 | 纯测试形状缺口，行为当下正确（本守卫覆盖现有规则；把条件当总是生效偏保守）。补它需要 CSS 条件求值或浏览器 `getComputedStyle` 级 e2e。按 `verification.md` §7 限流记清单、不开单。 | 有人新增/修改 `@media`、`@container` 或依赖父级底色的对比度样式时，或把对比度守卫迁到浏览器 e2e 时 |
 | R133 | `web/scripts/contrast.test.mjs` / `tint-contrast.test.mjs` 的覆盖型断言（#1033 验证判决残余 2） | 「未定义变量审计」「主题矩阵 ≥12」「使用点数 ≥20」等是覆盖/结构型断言，按 `testing.md` §1 长期宜收敛为脚本/工具或删除（它们防解析退化为空转，但不直接等价于某对用户可见颜色）。 | 纯结构型断言，行为当下正确（由 6 套皮肤 × 昼夜的实际对比度断言兜底）。按 `verification.md` §7 限流记清单、不开单。 | 做 `testing.md` §7 守卫迁移，或把对比度检查并入 `design-tokens` 构建脚本时 |
 | R134 | `web/src/App.tsx` 的懒加载注册（#1037 验证判决残余 1） | 「非首屏页面按需加载」本身没有自动化守卫：把 19 个 `lazyNamed` 改回静态 import（保留 `vite.config.ts` 的 manualChunks）后，build 仍 exit 0 且无 >500kB 告警（index 379.5kB），auth-routes e2e 9/9 仍绿。 | 纯测试形状缺口，行为当下正确（构建产物里确有 19 个页面 chunk，index 145kB）。补它需一条 e2e 断言首屏不请求页面 chunk / 访问后请求，或构建后检查页面分 chunk，属独立小切片。按 `verification.md` §7 限流记清单、不开单。 | 有人改 `App.tsx` 的路由注册或 `vite.config.ts` 拆包策略时，或补路由加载 e2e 时 |
@@ -255,23 +259,6 @@
 | R225 | 非默认门禁的旧插件审计/工具引用（#1032 判决残余 3） | `web/audits/exhaustive-sweep.spec.ts` 仍点「导入插件」并断言 `plugin-detail-title`；`tools/design-compare.mjs`、`sc10-pixel.mjs` 仍列 `plugin-detail.html` → `/plugins/x`。它们不在默认门禁。 | 一次性审计/设计比对脚本属历史工具，未纳入 npm test/e2e gate。按 `verification.md` §7 记清单、不开单。 | 有人重跑这些审计/像素脚本或统一清理旧设计引用时 |
 | R226 | 旧 `/plugins` 深链覆盖范围（#1032 判决残余 4） | 仅路由表精确 `/plugins/:id` 重定向到 `/settings-sources`；无 id 的 `/plugins` 或更深路径未覆盖（落不到已知页面）。 | 原路由也只有 `/plugins/:id`；旧入口均为 `/plugins/x`。按 `verification.md` §7 记清单、不开单。 | 有人报告 `/plugins` 无 id 旧书签或加 catch-all 时 |
 | R227 | 高阶段 spec 的 99% 目标未标注为设计目标（#1052 判决残余） | `spec/SPEC-m-match.md:30`、`spec/SPEC-v1.md:13/119/155` 仍把 auto precision ≥99% 等列为验收/产品目标，未注明「设计目标、非 V1 对外承诺」；docs 已按裁决 B 限定。 | spec 为高阶段目标文档，不与 docs/README/ACCEPTANCE 现时口径直接冲突；不改 spec 以免触碰评审基线。按 `verification.md` §7 记清单、不开单。 | 有人统一高阶段 spec 与 V1 裁决口径或对外引用 spec 作承诺时 |
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+| R228 | `docs/RELEASE.md` 内嵌资源自检数过时（#1035 验证发现） | 文档写 `ASSETS total = 3 / ASSETS_OK`；2026-12-17 重新出包实测为 `ASSETS total = 25 / ASSETS_OK`（路由/懒加载 chunk 增加所致，断言本来只要求 ASSETS_OK）。 | 仅文档数字陈旧，不改自检行为。按 `verification.md` §7 记清单、不开单。 | 有人更新 RELEASE 自检示例或改资源计数口径时 |
+| R229 | 安装版原生窗口/托盘/安装向导未逐项人工点验（#1035 残余） | 本次用 `setup.exe /S` 静默安装 + 启动安装版验证窗口标题/响应 + Playwright 驱动内嵌服务 UI；未逐项点击原生窗口按钮、托盘菜单、NSIS 安装向导页面，也未单独跑 MSI。 | 真实安装版已启动并走通主要 UI 只读路径；原生桌面交互与 MSI 为环境/时间取舍。按 `verification.md` §7 记清单、不开单。 | 有人做桌面原生交互/托盘/安装向导或 MSI 专项验收时 |
+| R230 | 安装版 E2E 数据为本地夹具副本（#1035 残余） | 安装版 UI 冒烟用 fixtures/audio 13 首副本；NAS 真实 7 万首由独立 8h READ ONLY soak 验证，二者未合并成同一条安装版 NAS 大库走查。 | 避免在安装版冒烟期间对 NAS 触发自动 worker 写操作；只读扫描/补标签/指纹/刮削由 #1024/#1021 的 8h soak 覆盖。按 `verification.md` §7 记清单、不开单。 | 有人要求安装版直接接 NAS 大库做完整验收时 |
