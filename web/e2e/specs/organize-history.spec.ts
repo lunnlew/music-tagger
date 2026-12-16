@@ -270,6 +270,8 @@ test.describe("Iter 3 整理策略 [#1030]", () => {
       // 切到「保留两份」：同一行变成「保留两份」，按钮可用。
       await tid(page, "org-strategy").selectOption("keep-both");
       await expect(tid(page, `org-preview-status-${track!.id}`)).toHaveText("保留两份");
+      // 预览「将变成」列直接显示唯一化后的真实落点（#1083/R138），与执行结果一致。
+      await expect(tid(page, `org-preview-row-${track!.id}`)).toContainText(`${takenStem} (2).flac`);
       await expectUiCountsMatchPlan(api, page, template, "keep-both");
       await expect(tid(page, "org-apply")).toBeEnabled();
       await tid(page, "org-apply").click();
