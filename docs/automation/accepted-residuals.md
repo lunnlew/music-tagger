@@ -227,7 +227,7 @@
 | R197 | 路由错误页在 Tauri HashRouter 下实机（#1081 判决残余 3） | 「回到曲库」用 react-router `Link to="/library"`，只在 BrowserRouter 测试中验证；Tauri 用 HashRouter，理论走 router 上下文正确但未实测。 | 桌面实机验证环境限制（G8/#1035 时人工验收）。按 `verification.md` §7 记清单、不开单。 | 重建安装包/桌面实机验收时（#1035）走一遍 chunk 失败错误页 |
 | R198 | 错误边界覆盖边界（#1081 判决残余 4） | 事件处理器里的 chunk 失败不受 error boundary 捕获；重试 reload 会丢失内存状态（失败页本身未渲染，影响小）；/login 无懒加载，静态页渲染抛错时「回到曲库」可能再被 AuthGate 送回 /login（范围外）。 | React 错误边界固有限制与范围外路径。按 `verification.md` §7 记清单、不开单。 | 有人处理事件处理器错误/登录页静态抛错或下载失败重试时 |
 | R199 | keep-both 预演/执行时点差与源缺失（#1083 判决残余 1） | plan 与 apply 之间磁盘变化或前序行执行失败（如源缺失）时，模拟假设前序行一定移走，实际 unique_target 可能再多加后缀，预览会过时；建议补一条 keep-both 批内源缺失用例。 | 竞态/失败边界；正常路径预览=实际已由单测+e2e 钉住。按 `verification.md` §7 记清单、不开单。 | 有人改 keep-both 预演模拟/apply 失败处理或补源缺失用例时 |
-| R200 | keep-both 跨组后缀碰撞（#1083 判决残余 2） | keep-both 预测的 (2) 可能等于后序 ok 行的目标，apply 时该 ok 行目标已存在而失败；该行为 base 已有、本 diff 未引入，预览现如实反映 keep-both 落点。 | 既有边界行为，不在本切片范围；预览与 keep-both 自身落点一致。按 `verification.md` §7 记清单、不开单。 | 有人处理 organize 计划内跨组目标碰撞或统一 unique_target 分配时 |
+| R200 | keep-both 跨组后缀碰撞（#1083 判决残余 2） | keep-both 预测的 (2) 可能等于后序 ok 行的目标，apply 时该 ok 行目标已存在而失败；该行为 base 已有、本 diff 未引入，预览现如实反映 keep-both 落点。 | 既有边界行为，不在本切片范围；预览与 keep-both 自身落点一致。按 `verification.md` §7 记清单、不开单。 | 有人处理 organize 计划内跨组目标碰撞或统一 unique_target 分配时（已由 #1093 修复：KeepBoth 模拟中后序 ok 行目标被前序预测占用时转 keep-both 并预测下一个唯一名，2026-12-16） |
 | R201 | #1083 验证范围与 ctest 性能用例宿主负载（#1083 判决残余 3） | 本切片未跑全量 e2e/其它 crate；ctest mt-server 在宿主高负载下既有 `album_shadow::tests::large_library_shadow_alignment_within_time_bound`（400 首上界 7000ms）偶发超时（作者一次 827/0；验证两次仅该用例红 7.6/11.5s；另 watchdog 时序用例在并发负载下偶发失败后通过），非本 diff 引入。 | 环境/既有性能用例限制；organize 相关测试与 e2e 7/7 均通过。按 `verification.md` §7 记清单、不开单（避免用残余单掩盖环境 flake）。 | 宿主负载高时跑 ctest 或有人处理 #793 性能上界稳定性时 |
 | R202 | 桌面通知真实失焦/最小化行为（#1085 判决残余 1） | 真实窗口失焦/最小化未在 Playwright 模拟：e2e 只钉住 3s 间隔，后台轮询（refetchIntervalInBackground）仅由纯函数断言 + query-core 语义确认。 | 浏览器后台焦点自动化限制；query-core `queryObserver` 条件已核对。按 `verification.md` §7 记清单、不开单。 | 有人做桌面实机验收（#1035）或补后台焦点 e2e 时 |
 | R203 | 桌面通知开关关闭分支接线（#1085 判决残余 2） | 设置页切换即时生效无 e2e 钉住；关闭分支（`notificationRefetchOptions(false)` 接线）只有纯函数断言，若组件写死 `notificationRefetchOptions(true)` 现有测试不会红。 | 测试形状缺口；开启默认路径与订阅单测已钉住。按 `verification.md` §7 记清单、不开单。 | 有人改 NotificationBell 轮询选项或补关闭分支 e2e 时 |
@@ -245,6 +245,9 @@
 | R215 | 退出即时查询在密码模式的最坏阻塞（#1091 判决残余 4） | `fetch_summary_quick` 密码模式可能串行 login+GET（401 时最多 4 请求）；每请求超时未变但总阻塞上限高于原 ~550ms（路径上理论可达约 2s）。 | 仅带 MT_PASSWORD 且会话丢失/服务异常时；本机正常毫秒级。按 `verification.md` §7 记清单、不开单。 | 有人要求严格限制退出总延迟或优化密码模式快速查询时 |
 | R216 | 托盘 SESSION 全局单值（#1091 判决残余 5） | `SESSION` 为全局单值，不按端口/口令区分；生产固定 EMBED_PORT，测试用局部 Mutex，当前无实际串扰；若端口/凭据热变更无隔离。 | 生产固定内嵌端口；配置启动后不变。按 `verification.md` §7 记清单、不开单。 | 有人支持端口/凭据热切换或托盘连接多个服务时 |
 | R217 | 托盘鉴权测试覆盖缺口（#1091 判决残余 6） | 测试未直接断言“第二次调用不再 POST 登录”（只断言缓存值）；登录失败/429 上限路径未覆盖。 | 测试形状小缺口；复用/刷新流程已通过桩测试行为覆盖。按 `verification.md` §7 记清单、不开单。 | 有人改会话缓存/登录重试逻辑或补 429 用例时 |
+| R218 | keep-both 碰撞修复的测试覆盖（#1093 判决残余 1） | 新测试只覆盖同根单场景；跨库同相对路径、vacated 旧路径、skip-locked/in-place/no-root 混排、经路由重预演后再 apply 的幂等性、转换行 conflict_with 恒 None（当前 UI 不展示）均无断言。 | 测试形状缺口；核心碰撞场景与旧 organize 测试全绿。按 `verification.md` §7 记清单、不开单。 | 有人改 KeepBoth 模拟/分组逻辑或补更复杂混排用例时 |
+| R219 | keep-both 碰撞转换改变预览计数口径（#1093 判决残余 2） | 碰撞时后序行由 ok 改为 keep-both，会改变预览「可移动/冲突」计数（keep-both 同时计入可移动与冲突，见 R137）；这是 issue 要求的产品行为，但口径变化建议在变更说明记录。 | 预期产品行为（碰撞即保留两份）；预览与实际落点一致。按 `verification.md` §7 记清单、不开单。 | 有人改整理页统计口径或向用户解释该场景时 |
+
 
 
 

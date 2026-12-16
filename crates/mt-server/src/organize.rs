@@ -380,12 +380,9 @@ pub fn plan_organize_with_strategy(
                     // 语义改成保留两份并预测下一个唯一名，否则执行时该 ok 行会因目标
                     // 已存在而失败（#1093/R200）。
                     row.status = "keep-both".to_string();
-                    let (new_abs, rel) = unique_target_with(
-                        root,
-                        &row.new_rel,
-                        &mut used,
-                        |p| p.exists() && !vacated.contains(p),
-                    );
+                    let (new_abs, rel) = unique_target_with(root, &row.new_rel, &mut used, |p| {
+                        p.exists() && !vacated.contains(p)
+                    });
                     row.new_rel = rel.to_string_lossy().into_owned();
                     used.insert(new_abs);
                 } else {
@@ -1600,9 +1597,8 @@ mod tests {
         let t1 = seed_track(&e.conn, "a.flac", "X", "A", "B", 2003);
         let t2 = seed_track(&e.conn, "b.flac", "X (2)", "A", "B", 2003);
 
-        let rows =
-            plan_organize_with_strategy(&e.conn, "{title}.flac", OrganizeStrategy::KeepBoth)
-                .unwrap();
+        let rows = plan_organize_with_strategy(&e.conn, "{title}.flac", OrganizeStrategy::KeepBoth)
+            .unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].track_id, t1);
         assert_eq!(rows[0].status, "keep-both");
@@ -1635,7 +1631,10 @@ mod tests {
         );
         assert_eq!(rep.rows[0].new_rel, rows[0].new_rel);
         assert_eq!(rep.rows[1].new_rel, rows[1].new_rel);
-        assert_eq!(std::fs::read(e.dir.join("root/X.flac")).unwrap(), b"occupied");
+        assert_eq!(
+            std::fs::read(e.dir.join("root/X.flac")).unwrap(),
+            b"occupied"
+        );
         assert_eq!(std::fs::read(e.dir.join("root/X (2).flac")).unwrap(), b"a");
         assert_eq!(
             std::fs::read(e.dir.join("root/X (2) (2).flac")).unwrap(),
@@ -1643,11 +1642,9 @@ mod tests {
         );
         let rel = |id: i64| -> String {
             e.conn
-                .query_row(
-                    "SELECT rel_path FROM track WHERE id=?1",
-                    params![id],
-                    |r| r.get(0),
-                )
+                .query_row("SELECT rel_path FROM track WHERE id=?1", params![id], |r| {
+                    r.get(0)
+                })
                 .unwrap()
         };
         assert_eq!(rel(t1), "X (2).flac");
