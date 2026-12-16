@@ -84,6 +84,11 @@ impl StallAlertTracker {
         names.dedup();
         Some(names)
     }
+
+    /// 落库/加锁失败时回滚本 episode 的已告警标记，让下一次检查重试（不让通知被吞掉）。
+    pub fn rearm(&mut self) {
+        self.alerted = false;
+    }
 }
 
 fn stall_label(name: &str) -> &str {
@@ -175,5 +180,19 @@ mod tests {
         assert!(body.contains("刮削"));
         assert!(body.contains("看门狗线程"));
         assert!(!body.contains("fp"), "不把内部 key 直接给用户：{body}");
+    }
+
+    #[test]
+    fn stall_alert_rearms_when_push_failed() {
+        let mut t = StallAlertTracker::default();
+        let s = vec!["fp".to_string()];
+        assert_eq!(t.observe(&s), Some(s.clone()));
+        t.rearm();
+        assert_eq!(
+            t.observe(&s),
+            Some(s.clone()),
+            "落库失败 rearm 后同一 episode 应重试"
+        );
+        assert_eq!(t.observe(&s), None, "重试成功后仍只告警一次");
     }
 }
