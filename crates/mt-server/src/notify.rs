@@ -61,6 +61,50 @@ pub fn unread_count(conn: &Connection) -> rusqlite::Result<i64> {
     )
 }
 
+/// 后台 worker 停滞告警状态机（#1024/#1075）：每个停滞 episode 只告警一次，
+/// 恢复（stalled 为空）后重置；避免每 60 秒检查都重复写通知。
+#[derive(Debug, Default)]
+pub struct StallAlertTracker {
+    alerted: bool,
+}
+
+impl StallAlertTracker {
+    /// 返回本次应告警的 worker 名单（排序去重）；已告警过同一 episode 或未停滞时返回 None。
+    pub fn observe(&mut self, stalled: &[String]) -> Option<Vec<String>> {
+        if stalled.is_empty() {
+            self.alerted = false;
+            return None;
+        }
+        if self.alerted {
+            return None;
+        }
+        self.alerted = true;
+        let mut names: Vec<String> = stalled.to_vec();
+        names.sort();
+        names.dedup();
+        Some(names)
+    }
+}
+
+fn stall_label(name: &str) -> &str {
+    match name {
+        "fp" => "指纹",
+        "tags" => "标签补全",
+        "scrape" => "刮削",
+        "watchdog" => "看门狗线程",
+        other => other,
+    }
+}
+
+/// 通知正文：把内部 worker key 换成人能看懂的短名。
+pub fn stall_body(names: &[String]) -> String {
+    let labels: Vec<&str> = names.iter().map(|n| stall_label(n)).collect();
+    format!(
+        "以下后台任务心跳超时：{}。可打开任务中心查看进度与停滞提示。",
+        labels.join("、")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,5 +133,47 @@ mod tests {
         assert_eq!(unread_count(&conn).unwrap(), 1);
         assert!(!mark_read(&conn, list[0].id).unwrap(), "重复已读返回 false");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stall_alert_once_per_episode_then_rearms_after_recovery() {
+        let mut t = StallAlertTracker::default();
+        assert_eq!(t.observe(&[]), None, "健康时不告警");
+        assert_eq!(
+            t.observe(&["tags".to_string(), "fp".to_string(), "tags".to_string()]),
+            Some(vec!["fp".to_string(), "tags".to_string()]),
+            "首次停滞告警并排序去重"
+        );
+        assert_eq!(
+            t.observe(&["fp".to_string(), "tags".to_string()]),
+            None,
+            "同一 episode 不重复告警"
+        );
+        assert_eq!(
+            t.observe(&["fp".to_string(), "tags".to_string(), "watchdog".to_string()]),
+            None,
+            "同一 episode 新增 worker 也不刷屏，等恢复后再报"
+        );
+        assert_eq!(t.observe(&[]), None, "恢复时静默重置");
+        assert_eq!(
+            t.observe(&["scrape".to_string()]),
+            Some(vec!["scrape".to_string()]),
+            "恢复后再次停滞要再告警"
+        );
+    }
+
+    #[test]
+    fn stall_body_uses_readable_labels() {
+        let body = stall_body(&[
+            "fp".to_string(),
+            "tags".to_string(),
+            "scrape".to_string(),
+            "watchdog".to_string(),
+        ]);
+        assert!(body.contains("指纹"));
+        assert!(body.contains("标签补全"));
+        assert!(body.contains("刮削"));
+        assert!(body.contains("看门狗线程"));
+        assert!(!body.contains("fp"), "不把内部 key 直接给用户：{body}");
     }
 }

@@ -215,6 +215,11 @@
 | R185 | `crates/mt-server/src/watchdog.rs` 测试锁范围（#1071 判决残余 3） | 测试锁只覆盖 watchdog 模块；ACTIVE 是进程级，fingerprint 等其它模块测试并行调用 `run_with_timeout` 时，`stats().active == 0` / cap=1 用例存在偶发失败风险（本次 821 用例全绿）。 | 测试并行基建限制；正常 ctest 多轮暂未见失败。按 `verification.md` §7 记清单、不开单。 | 该模块测试偶发失败或有人并行跑更多 watchdog 测试时 |
 | R186 | `crates/mt-server/src/watchdog.rs` 固定上限与 50ms 排队轮询（#1071 判决评估） | `MAX_ACTIVE=64` 固定不可配；排队空槽用 50ms 轮询（槽位释放后最多约 50ms 延迟）；若将来可配，healthz 阈值需共用同一配置。 | 当前正常并发远低于 64，不造成排队；50ms 延迟可忽略。按 `verification.md` §7 记清单、不开单。 | 有人需要按机器调整看门狗并发上限或对延迟敏感时 |
 | R187 | `scripts/nas-soak.ps1` 的 Quote-Arg 转义边界（#1073 判决残余） | `Quote-Arg` 只对含空格/引号参数包 `"..."` 并替换 `"`→`\"`，未按 `CommandLineToArgvW` 的偶数/奇数反斜杠规则转义尾随反斜杠/内嵌引号（Windows 路径不允许内嵌 `"`；盘符根经 Resolve-Path 后通常不带尾随反斜杠）。含空格、中文+空格路径已实测通过。 | 范围外边界路径；常见路径正确。按 `verification.md` §7 记清单、不开单。 | 有人用带尾随反斜杠的根路径或特殊字符路径运行脚本时 |
+| R188 | 停滞通知后台接线与 `stalled_workers` 抽取（#1075 判决残余 1） | 后台任务写入通知、healthz 与后台共用 `stalled_workers` 的接线只有手工验证（设 `health.stale_secs=1` 等 60s tick）；无自动测试（需可控时钟或可注入函数）。 | 测试基建形状；本次独立验证手工验证了告警/去重/恢复后再报（3 个 tick 窗口）。按 `verification.md` §7 记清单、不开单。 | 有人改停滞判定/后台任务或补可注入时钟测试时 |
+| R189 | 停滞通知落库顺序（#1075 判决残余 2） | `StallAlertTracker` 先置 `alerted=true` 再 `notify::push`；若 db 锁毒化或 INSERT 失败，本 episode 通知丢失且不会重试（低概率）。 | 低概率失败处理；正常路径已验证。按 `verification.md` §7 记清单、不开单。 | 有人改 DB 锁错误处理或通知落库重试时 |
+| R190 | 停滞去重状态仅在内存（#1075 判决残余 3） | 去重状态仅进程内：重启时若仍停滞会重新告警 1 条；恢复只在 60s tick 采样，同窗口恢复又停滞不另报。 | 可接受的通知语义；每 episode 1 条在进程内成立。按 `verification.md` §7 记清单、不开单。 | 有人要求跨重启去重或更细的恢复检测时 |
+| R191 | 停滞通知中文正文与桌面延迟（#1075 判决残余 4） | 通知正文仅中文（标题走 i18n 翻译但 body 不随界面语言）；桌面通知延迟取决于 NotificationBell 15s 轮询（及前端是否打开）。 | i18n/通知链路既有形状，非本切片引入。按 `verification.md` §7 记清单、不开单。 | 有人做通知正文 i18n 或降低桌面通知延迟时 |
+
 
 
 
