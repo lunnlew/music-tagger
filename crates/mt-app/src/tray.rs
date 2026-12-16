@@ -192,7 +192,8 @@ fn send_http(
 
 fn response_status(response: &str) -> Option<u16> {
     response
-        .split("\r\n").next()?
+        .split("\r\n")
+        .next()?
         .split_whitespace()
         .nth(1)?
         .parse()
@@ -659,11 +660,11 @@ mod tests {
                 let (mut sock, _) = listener.accept().unwrap();
                 let req = read_http_request(&mut sock);
                 if round == 0 {
+                    assert!(req.starts_with("POST /api/login "), "首次应先登录：{req}");
                     assert!(
-                        req.starts_with("POST /api/login "),
-                        "首次应先登录：{req}"
+                        req.contains(r#"{"password":"pw"}"#),
+                        "登录体应带密码：{req}"
                     );
-                    assert!(req.contains(r#"{"password":"pw"}"#), "登录体应带密码：{req}");
                     write_http_response(
                         &mut sock,
                         200,
