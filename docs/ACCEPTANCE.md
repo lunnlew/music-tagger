@@ -113,5 +113,5 @@
 | API 延迟（7 万首库） | ✔ tracks p50 26ms、artists p50 38ms、counts p50 0ms、healthz_deep 1ms | 本轮 `/api/*` 各 5 次采样 |
 | 服务端入库 | 🔴 36.5 首/s（批量事务已实现，复测时 NAS 掉线 blocked） | `tasks/evidence/nas-20261125.json` |
 | 任务终态 | ✔ panic/早退/正常三路径有终态（209 项测试全绿） | `ctest.ps1 mt-server` |
-| 精度门禁 | ⚠ 有门禁但样本不足（2026-12-16 裁决 B：接受当前规模、不扩样、不承诺 99%） | SC7 行 |
+| 精度门禁 | ⚠ 未验证（无人工标注集） | SC7 行 |
 | clippy | 🔴 blocked：宿主 MSVC D8050，须在容器/CI 跑 | 本轮两次实测 |
