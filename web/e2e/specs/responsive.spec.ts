@@ -13,7 +13,7 @@
  * 契约：selector 只用 tid()/getByRole()，无中文文案、无 :has-text()；
  * 无 waitForTimeout；异步等待用 expect/expect.poll；goto 全部相对路径。
  */
-import { test, expect } from "../fixtures";
+import { test, expect, MUSIC_DIR } from "../fixtures";
 import type { Page } from "playwright/test";
 import type { TestApi } from "../helpers/api";
 import { tid } from "../helpers/selectors";
@@ -217,3 +217,38 @@ for (const view of CASES) {
     }
   });
 }
+
+test("[OL-30:tablet-drawer-above-bar] 820px 右抽屉底部让出移动动作栏，不重叠", async ({ page, api }) => {
+  const lib = await api.createLibrary(`e2e-drawer-${Date.now()}`, MUSIC_DIR);
+  try {
+    const scan = await api.scan(lib.id);
+    await expect
+      .poll(async () => (await api.job(scan.job_id!)).status, {
+        timeout: 60_000,
+        intervals: [300, 600, 1000],
+      })
+      .toBe("done");
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
+    await page.goto("/library");
+    await expect(tid(page, "app-shell")).toBeVisible();
+    const drawer = tid(page, "app-drawer");
+    await expect(drawer).toBeVisible();
+    const bar = tid(page, "mobile-action-bar");
+    await expect(bar).toBeVisible();
+    // 抽屉底边不得越过动作栏顶边（旧样式底部被动作栏压住约 55px）。
+    await expect
+      .poll(
+        async () => {
+          const d = await drawer.boundingBox();
+          const b = await bar.boundingBox();
+          if (!d || !b) return Number.POSITIVE_INFINITY;
+          return Math.round(d.y + d.height - b.y);
+        },
+        { timeout: 5_000, intervals: [100, 250] },
+      )
+      .toBeLessThanOrEqual(1);
+  } finally {
+    await api.deleteLibrary(lib.id);
+  }
+});
