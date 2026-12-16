@@ -100,9 +100,11 @@ fn fetch_summary() -> Option<TrayJobSummary> {
 
 /// 退出前即时查一次（R146）：本机内嵌服务正常毫秒级返回；用短超时避免退出被拖住。
 fn fetch_summary_quick() -> Option<TrayJobSummary> {
-    let value = get_json_with_timeout(
+    let value = get_json_with_auth(
         crate::EMBED_PORT,
         "/api/jobs",
+        &tray_auth_from_env(),
+        &SESSION,
         Duration::from_millis(150),
         Duration::from_millis(400),
     )?;
@@ -114,11 +116,41 @@ fn quit_active_count(fetched: Option<&TrayJobSummary>, cached: usize) -> usize {
     fetched.map(|s| s.active).unwrap_or(cached)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TrayAuth {
+    None,
+    Token(String),
+    Password(String),
+}
+
+/// 桌面壳设置 MT_TOKEN/MT_PASSWORD 时，内嵌服务不是 permissive；托盘轮询必须带凭据（R147）。
+fn tray_auth_from_values(token: Option<String>, password: Option<String>) -> TrayAuth {
+    if let Some(t) = token.filter(|s| !s.is_empty()) {
+        return TrayAuth::Token(t);
+    }
+    if let Some(p) = password.filter(|s| !s.is_empty()) {
+        return TrayAuth::Password(p);
+    }
+    TrayAuth::None
+}
+
+fn tray_auth_from_env() -> TrayAuth {
+    tray_auth_from_values(
+        std::env::var("MT_TOKEN").ok(),
+        std::env::var("MT_PASSWORD").ok(),
+    )
+}
+
+/// 密码模式下的 `mt_session=...` Cookie 缓存（401 时清掉重登录一次）。
+static SESSION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// 极简本机 HTTP GET（内嵌服务在 127.0.0.1:18081，同进程；不引入 reqwest）。
 fn get_json(port: u16, path: &str) -> Option<serde_json::Value> {
-    get_json_with_timeout(
+    get_json_with_auth(
         port,
         path,
+        &tray_auth_from_env(),
+        &SESSION,
         Duration::from_millis(500),
         Duration::from_secs(2),
     )
@@ -130,22 +162,161 @@ fn get_json_with_timeout(
     connect_timeout: Duration,
     read_timeout: Duration,
 ) -> Option<serde_json::Value> {
+    let session = std::sync::Mutex::new(None);
+    get_json_with_auth(
+        port,
+        path,
+        &TrayAuth::None,
+        &session,
+        connect_timeout,
+        read_timeout,
+    )
+}
+
+fn send_http(
+    port: u16,
+    request: &str,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+) -> Option<String> {
     use std::io::{Read, Write};
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = std::net::TcpStream::connect_timeout(&addr, connect_timeout).ok()?;
     let _ = stream.set_read_timeout(Some(read_timeout));
     let _ = stream.set_write_timeout(Some(read_timeout));
-    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-    stream.write_all(req.as_bytes()).ok()?;
+    stream.write_all(request.as_bytes()).ok()?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).ok()?;
-    let response = String::from_utf8_lossy(&raw);
-    let (head, body) = response.split_once("\r\n\r\n")?;
-    let code = head.lines().next()?.split_whitespace().nth(1)?;
-    if code != "200" {
+    String::from_utf8(raw).ok()
+}
+
+fn response_status(response: &str) -> Option<u16> {
+    response
+        .split("\r\n")
+        .next()?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+fn response_header(response: &str, name: &str) -> Option<String> {
+    let head = response.split_once("\r\n\r\n")?.0;
+    for line in head.split("\r\n").skip(1) {
+        let (k, v) = line.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case(name) {
+            return Some(v.trim().to_string());
+        }
+    }
+    None
+}
+
+fn response_json(response: &str) -> Option<serde_json::Value> {
+    if response_status(response)? != 200 {
         return None;
     }
+    let (_, body) = response.split_once("\r\n\r\n")?;
     serde_json::from_str(body.trim()).ok()
+}
+
+fn login_cookie(
+    port: u16,
+    password: &str,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+) -> Option<String> {
+    let body = format!("{{\"password\":{}}}", serde_json::to_string(password).ok()?);
+    let req = format!(
+        "POST /api/login HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let resp = send_http(port, &req, connect_timeout, read_timeout)?;
+    if response_status(&resp)? != 200 {
+        return None;
+    }
+    let cookie = response_header(&resp, "set-cookie")?;
+    let start = cookie.find("mt_session=")?;
+    let rest = &cookie[start..];
+    let end = rest.find(';').unwrap_or(rest.len());
+    Some(rest[..end].to_string())
+}
+
+fn get_json_with_auth(
+    port: u16,
+    path: &str,
+    auth: &TrayAuth,
+    session: &std::sync::Mutex<Option<String>>,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+) -> Option<serde_json::Value> {
+    let get_req = |with: Option<(&str, &str)>| -> String {
+        let mut req =
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+        if let Some((name, value)) = with {
+            req.push_str(&format!("{name}: {value}\r\n"));
+        }
+        req.push_str("\r\n");
+        req
+    };
+    match auth {
+        TrayAuth::None => {
+            let resp = send_http(port, &get_req(None), connect_timeout, read_timeout)?;
+            response_json(&resp)
+        }
+        TrayAuth::Token(token) => {
+            let authorization = format!("Bearer {token}");
+            let resp = send_http(
+                port,
+                &get_req(Some(("Authorization", &authorization))),
+                connect_timeout,
+                read_timeout,
+            )?;
+            response_json(&resp)
+        }
+        TrayAuth::Password(password) => {
+            let cached = session.lock().ok().and_then(|g| g.clone());
+            let mut cookie = match cached {
+                Some(c) => c,
+                None => {
+                    let c = login_cookie(port, password, connect_timeout, read_timeout)?;
+                    if let Ok(mut g) = session.lock() {
+                        *g = Some(c.clone());
+                    }
+                    c
+                }
+            };
+            let resp = send_http(
+                port,
+                &get_req(Some(("Cookie", &cookie))),
+                connect_timeout,
+                read_timeout,
+            )?;
+            if response_status(&resp) == Some(200) {
+                return response_json(&resp);
+            }
+            // 会话过期：清缓存重登录一次，仍失败则放弃（不无限循环）。
+            if let Ok(mut g) = session.lock() {
+                *g = None;
+            }
+            cookie = login_cookie(port, password, connect_timeout, read_timeout)?;
+            if let Ok(mut g) = session.lock() {
+                *g = Some(cookie.clone());
+            }
+            let resp = send_http(
+                port,
+                &get_req(Some(("Cookie", &cookie))),
+                connect_timeout,
+                read_timeout,
+            )?;
+            if response_status(&resp) != Some(200) {
+                if let Ok(mut g) = session.lock() {
+                    *g = None;
+                }
+                return None;
+            }
+            response_json(&resp)
+        }
+    }
 }
 
 /// `/api/jobs` 响应 → running 任务摘要（只看 status == "running"）。
@@ -326,7 +497,13 @@ mod tests {
             );
             let _ = sock.write_all(resp.as_bytes());
         });
-        let v = get_json(port, "/api/jobs").expect("应读到 JSON");
+        let v = get_json_with_timeout(
+            port,
+            "/api/jobs",
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        )
+        .expect("应读到 JSON");
         assert_eq!(v["items"].as_array().unwrap().len(), 0);
         server.join().unwrap();
     }
@@ -391,7 +568,205 @@ mod tests {
         assert_eq!(quit_active_count(None, 0), 0);
     }
 
+    fn read_http_request(sock: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        loop {
+            match sock.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+                    let content_len = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if buf.len() >= head_end + 4 + content_len {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    fn write_http_response(
+        sock: &mut std::net::TcpStream,
+        status: u16,
+        extra_headers: &str,
+        body: &str,
+    ) {
+        use std::io::Write;
+        let resp = format!(
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock.write_all(resp.as_bytes());
+    }
+
+    #[test]
+    fn tray_auth_from_values_prefers_token_and_ignores_empty() {
+        assert_eq!(tray_auth_from_values(None, None), TrayAuth::None);
+        assert_eq!(
+            tray_auth_from_values(Some(String::new()), Some("pw".into())),
+            TrayAuth::Password("pw".into())
+        );
+        assert_eq!(
+            tray_auth_from_values(Some("t0k".into()), Some("pw".into())),
+            TrayAuth::Token("t0k".into())
+        );
+        assert_eq!(
+            tray_auth_from_values(Some(String::new()), None),
+            TrayAuth::None
+        );
+    }
+
+    #[test]
+    fn tray_auth_token_sends_bearer_and_parses_jobs() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let jobs = r#"{"items":[{"kind":"scan","status":"running","progress":1,"total":2}]}"#;
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut sock);
+            assert!(
+                req.to_ascii_lowercase()
+                    .contains("authorization: bearer t0k"),
+                "应带 Bearer token：{req}"
+            );
+            write_http_response(&mut sock, 200, "", jobs);
+        });
+        let session = std::sync::Mutex::new(None);
+        let v = get_json_with_auth(
+            port,
+            "/api/jobs",
+            &TrayAuth::Token("t0k".into()),
+            &session,
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        )
+        .expect("Bearer 鉴权应读到 JSON");
+        assert_eq!(summarize_jobs(&v).unwrap().active, 1);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn tray_auth_password_logs_in_and_reuses_session_cookie() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let jobs = r#"{"items":[{"kind":"fp","status":"running","progress":3,"total":9}]}"#;
+        let server = std::thread::spawn(move || {
+            for round in 0..2 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut sock);
+                if round == 0 {
+                    assert!(req.starts_with("POST /api/login "), "首次应先登录：{req}");
+                    assert!(
+                        req.contains(r#"{"password":"pw"}"#),
+                        "登录体应带密码：{req}"
+                    );
+                    write_http_response(
+                        &mut sock,
+                        200,
+                        "Set-Cookie: mt_session=abc; Path=/; HttpOnly\r\n",
+                        r#"{"ok":true}"#,
+                    );
+                } else {
+                    assert!(req.starts_with("GET /api/jobs "), "第二次应查任务：{req}");
+                    assert!(
+                        req.to_ascii_lowercase().contains("cookie: mt_session=abc"),
+                        "应带会话 Cookie：{req}"
+                    );
+                    write_http_response(&mut sock, 200, "", jobs);
+                }
+            }
+        });
+        let session = std::sync::Mutex::new(None);
+        let v = get_json_with_auth(
+            port,
+            "/api/jobs",
+            &TrayAuth::Password("pw".into()),
+            &session,
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        )
+        .expect("密码鉴权应登录并读到 JSON");
+        assert_eq!(summarize_jobs(&v).unwrap().active, 1);
+        assert_eq!(
+            session.lock().unwrap().as_deref(),
+            Some("mt_session=abc"),
+            "会话 Cookie 应缓存"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn tray_auth_password_renews_session_once_on_401() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let jobs = r#"{"items":[{"kind":"tags","status":"running","progress":7,"total":9}]}"#;
+        let server = std::thread::spawn(move || {
+            // 1) 旧 Cookie GET → 401
+            let (mut sock, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut sock);
+            assert!(
+                req.to_ascii_lowercase().contains("cookie: mt_session=old"),
+                "应先用缓存 Cookie：{req}"
+            );
+            write_http_response(&mut sock, 401, "", r#"{"code":401}"#);
+            drop(sock);
+            // 2) 重新登录 → 新 Cookie
+            let (mut sock, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut sock);
+            assert!(req.starts_with("POST /api/login "), "401 后应重登录：{req}");
+            write_http_response(
+                &mut sock,
+                200,
+                "Set-Cookie: mt_session=new; Path=/; HttpOnly\r\n",
+                r#"{"ok":true}"#,
+            );
+            drop(sock);
+            // 3) 新 Cookie GET → 200
+            let (mut sock, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut sock);
+            assert!(
+                req.to_ascii_lowercase().contains("cookie: mt_session=new"),
+                "重登录后应带新 Cookie：{req}"
+            );
+            write_http_response(&mut sock, 200, "", jobs);
+        });
+        let session = std::sync::Mutex::new(Some("mt_session=old".to_string()));
+        let v = get_json_with_auth(
+            port,
+            "/api/jobs",
+            &TrayAuth::Password("pw".into()),
+            &session,
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        )
+        .expect("401 后刷新一次会话应成功");
+        assert_eq!(summarize_jobs(&v).unwrap().active, 1);
+        assert_eq!(
+            session.lock().unwrap().as_deref(),
+            Some("mt_session=new"),
+            "缓存应更新为新 Cookie"
+        );
+        server.join().unwrap();
+    }
+
     fn get_fail(port: u16) -> bool {
-        get_json(port, "/api/jobs").is_none()
+        get_json_with_timeout(
+            port,
+            "/api/jobs",
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        )
+        .is_none()
     }
 }
