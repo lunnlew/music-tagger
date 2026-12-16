@@ -9,6 +9,8 @@ import { inTauri, invokeTauri } from "./tauri";
 
 export const DESKTOP_NOTIFY_PREF = "mt.desktopNotify";
 
+const notifyListeners = new Set<() => void>();
+
 export interface NotifyItemLike {
   id: number;
   title: string;
@@ -33,6 +35,15 @@ export function setDesktopNotifyEnabled(on: boolean): void {
   } catch {
     /* 忽略存储失败 */
   }
+  for (const listener of notifyListeners) listener();
+}
+
+/** 订阅桌面通知开关变化：NotificationBell 用它即时切换轮询配置（#1085）。 */
+export function subscribeDesktopNotify(listener: () => void): () => void {
+  notifyListeners.add(listener);
+  return () => {
+    notifyListeners.delete(listener);
+  };
 }
 
 /**

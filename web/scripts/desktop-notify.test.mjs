@@ -122,6 +122,18 @@ test("开关默认：网页端关、桌面端开；显式 1/0 覆盖默认", () 
   assert.equal(lib.desktopNotifyEnabled(), true, "显式开在网页端也生效");
 });
 
+test("subscribeDesktopNotify：偏好变化通知订阅者，取消订阅后不再通知（#1085）", () => {
+  let calls = 0;
+  const unsubscribe = lib.subscribeDesktopNotify(() => {
+    calls += 1;
+  });
+  lib.setDesktopNotifyEnabled(true);
+  assert.equal(calls, 1);
+  unsubscribe();
+  lib.setDesktopNotifyEnabled(false);
+  assert.equal(calls, 1, "取消订阅后不应再收到通知");
+});
+
 test("桌面壳：开启时调 plugin:notification|notify，关闭时不调用", async () => {
   const calls = [];
   globalThis.window = {
