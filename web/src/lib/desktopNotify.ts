@@ -35,6 +35,23 @@ export function setDesktopNotifyEnabled(on: boolean): void {
   }
 }
 
+/**
+ * 通知列表的轮询配置（R151/#1085）。
+ *
+ * 系统通知要在用户不看窗口（失焦/最小化）时也弹：React Query v5 默认
+ * `refetchIntervalInBackground=false`，窗口失焦时 interval 回调不 fetch，
+ * 系统通知就永远不会触发；开启桌面通知时改用后台轮询并把间隔从 15s 缩到 3s。
+ * 未开启时保持原配置，避免普通网页后台多打接口。
+ */
+export function notificationRefetchOptions(enabled: boolean): {
+  refetchInterval: number;
+  refetchIntervalInBackground: boolean;
+} {
+  return enabled
+    ? { refetchInterval: 3000, refetchIntervalInBackground: true }
+    : { refetchInterval: 15000, refetchIntervalInBackground: false };
+}
+
 export type NotifySupport = "tauri" | "web" | "none";
 
 export function notificationSupport(): NotifySupport {

@@ -3,7 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { notificationsApi, type NotificationItem } from "../api/client";
 import { t } from "../i18n";
-import { pickNewUnread, sendDesktopNotification } from "../lib/desktopNotify";
+import {
+  desktopNotifyEnabled,
+  notificationRefetchOptions,
+  pickNewUnread,
+  sendDesktopNotification,
+} from "../lib/desktopNotify";
 
 /**
  * 通知点开去哪（#482 验收：通知可点击直达结果）。
@@ -28,7 +33,8 @@ export function NotificationBell() {
   const q = useQuery({
     queryKey: ["notifications"],
     queryFn: notificationsApi.list,
-    refetchInterval: 15000,
+    // 桌面通知开启时后台继续 3s 轮询（窗口失焦/最小化也要弹系统通知）。
+    ...notificationRefetchOptions(desktopNotifyEnabled()),
     retry: 1,
   });
   const items: NotificationItem[] = q.data?.items ?? [];
