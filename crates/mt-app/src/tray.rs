@@ -98,14 +98,43 @@ fn fetch_summary() -> Option<TrayJobSummary> {
     summarize_jobs(&value)
 }
 
+/// 退出前即时查一次（R146）：本机内嵌服务正常毫秒级返回；用短超时避免退出被拖住。
+fn fetch_summary_quick() -> Option<TrayJobSummary> {
+    let value = get_json_with_timeout(
+        crate::EMBED_PORT,
+        "/api/jobs",
+        Duration::from_millis(150),
+        Duration::from_millis(400),
+    )?;
+    summarize_jobs(&value)
+}
+
+/// 退出确认用的 running 数：即时查成功优先，失败回退轮询快照（R146）。
+fn quit_active_count(fetched: Option<&TrayJobSummary>, cached: usize) -> usize {
+    fetched.map(|s| s.active).unwrap_or(cached)
+}
+
 /// 极简本机 HTTP GET（内嵌服务在 127.0.0.1:18081，同进程；不引入 reqwest）。
 fn get_json(port: u16, path: &str) -> Option<serde_json::Value> {
+    get_json_with_timeout(
+        port,
+        path,
+        Duration::from_millis(500),
+        Duration::from_secs(2),
+    )
+}
+
+fn get_json_with_timeout(
+    port: u16,
+    path: &str,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+) -> Option<serde_json::Value> {
     use std::io::{Read, Write};
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream =
-        std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, connect_timeout).ok()?;
+    let _ = stream.set_read_timeout(Some(read_timeout));
+    let _ = stream.set_write_timeout(Some(read_timeout));
     let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).ok()?;
     let mut raw = Vec::new();
@@ -190,7 +219,14 @@ fn quit_confirm_message(active: usize) -> String {
 }
 
 fn request_quit<R: Runtime>(app: &AppHandle<R>) {
-    let active = ACTIVE_TASKS.load(Ordering::SeqCst);
+    // R146/#1087：退出前即时查一次 /api/jobs，避免任务刚启动的 2s 窗口内直接退出；
+    // 查询失败（服务不可达/超时）时回退最近一次轮询快照。
+    let cached = ACTIVE_TASKS.load(Ordering::SeqCst);
+    let fetched = fetch_summary_quick();
+    let active = quit_active_count(fetched.as_ref(), cached);
+    if let Some(summary) = fetched {
+        ACTIVE_TASKS.store(summary.active, Ordering::SeqCst);
+    }
     if active == 0 {
         app.exit(0);
         return;
@@ -310,6 +346,45 @@ mod tests {
         });
         assert!(get_fail(port));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn get_json_with_timeout_returns_none_when_server_stalls() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut req = [0u8; 1024];
+            let _ = sock.read(&mut req);
+            // 接受连接但不响应：短超时必须让退出路径及时返回 None。
+            std::thread::sleep(Duration::from_millis(600));
+        });
+        let t0 = std::time::Instant::now();
+        let v = get_json_with_timeout(
+            port,
+            "/api/jobs",
+            Duration::from_millis(150),
+            Duration::from_millis(100),
+        );
+        assert!(v.is_none(), "服务不响应时应超时返回 None");
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "短超时查询不应长时间阻塞退出：{:?}",
+            t0.elapsed()
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn quit_active_count_prefers_fresh_fetch_and_falls_back_to_cache() {
+        let fresh = TrayJobSummary {
+            active: 2,
+            first: None,
+        };
+        assert_eq!(quit_active_count(Some(&fresh), 0), 2, "即时查成功应覆盖旧快照");
+        assert_eq!(quit_active_count(None, 3), 3, "查询失败应回退旧快照");
+        assert_eq!(quit_active_count(None, 0), 0);
     }
 
     fn get_fail(port: u16) -> bool {
