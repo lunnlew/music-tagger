@@ -201,4 +201,24 @@ test.describe("系统桌面通知 [#1046]", () => {
     await expect(sw).toHaveAttribute("aria-checked", "true");
     expect(await page.evaluate(() => localStorage.getItem("mt.desktopNotify"))).toBe("1");
   });
+
+  test("[OL-28:desktop-notify-background-poll] 桌面通知开启时通知列表按 3s 轮询", async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as NotifyWindow;
+      w.__MT_BASE__ = window.location.origin;
+      w.__TAURI_INTERNALS__ = { invoke: async () => null };
+    });
+    const first = page.waitForResponse(
+      (r) => r.url().includes("/api/notifications") && r.request().method() === "GET",
+    );
+    await page.goto("/#/library");
+    await tid(page, "app-shell").waitFor({ state: "visible" });
+    await first;
+    let polls = 0;
+    page.on("request", (req) => {
+      if (req.method() === "GET" && req.url().includes("/api/notifications")) polls += 1;
+    });
+    // 旧配置 15s 时 11s 内不会再有请求；开启桌面通知后 3s 一次，11s 内应至少 2 次。
+    await expect.poll(() => polls, { timeout: 11_000, intervals: [250, 500] }).toBeGreaterThanOrEqual(2);
+  });
 });
