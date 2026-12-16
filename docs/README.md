@@ -58,7 +58,7 @@
 | 13 | 插件三层：内置 Rust / 声明式 YAML / WASM 沙箱；分发用**静态索引 + 哈希固定**（设计；**V1 只交付内置 Rust 层，YAML/WASM 沙箱推迟至 V2**，2026-12-16 裁决） | [§22](07-plugins.md) / [§23](07-plugins.md) |
 | 14 | 侧车四种产物，用**所有权哈希**防覆盖用户自己维护的 nfo | [§6.5](03-tagging.md) |
 | 15 | 批量任务分页 ≤ 500 条、进度 100ms 节流；**v1 永不删除音频文件**，只进回收区 | [§12](08-quality.md) / [§20](06-automation.md) |
-| 16 | 准确率靠 300 张分层 golden set + CI 门禁守住：auto precision 降 0.5% 即阻断合并 | [§25](09-accuracy.md) |
+| 16 | 准确率门禁：PR/主干跑 `mt-eval replay-gate`（当前 track holdout auto 49 / Wilson 0.927；门禁 holdout auto ≥30、Wilson ≥0.90）。**样本量不足以支撑 99%**：2026-12-16 裁决 B 接受当前规模、不再扩样，对外承诺降级为「有门禁但样本不足」 | [§25](09-accuracy.md) |
 | 17 | 导出分两种：**CSV 有损给人看，JSON 无损给机器**；换机用 `.mtlib` | [§26](10-io.md) |
 | 18 | 所有删除先进 `.mt-trash/`，保留 30 天，可整批恢复 | [§29](11-ops.md) |
 | 19 | 桌面与容器共用同一个 `mt-server` 二进制，前端 `rust-embed` 进去；桌面只是多一层 Tauri 窗口 | [§30](12-deploy.md) |

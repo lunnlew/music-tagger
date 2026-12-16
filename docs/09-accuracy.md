@@ -3,6 +3,8 @@
 > 本文为 §25：评估集、指标口径、CI 门禁、线上漂移监控、错误归因。
 > 全文索引见 [README](README.md)。章节号在整套设计里全局唯一。
 
+> **现状口径（2026-12-16 人工裁决 B）**：当前候选级 `replay-gate` 的 track holdout auto 49 / Wilson 0.927，CI 已接通（门禁 holdout auto ≥30、Wilson ≥0.90），但样本量不足以支撑 ≥99% 的公开承诺。接受当前规模、不再扩样；对外口径降级为「有门禁但样本不足」。下文 §25 的 300 张 Golden Set、≥99% auto precision、≥95% album exact 等均为**设计目标**，不是已达成或对外承诺。
+
 ---
 
 ## 25. 准确率评估与保障体系
@@ -161,7 +163,7 @@ CI 只能证明"没变差"，证明不了"线上真实如何"。线上靠 §19.7
 | 版本类型 | 门槛 |
 |---|---|
 | 每次合并 | CI 门禁全绿（25.5） |
-| minor 版本 | golden set 全绿 + 线上抽检 precision ≥ 99% |
+| minor 版本 | CI `replay-gate` 全绿（当前 track holdout auto 49 / Wilson 0.927；门禁 holdout auto ≥30、Wilson ≥0.90）；对外不宣称 ≥99%（样本不足） |
 | major 版本 | 以上 + 影子模式评估报告 + 至少 1 个真实库的回归 |
 
 ### 25.10 不做的

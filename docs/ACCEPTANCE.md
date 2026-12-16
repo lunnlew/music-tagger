@@ -10,7 +10,7 @@
 | SC4 | 崩溃注入 100 次 0 损坏 0 不可恢复 | `mt-tagger` crash 注入测试（`MT_CRASH_AT`，退出码注入） | ✔ 原子写 + journal（23 测试，1 ignored 崩溃子进程） | mt-tagger 测试绿 |
 | SC5 | 编码修复误改率 = 0；歧义 100% 进复核 | 编码探测测试（AM B IGUITY_THRESHOLD）+ 歧义样本用例 | ✔ 歧义不写已测（encoding.rs：分差<0.15 保留原值） | mt-tagger encoding 测试 |
 | SC6 | 移动 500 文件零丢失，失败整批反向撤销 | `/api/organize/plan|apply|reverse`：模板渲染、冲突跳过、反向清单、倒序恢复 | ✔ 服务端 e2e（2026-11-22，3 测试：预演冲突/移动/反向）；UI 仍是预演展示 | mt-server organize 测试 |
-| SC7 | golden auto precision ≥99% / album exact ≥95% | `cargo run -p mt-eval -- gate` | **⚠ 未验证（2026-11-25 决定）**：无人工标注集。历史跑过 21 条（auto_recall=1.000），但 n=21 的 Wilson 下界约 0.85，统计上无法支撑 ≥99% 断言；用户 2026-11-25 取消人工标注、2026-11-28 再次明确「人工标注的不需要」，不以模型生成标签冒充。**不以历史结果标 ✔** | `tasks/evidence/t43-golden-report.json`（仅供历史参考） |
+| SC7 | golden auto precision ≥99% / album exact ≥95% | `cargo run -p mt-eval -- gate` | **⚠ 有门禁但样本不足（2026-12-16 人工裁决 B）**：CI `replay-gate` 已接通（track holdout auto 49 / Wilson 0.927；门禁 holdout auto ≥30、Wilson ≥0.90），但样本量不足以支撑 ≥99% 断言。按裁决 B 接受当前规模、不再扩样，对外「99% 精度」承诺降级为「有门禁但样本不足」。历史 21 条结果（n=21，Wilson 下界约 0.85）同样不能标 ✔，不以模型生成标签冒充。 | `tests/golden/candidates/v1`（track replay-gate）、`docs/scrape-product-review-2026-12-13.md` |
 | SC8 | 容器可拉起、healthcheck 通过、只读挂载自动降级 | `docker compose up -d`：healthcheck 用 `mt-server --probe`；`:ro` 挂载触发自动只读 | ✔ 历史实测通过（见右）。**2026-11-24 复测受阻**：本机 Docker Desktop 引擎返回 500（linuxEngine 未就绪），不是代码问题 | `tasks/evidence/sc8-compose.json` |
 | SC9 | 桌面窗口可启动、托盘/单实例正常 | `cargo build -p mt-app` 后启动进程，检查窗口标题与子进程；再启动第二个实例验单实例 | ✔ **2026-11-24 实测**：窗口标题「音橱 Music Shelf」、WebView2 子进程正常、stderr 空；第二个实例退出码 0，只剩 1 个进程。托盘图标的鼠标交互无法自动化（创建本身没报错） | `tasks/evidence/t50-acceptance-2026-11-24.json` |
 | SC10 | **已重定义（2026-11-24）**：21 条路由全部可达、0 控制台错误、两尺寸下无布局硬伤、无交互死链 | `web/e2e/specs/auth-routes.spec.ts（OL-02）`（路由冒烟）、`sc10-inline-routes.mjs`（死链）、`check_design`（布局） | 路由 21/21 返回 200、0 控制台错误；死链 0（3 处已改为曲库内筛选）；布局缺陷从 35 项降到 11 项（其余为裁切/省略号造成的测量假阳性，见下） | `docs/design/RETIRED.md`、本节「2026-11-24 复核记录」 |
@@ -113,5 +113,5 @@
 | API 延迟（7 万首库） | ✔ tracks p50 26ms、artists p50 38ms、counts p50 0ms、healthz_deep 1ms | 本轮 `/api/*` 各 5 次采样 |
 | 服务端入库 | 🔴 36.5 首/s（批量事务已实现，复测时 NAS 掉线 blocked） | `tasks/evidence/nas-20261125.json` |
 | 任务终态 | ✔ panic/早退/正常三路径有终态（209 项测试全绿） | `ctest.ps1 mt-server` |
-| 精度门禁 | ⚠ 未验证（无人工标注集） | SC7 行 |
+| 精度门禁 | ⚠ 有门禁但样本不足（2026-12-16 裁决 B：接受当前规模、不扩样、不承诺 99%） | SC7 行 |
 | clippy | 🔴 blocked：宿主 MSVC D8050，须在容器/CI 跑 | 本轮两次实测 |
