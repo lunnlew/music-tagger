@@ -9,6 +9,8 @@ import { inTauri, invokeTauri } from "./tauri";
 
 export const DESKTOP_NOTIFY_PREF = "mt.desktopNotify";
 
+const notifyListeners = new Set<() => void>();
+
 export interface NotifyItemLike {
   id: number;
   title: string;
@@ -33,6 +35,32 @@ export function setDesktopNotifyEnabled(on: boolean): void {
   } catch {
     /* 忽略存储失败 */
   }
+  for (const listener of notifyListeners) listener();
+}
+
+/** 订阅桌面通知开关变化：NotificationBell 用它即时切换轮询配置（#1085）。 */
+export function subscribeDesktopNotify(listener: () => void): () => void {
+  notifyListeners.add(listener);
+  return () => {
+    notifyListeners.delete(listener);
+  };
+}
+
+/**
+ * 通知列表的轮询配置（R151/#1085）。
+ *
+ * 系统通知要在用户不看窗口（失焦/最小化）时也弹：React Query v5 默认
+ * `refetchIntervalInBackground=false`，窗口失焦时 interval 回调不 fetch，
+ * 系统通知就永远不会触发；开启桌面通知时改用后台轮询并把间隔从 15s 缩到 3s。
+ * 未开启时保持原配置，避免普通网页后台多打接口。
+ */
+export function notificationRefetchOptions(enabled: boolean): {
+  refetchInterval: number;
+  refetchIntervalInBackground: boolean;
+} {
+  return enabled
+    ? { refetchInterval: 3000, refetchIntervalInBackground: true }
+    : { refetchInterval: 15000, refetchIntervalInBackground: false };
 }
 
 export type NotifySupport = "tauri" | "web" | "none";
