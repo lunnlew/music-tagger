@@ -191,7 +191,7 @@
 | R160 | `web/e2e/specs/settings-library-root.spec.ts` 的根目录添加断言（#1057 判决残余 1） | 根目录对话框添加只断言对话框文本出现 `/picked/dialog`，未查 `/api/libraries` 根列表；RootsDialog 网络失败会本机兜底提交，测试仍绿但未持久化。 | 纯测试形状缺口，行为在正常网络下正确。补它应在添加后用 `api` 断言根已落库。按 `verification.md` §7 记清单、不开单（避免残余自增殖）。 | 有人改 RootsDialog 的网络失败兜底或补设置页根目录 e2e 时 |
 | R161 | `web/e2e/specs/settings-library-root.spec.ts` 的 dialog 参数断言（#1057 判决残余 2） | dialog `options` 只断言 `directory=true` / `multiple=false`，未断言 `title` 与 `defaultPath`（当前值应回填到选择器初始路径）；省略 defaultPath 不会被发现。 | 纯测试形状缺口，`pickDirectory` 单测已覆盖参数传递。按 `verification.md` §7 记清单、不开单。 | 有人改 `pickDirectory` 参数或补选择器参数测试时 |
 | R162 | `web/e2e/specs/settings-library-root.spec.ts` 的浏览器降级覆盖（#1057 判决残余 3） | 浏览器无 Tauri 降级只覆盖新建库入口；根行与 RootsDialog 的无 Tauri 分支未覆盖（issue 验收只要求新建库，属范围外）。 | 纯测试覆盖缺口；三处共用 `pickDirectory`，组件回填路径已各自覆盖 Tauri 分支。按 `verification.md` §7 记清单、不开单。 | 有人改根行/RootsDialog 的浏览器降级分支或补覆盖时 |
-| R163 | `web/src/features/jobs/JobsPage.tsx` 停滞告警的失败/陈旧分支（#1059 判决残余 1） | deep healthz 网络错误/超时（`retry:0`）时不显示告警也不提示；恢复前最多 15s 静默；查询失败期间 React Query 可能保留旧 data，旧停滞告警会继续显示。行为合理但未测试。 | 健康检查失败属既有网络错误态；任务页其它接口错误已有提示，告警只是附加观测。按 `verification.md` §7 记清单、不开单。 | 有人改 healthz 轮询失败策略或补任务页错误态测试时 |
+| R163 | `web/src/features/jobs/JobsPage.tsx` 停滞告警的失败/陈旧分支（#1059 判决残余 1） | deep healthz 网络错误/超时（`retry:0`）时不显示告警也不提示；恢复前最多 15s 静默；查询失败期间 React Query 可能保留旧 data，旧停滞告警会继续显示。行为合理但未测试。 | 健康检查失败属既有网络错误态；任务页其它接口错误已有提示，告警只是附加观测。按 `verification.md` §7 记清单、不开单。 | 有人改 healthz 轮询失败策略或补任务页错误态测试时（已由 #1089 修复：healthQ.isError 时显示 jobs-health-failed 并隐藏可能过期的停滞横幅，2026-12-16） |
 | R164 | `web/src/api/client.ts` 的 `apiJsonWithStatus` 边界（#1059 判决残余 2） | 非 JSON 响应（200 非 JSON 返回 unknown 不显示；非 2xx 非 JSON 抛 ApiError）与网络错误传播没有直接单测；靠 e2e 的 JSON 路径与代码核对。 | 纯测试形状缺口；实现里只有 `!ok && data===null` 才抛，网络错误自然抛出。按 `verification.md` §7 记清单、不开单。 | 有人复用 `apiJsonWithStatus` 于其它接口或改 client 请求层时 |
 | R165 | `web/e2e/specs/jobs-stall.spec.ts` 的窄屏/长列表（#1059 判决残余 3） | banner 用 `stalled.join(", ")` 展示，未测长列表换行/溢出或窄屏；worker 名来自服务端固定集合（fp/tags/scrape/watchdog）。 | 风险低；现有 `.err-banner` 为 flex + 文本自动换行。按 `verification.md` §7 记清单、不开单。 | 有人加 worker 名或做响应式回归时 |
 | R166 | `crates/mt-server/src/routes/scan.rs` 的 counts 缓存失效调用点（#1061 判决残余 1） | 新增 Rust 单测只测 helper（`counts_cache_invalidate` / `clear`），不覆盖 scan 各终态调用点；取消/失败/早退/无 library_id 分支无自动化测试（done + 带 library_id 由 `jobs-async:35` e2e 覆盖）。 | 测试形状缺口；行为已由独立验证用 API 场景覆盖（lib 级、无 lib 级 done 后立即 GET 新值）。补它需扫描任务级测试或 e2e 变体。按 `verification.md` §7 记清单、不开单。 | 有人改 scan 终态/失效调用或补扫描任务级测试时 |
@@ -236,6 +236,10 @@
 | R206 | 退出前短超时的最坏阻塞（#1087 判决残余 2） | 退出前即时查询给退出路径最坏增加 ~550ms（connect 150ms + read 400ms）；`read_to_end` 是逐次读超时而非总时限，极端慢速滴流理论上可更久。 | 本机服务正常毫秒级返回；换取关闭 2s 陈旧窗口的取舍。按 `verification.md` §7 记清单、不开单。 | 有人要求退出零延迟或服务异常时限制总时限时 |
 | R207 | 托盘 401 鉴权环境（#1087 判决残余 3，同 R147） | 环境设 `MT_TOKEN`/`MT_PASSWORD` 时未鉴权 `/api/jobs` 恒 401 → 即时查询与轮询都失败，回退缓存；缓存为 0 且任务刚启动时仍可能不确认退出（R147 未解）。 | 桌面壳默认 permissive；非常规启动方式。按 `verification.md` §7 记清单、不开单。 | 桌面壳支持带鉴权启动或有人报告 401 环境退出漏确认时 |
 | R208 | `get_json_with_timeout` 分支覆盖（#1087 判决残余 4） | 200 解析只在既有 `get_json` 路径覆盖；`get_json_with_timeout` 未直接测半响应/200 分支（经 `get_json` 间接覆盖，行为一致）。 | 测试形状小缺口；超时与 401 路径已直接测。按 `verification.md` §7 记清单、不开单。 | 有人改 HTTP 读取/超时实现或补半响应用例时 |
+| R209 | 心跳检查失败后的恢复路径（#1089 判决残余 1） | 失败后轮询成功时提示消失、回到正常/停滞横幅的恢复路径未 e2e；代码上 isError 清零+data 更新会恢复，但未钉住。 | 测试形状缺口；失败/陈旧分支已测。按 `verification.md` §7 记清单、不开单。 | 有人改 healthQ 错误处理或补恢复用例时 |
+| R210 | `jobs-health-failed-after-stall` 依赖真实 15s 轮询（#1089 判决残余 2） | 该用例靠真实 15s 轮询触发第二次请求，单条 ~16s；20s 断言窗口仅约 5s 余量，慢机器可能抖动；可改用可控短轮询注入。 | 测试实现取舍；head 实测稳定通过，base 红明确。按 `verification.md` §7 记清单、不开单。 | 该用例在慢机抖动或有人提供可控轮询测试注入时 |
+| R211 | 心跳失败提示的语言与并存错误态（#1089 判决残余 3） | en/zh-Hant 渲染未测；失败提示与其它错误态（jobs/q 失败、断网等）同时出现的组合未测。 | 既有 i18n/错误态覆盖范围外；check-i18n 通过。按 `verification.md` §7 记清单、不开单。 | 有人做多语言 e2e 或统一任务页错误态时 |
+
 
 
 
