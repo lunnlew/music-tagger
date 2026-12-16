@@ -730,10 +730,22 @@ pub async fn run_server_with_hooks(
                 let stalled = crate::routes::misc::stalled_now();
                 if let Some(names) = tracker.observe(&stalled) {
                     let body = notify::stall_body(&names);
-                    if let Ok(conn) = st.db.lock() {
-                        let _ = notify::push(&conn, "warn", "后台任务可能停滞", Some(&body));
+                    let pushed = match st.db.lock() {
+                        Ok(conn) => {
+                            notify::push(&conn, "warn", "后台任务可能停滞", Some(&body)).is_ok()
+                        }
+                        Err(_) => false,
+                    };
+                    if pushed {
+                        tracing::warn!(workers = %names.join(","), "worker stall alert notified");
+                    } else {
+                        // 落库失败不吞掉本 episode：回滚标记，下个 tick 重试（成功路径仍每 episode 1 条）
+                        tracker.rearm();
+                        tracing::warn!(
+                            workers = %names.join(","),
+                            "worker stall alert push failed; retry next tick"
+                        );
                     }
-                    tracing::warn!(workers = %names.join(","), "worker stall alert notified");
                 }
             }
         });

@@ -426,6 +426,54 @@ async fn match_returns_409_when_mb_disabled() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn stalled_workers_thresholds_are_strict_and_ignore_null_beats() {
+    let wd = crate::watchdog::WatchdogStats {
+        active: 0,
+        timed_out: 0,
+        last_timeout_age_secs: None,
+    };
+    let workers = serde_json::json!({"fp": 120, "tags": 121, "scrape": null});
+    assert_eq!(
+        stalled_workers(&workers, 120, &wd),
+        vec!["tags".to_string()],
+        "等于阈值不算停滞（>），未启动（null）不报"
+    );
+    let fresh = serde_json::json!({"fp": null, "tags": null, "scrape": null});
+    assert!(
+        stalled_workers(&fresh, 120, &wd).is_empty(),
+        "心跳从未上报（未启动）不能判停滞"
+    );
+    let all = serde_json::json!({"fp": 121, "tags": 121, "scrape": 121});
+    assert_eq!(
+        stalled_workers(&all, 120, &wd),
+        vec!["fp".to_string(), "tags".to_string(), "scrape".to_string()]
+    );
+}
+
+#[test]
+fn stalled_workers_watchdog_threshold_is_at_cap() {
+    let workers = serde_json::json!({"fp": 1, "tags": 1, "scrape": 1});
+    let mk = |active| crate::watchdog::WatchdogStats {
+        active,
+        timed_out: 0,
+        last_timeout_age_secs: None,
+    };
+    assert!(
+        stalled_workers(&workers, 120, &mk(63)).is_empty(),
+        "watchdog 未达上限不报"
+    );
+    assert_eq!(
+        stalled_workers(&workers, 120, &mk(crate::watchdog::MAX_ACTIVE)),
+        vec!["watchdog".to_string()],
+        "达到上限即报 watchdog"
+    );
+    assert_eq!(
+        stalled_workers(&workers, 120, &mk(100)),
+        vec!["watchdog".to_string()]
+    );
+}
+
 /// 预算覆盖的串行锁（R399-L1，仅测试态）：`millis()` 取到后存进守卫，
 /// 守卫析构时（字段析构）释放。并发使用者在这里排队，而不是在彼此的
 /// 超时窗口里覆盖预算。锁中毒说明上一个持有者在 `millis()` 的 panic 里
