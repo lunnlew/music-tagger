@@ -189,6 +189,7 @@ export function JobsPage() {
     retry: 0,
   });
   const stalled = healthQ.data?.stalled ?? [];
+  const healthFailed = healthQ.isError;
   const stalledDetail = stalled
     .map((key) => stalledWorkerText(key, healthQ.data?.workers_age_secs?.[key], lang))
     .join(", ");
@@ -394,7 +395,14 @@ export function JobsPage() {
       }
     >
       <div className="jobs-page">
-        {stalled.length > 0 && (
+        {healthFailed ? (
+          <div className="err-banner" role="status" data-testid="jobs-health-failed">
+            <span>
+              <b>{t("后台心跳检查暂时失败", lang)}</b>{" "}
+              {t("无法确认后台任务是否停滞，稍后会自动重试。", lang)}
+            </span>
+          </div>
+        ) : stalled.length > 0 && (
           <div className="err-banner" role="status" data-testid="jobs-stall-banner">
             <span>
               <b>{t("后台任务可能停滞", lang)}</b>{" "}

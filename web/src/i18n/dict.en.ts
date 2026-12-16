@@ -2200,6 +2200,8 @@ Object.assign(EN, {
   "桌面通知已开启": "Desktop notifications enabled",
   "后台任务可能停滞": "Background workers may be stalled",
   "停滞的 worker：{list}。任务中心每 15 秒检查一次后台心跳，可查看日志或重启服务。": "Stalled workers: {list}. The job center checks worker heartbeats every 15 seconds; check the logs or restart the service.",
+  "后台心跳检查暂时失败": "Background health check failed",
+  "无法确认后台任务是否停滞，稍后会自动重试。": "Can't verify whether background jobs are stalled; will retry automatically.",
   "页面加载失败": "Page failed to load",
   "应用可能刚更新，或网络暂时中断；请重试加载这一页。": "The app may have just updated, or the network dropped. Try loading this page again.",
   "看门狗线程": "Watchdog threads",
