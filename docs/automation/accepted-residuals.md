@@ -254,7 +254,7 @@
 | R224 | 插件 i18n 死键（#1032 判决残余 2） | `dict.en.ts`/`dict.zh-hant.ts`/zh 仍留「导入插件」「插件详情」「插件系统未实现」「插件运行时尚未实现」等未使用词条；i18n 守卫只查覆盖不查未用，未违规。 | 未使用词条无害；删除需三语切换字段，暂留作 V2 复用。按 `verification.md` §7 记清单、不开单。 | 有人清理死 i18n 键或 V2 恢复插件页面时 |
 | R225 | 非默认门禁的旧插件审计/工具引用（#1032 判决残余 3） | `web/audits/exhaustive-sweep.spec.ts` 仍点「导入插件」并断言 `plugin-detail-title`；`tools/design-compare.mjs`、`sc10-pixel.mjs` 仍列 `plugin-detail.html` → `/plugins/x`。它们不在默认门禁。 | 一次性审计/设计比对脚本属历史工具，未纳入 npm test/e2e gate。按 `verification.md` §7 记清单、不开单。 | 有人重跑这些审计/像素脚本或统一清理旧设计引用时 |
 | R226 | 旧 `/plugins` 深链覆盖范围（#1032 判决残余 4） | 仅路由表精确 `/plugins/:id` 重定向到 `/settings-sources`；无 id 的 `/plugins` 或更深路径未覆盖（落不到已知页面）。 | 原路由也只有 `/plugins/:id`；旧入口均为 `/plugins/x`。按 `verification.md` §7 记清单、不开单。 | 有人报告 `/plugins` 无 id 旧书签或加 catch-all 时 |
-
+| R227 | 高阶段 spec 的 99% 目标未标注为设计目标（#1052 判决残余） | `spec/SPEC-m-match.md:30`、`spec/SPEC-v1.md:13/119/155` 仍把 auto precision ≥99% 等列为验收/产品目标，未注明「设计目标、非 V1 对外承诺」；docs 已按裁决 B 限定。 | spec 为高阶段目标文档，不与 docs/README/ACCEPTANCE 现时口径直接冲突；不改 spec 以免触碰评审基线。按 `verification.md` §7 记清单、不开单。 | 有人统一高阶段 spec 与 V1 裁决口径或对外引用 spec 作承诺时 |
 
 
 
