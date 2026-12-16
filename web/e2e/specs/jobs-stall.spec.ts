@@ -94,4 +94,35 @@ test.describe("任务中心停滞告警 [#1059]", () => {
     await expectShell(page);
     await expect(tid(page, "jobs-stall-banner")).toHaveCount(0);
   });
+
+  test("[OL-30:jobs-health-failed] deep healthz 查询失败时显示检查失败提示而非过期停滞横幅", async ({ page }) => {
+    await page.route(deepHealthPattern, (route) => route.abort());
+    await page.goto("/jobs");
+    await expectShell(page);
+    const failed = tid(page, "jobs-health-failed");
+    await expect(failed).toBeVisible();
+    await expect(failed).toContainText("后台心跳检查暂时失败");
+    await expect(tid(page, "jobs-stall-banner")).toHaveCount(0);
+  });
+
+  test("[OL-30:jobs-health-failed-after-stall] 已有停滞数据后查询失败：改用检查失败提示，不保留过期横幅", async ({ page }) => {
+    let calls = 0;
+    await page.route(deepHealthPattern, (route) => {
+      calls += 1;
+      if (calls === 1) {
+        return route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify(degraded),
+        });
+      }
+      return route.abort();
+    });
+    await page.goto("/jobs");
+    await expectShell(page);
+    await expect(tid(page, "jobs-stall-banner")).toBeVisible();
+    // 下一轮 15s 心跳轮询失败：旧的 stalled data 会被 React Query 保留，但 UI 必须改显检查失败提示。
+    await expect(tid(page, "jobs-health-failed")).toBeVisible({ timeout: 20_000 });
+    await expect(tid(page, "jobs-stall-banner")).toHaveCount(0);
+  });
 });
