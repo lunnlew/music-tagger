@@ -219,6 +219,10 @@
 | R189 | 停滞通知落库顺序（#1075 判决残余 2） | `StallAlertTracker` 先置 `alerted=true` 再 `notify::push`；若 db 锁毒化或 INSERT 失败，本 episode 通知丢失且不会重试（低概率）。 | 低概率失败处理；正常路径已验证。**已由 #1077 修复：push/锁失败 `rearm()` 下 tick 重试（2026-12-16）。** | 有人改 DB 锁错误处理或通知落库重试时 |
 | R190 | 停滞去重状态仅在内存（#1075 判决残余 3） | 去重状态仅进程内：重启时若仍停滞会重新告警 1 条；恢复只在 60s tick 采样，同窗口恢复又停滞不另报。 | 可接受的通知语义；每 episode 1 条在进程内成立。按 `verification.md` §7 记清单、不开单。 | 有人要求跨重启去重或更细的恢复检测时 |
 | R191 | 停滞通知中文正文与桌面延迟（#1075 判决残余 4） | 通知正文仅中文（标题走 i18n 翻译但 body 不随界面语言）；桌面通知延迟取决于 NotificationBell 15s 轮询（及前端是否打开）。 | i18n/通知链路既有形状，非本切片引入。按 `verification.md` §7 记清单、不开单。 | 有人做通知正文 i18n 或降低桌面通知延迟时 |
+| R192 | `web/e2e/specs/jobs-stall.spec.ts` 语言覆盖（#1079 判决残余 1） | 停滞横幅 e2e 仅以 zh-Hans 断言；en/zh-Hant 渲染未实测（仅由 check-i18n 键覆盖与 t() 占位符逻辑核对保证）。 | 测试语言覆盖缺口；词典键齐全、build 守卫通过。按 `verification.md` §7 记清单、不开单。 | 有人改 worker 文案键或追加其它语言时 |
+| R193 | #1079 切片全量 e2e（#1079 判决残余 2） | 本切片只跑了 `jobs-stall.spec.ts`（3 passed）与 base 红对照，未重跑全量 41 spec；JobsPage 其它区域未受影响（改动仅横幅文本拼接）。 | 验证范围取舍；上一轮全量 168/168 在更早 main，改动薄。按 `verification.md` §7 记清单、不开单。 | 有人改 JobsPage 更多区域或发布前全量回归时 |
+| R194 | 停滞横幅只列 stalled worker（#1079 判决残余 3） | 横幅只列 stalled worker 的年龄，不显示未停滞 worker 的最后推进年龄（issue 未要求；健康时横幅不显示）。 | 需求范围外；健康时无需打扰。按 `verification.md` §7 记清单、不开单。 | 有人要求任务中心常显所有 worker 心跳时 |
+
 
 
 
