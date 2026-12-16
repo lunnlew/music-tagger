@@ -119,10 +119,11 @@ test("document.title 的页面名与路由表一致（不再各写一份）", ()
   }
 });
 
-test("#497 回归：/plugins/:id 是通配页面，不是写死的 /plugins/x", () => {
+test("2026-12-16 裁决：/plugins/:id 改为重定向到数据源设置，不再有插件详情页", () => {
   const plugin = routes.find((r) => r.path === "/plugins/:id");
   assert.ok(plugin, "路由表必须有 /plugins/:id");
-  assert.equal(plugin.status, "page", "/plugins/:id 必须是真实页面");
+  assert.equal(plugin.status, "alias", "/plugins/:id 已移除插件详情页，应为 alias");
+  assert.equal(plugin.redirectTo, "/settings-sources", "旧插件深链应落到数据源设置");
   assert.equal(routes.some((r) => r.path === "/plugins/x"), false, "不该再有写死的 /plugins/x");
 });
 
@@ -162,7 +163,6 @@ test("页面名单显式钉住：这 22 条都是有真实页面的", () => {
     "/duplicates",
     "/gaps",
     "/logs",
-    "/plugins/:id",
     "/settings",
     "/settings-automation",
     "/settings-sources",
@@ -173,7 +173,7 @@ test("页面名单显式钉住：这 22 条都是有真实页面的", () => {
   assert.deepEqual(actualPages.toSorted(), expectedPages.toSorted());
 });
 
-test("别名名单显式钉住：只有这 3 条是重定向，且目标固定", () => {
+test("别名名单显式钉住：只有这 4 条是重定向，且目标固定", () => {
   // 原表格 #497 报「/import/map 是死路由」：它是列映射并入 /import 后的旧入口，
   // 保留成显式重定向；如果哪天被删掉或改目的地，这条会红。
   assert.deepEqual(
@@ -182,6 +182,7 @@ test("别名名单显式钉住：只有这 3 条是重定向，且目标固定",
       ["/", "/library"],
       ["/import/map", "/import"],
       ["/locks", "/library?smart=locked"],
+      ["/plugins/:id", "/settings-sources"],
     ].toSorted(),
   );
 });

@@ -72,7 +72,6 @@ export const PAGE_ANCHORS: Record<
     testId: "settings-h1",
     attr: { name: "data-settings-section", value: "library" },
   },
-  "/plugins/:id": { testId: "plugin-detail-id" },
   // 列表在空库/接口失败时换成错误态，但刷新按钮始终在（页面本身的锚点）。
   "/gaps": { testId: "gaps-refresh" },
 };

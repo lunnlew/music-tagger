@@ -16,6 +16,12 @@
 | SC10 | **已重定义（2026-11-24）**：21 条路由全部可达、0 控制台错误、两尺寸下无布局硬伤、无交互死链 | `web/e2e/specs/auth-routes.spec.ts（OL-02）`（路由冒烟）、`sc10-inline-routes.mjs`（死链）、`check_design`（布局） | 路由 21/21 返回 200、0 控制台错误；死链 0（3 处已改为曲库内筛选）；布局缺陷从 35 项降到 11 项（其余为裁切/省略号造成的测量假阳性，见下） | `docs/design/RETIRED.md`、本节「2026-11-24 复核记录」 |
 | SC11 | 12 模块均有实现与自动化测试；三形态核心链路可跑 | `cargo test --workspace` + 容器冒烟 + web build + `mt-cli` 冒烟 | ✔ 后端测试全绿；`mt-cli` 五个子命令实测可用（不是 stub）；浏览器/容器形态已跑通，桌面待 SC9 | CI（fmt/clippy/test/eval-gate/deny/web/docker） |
 
+## V1 范围核销（2026-12-16 人工裁决）
+
+| 能力 | V1 裁决 | 说明 |
+|---|---|---|
+| 第三方插件运行时（声明式 YAML / WASM 沙箱） | **移出 V1，推迟至 V2** | 仅保留内置数据源；移除设置页「导入插件」入口与 `/plugins/:id` 插件说明页，旧深链重定向到 `/settings-sources`。设计参考见 [07-plugins](07-plugins.md)，不代表 V1 已实现。 |
+
 ## 导出链路（补充证据）
 - 导出页接真实 `/api/export`：四格式下载（ego 实测：已请求导出 71 字节）；证据 `t48-export-e2e.json`
 - 注意：浏览器 cookie 会话的写请求有 CSRF Origin 校验，Vite 代理端口不一致会 403；开发用 Bearer token，生产桌面端本就走 Bearer

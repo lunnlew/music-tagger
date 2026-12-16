@@ -44,7 +44,6 @@ export const WORKBENCH_GROUPS: NavGroup[] = [
       { to: "/settings-library", label: "库与根目录", note: "登记磁盘与 NAS" },
       { to: "/settings-automation", label: "自动化", note: "级别与阈值" },
       { to: "/settings-sources", label: "数据源", note: "开关与可信度" },
-      { to: "/plugins/x", label: "插件", note: "内置源说明" },
     ],
   },
 ];
@@ -68,7 +67,7 @@ export const PAGE_NAME: Record<string, string> = {
   "/import": "导入", "/export": "导出", "/jobs": "任务", "/logs": "日志",
   "/trash": "回收", "/onboarding": "建库", "/settings": "设置",
   "/settings-library": "库设置", "/settings-automation": "自动化", "/settings-sources": "数据源",
-  "/settings-tuning": "调优设置", "/plugins": "插件",
+  "/settings-tuning": "调优设置",
 };
 
 export function pageNameOf(pathname: string) {
@@ -104,9 +103,6 @@ export function parentOf(pathname: string, search: string): { to: string; label:
   if (pathname === "/match") return { to: "/library", label: "曲库" };
   if (pathname === "/import/map") return { to: "/import", label: "导入" };
   if (pathname.startsWith("/settings-")) return { to: "/settings", label: "设置" };
-  if (pathname === "/plugins" || pathname.startsWith("/plugins/")) {
-    return { to: "/settings-sources", label: "数据源" };
-  }
   return { to: "/library", label: "曲库" };
 }
 
@@ -127,12 +123,10 @@ export const PAGE_ICON: Record<string, string> = {
   "/trash": "M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13",
   "/onboarding": "M12 5v14M5 12h14",
   "/settings": "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4 0a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z",
-  "/plugins": "M10 4h4v3a2 2 0 1 0 4 0V4h2v6h-3a2 2 0 1 0 0 4h3v6h-6v-3a2 2 0 1 0-4 0v3H4v-6h3a2 2 0 1 0 0-4H4V4h6Z",
 };
 
 export function iconOf(path: string) {
   if (path.startsWith("/track")) return PAGE_ICON["/track"];
-  if (path.startsWith("/plugins")) return PAGE_ICON["/plugins"];
   if (path.startsWith("/settings-")) return PAGE_ICON["/settings"];
   return PAGE_ICON[path] ?? PAGE_ICON["/library"];
 }

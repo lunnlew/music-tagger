@@ -45,10 +45,10 @@ export const PAGE_NAMES: Record<string, string> = {
   "/gaps": "缺口",
 };
 
-/** 动态路由：/track/:id、/plugins/:id。 */
+/** 动态路由：/track/:id、/plugins/:id（插件仅保留旧深链，重定向到数据源设置）。 */
 const DYNAMIC_PAGES: [RegExp, string][] = [
   [/^\/track\/[^/]+$/, "编辑曲目"],
-  [/^\/plugins\/[^/]+$/, "插件详情"],
+  [/^\/plugins\/[^/]+$/, "插件"],
 ];
 
 export type Translator = (key: string) => string;

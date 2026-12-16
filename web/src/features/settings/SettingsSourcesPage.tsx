@@ -112,14 +112,7 @@ export function SettingsSourcesPage() {
   const aidLines = credentialLines(aid.data, tl, t("AcoustID API key"), "API key");
 
   return (
-    <SettingsShell
-      active="sources"
-      rightExtra={
-        <Link className="btn btn-ghost" to="/plugins/x" style={{ textDecoration: "none" }}>
-          {t("导入插件")}
-        </Link>
-      }
-    >
+    <SettingsShell active="sources">
       <div className="form-section" data-testid="sources-list">
         <h2 data-testid="sources-heading">{t("已启用的源", lang)}</h2>
         <p className="desc">

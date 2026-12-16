@@ -250,7 +250,10 @@
 | R220 | 抽屉几何用例建库清理（#1095 判决残余 1） | 新用例 `deleteLibrary` 扫描后回 409（库内有曲目），实际未删库；e2e 约定每 run 一次性 data 目录兜底（既有 dropLibrary 同法）。 | 测试基建约定；未改数据真实性。按 `verification.md` §7 记清单、不开单。 | 有人引入可删扫描库接口或 per-spec 隔离 data 时 |
 | R221 | `responsive.spec.ts` OL-30:820 对干净数据的依赖（#1095 判决残余 2，既有） | 干净数据目录下 `realTrackId` 回退 1 → `/api/tracks/1` 404 console error，OL-30:820 首跑失败；全量 suite 先前 spec 已建库时通过（作者首次单跑失败即此因，非本切片回归）。 | 既有测试夹具顺序依赖（R176 同类）；单 spec 前置建库可复现通过。按 `verification.md` §7 记清单、不开单。 | 有人改为 per-spec 隔离/补前置建库或离线跑 responsive 时 |
 | R222 | 抽屉/动作栏几何测试覆盖（#1095 判决残余 3） | 新用例只测 820+library；未钉 641/900 边界、review/organize 抽屉、无 mbar 页；mobile project 仍是 Chromium，WebKit 未实跑；断言只比两矩形，整页 CSS 完全失效时普通文档流也可能通过（变异删规则实测 2 failed）。 | 测试范围取舍；核心 820 场景与变异已钉住。按 `verification.md` §7 记清单、不开单。 | 有人改边界断点/其它抽屉或补 WebKit/多页几何用例时 |
-
+| R223 | 插件入口移除的负向断言缺失（#1032 判决残余 1） | 无测试断言「设置页无导入插件按钮 / 工作台、左栏、命令面板无插件入口」；nav-workbench/rail-coverage 只查页面路由有入口、不查多余入口，e2e 只验旧深链重定向。 | 代码与路由表已移除；变异把路由改回 page 可被单测/e2e 捕获。按 `verification.md` §7 记清单、不开单。 | 有人加导航负向守卫或重新引入插件入口时 |
+| R224 | 插件 i18n 死键（#1032 判决残余 2） | `dict.en.ts`/`dict.zh-hant.ts`/zh 仍留「导入插件」「插件详情」「插件系统未实现」「插件运行时尚未实现」等未使用词条；i18n 守卫只查覆盖不查未用，未违规。 | 未使用词条无害；删除需三语切换字段，暂留作 V2 复用。按 `verification.md` §7 记清单、不开单。 | 有人清理死 i18n 键或 V2 恢复插件页面时 |
+| R225 | 非默认门禁的旧插件审计/工具引用（#1032 判决残余 3） | `web/audits/exhaustive-sweep.spec.ts` 仍点「导入插件」并断言 `plugin-detail-title`；`tools/design-compare.mjs`、`sc10-pixel.mjs` 仍列 `plugin-detail.html` → `/plugins/x`。它们不在默认门禁。 | 一次性审计/设计比对脚本属历史工具，未纳入 npm test/e2e gate。按 `verification.md` §7 记清单、不开单。 | 有人重跑这些审计/像素脚本或统一清理旧设计引用时 |
+| R226 | 旧 `/plugins` 深链覆盖范围（#1032 判决残余 4） | 仅路由表精确 `/plugins/:id` 重定向到 `/settings-sources`；无 id 的 `/plugins` 或更深路径未覆盖（落不到已知页面）。 | 原路由也只有 `/plugins/:id`；旧入口均为 `/plugins/x`。按 `verification.md` §7 记清单、不开单。 | 有人报告 `/plugins` 无 id 旧书签或加 catch-all 时 |
 
 
 
