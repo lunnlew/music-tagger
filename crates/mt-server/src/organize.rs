@@ -159,13 +159,14 @@ fn conflict_status(strategy: OrganizeStrategy, skip_status: &'static str) -> &'s
 /// 返回 `(绝对路径, 相对路径)`。`used` 是本批已认领的目标绝对路径集合，
 /// 用于防止批内两首算到同一个唯一名（文件系统状态在顺序 rename 后已足够，
 /// 这里再存一份内存集合只是防御性加固）。
-fn unique_target(
+fn unique_target_with<F: Fn(&Path) -> bool>(
     root: &Path,
     new_rel: &str,
     used: &mut std::collections::HashSet<PathBuf>,
+    exists: F,
 ) -> (PathBuf, PathBuf) {
     let candidate = root.join(new_rel);
-    if !candidate.exists() && !used.contains(&candidate) {
+    if !exists(&candidate) && !used.contains(&candidate) {
         used.insert(candidate.clone());
         return (candidate, PathBuf::from(new_rel));
     }
@@ -182,12 +183,20 @@ fn unique_target(
         }
         let rel = parent.join(&name);
         let abs = root.join(&rel);
-        if !abs.exists() && !used.contains(&abs) {
+        if !exists(&abs) && !used.contains(&abs) {
             used.insert(abs.clone());
             return (abs, rel);
         }
         n += 1;
     }
+}
+
+fn unique_target(
+    root: &Path,
+    new_rel: &str,
+    used: &mut std::collections::HashSet<PathBuf>,
+) -> (PathBuf, PathBuf) {
+    unique_target_with(root, new_rel, used, |p| p.exists())
 }
 
 fn root_of(conn: &Connection, track_id: i64) -> Result<Option<PathBuf>, OrganizeError> {
@@ -350,6 +359,31 @@ pub fn plan_organize_with_strategy(
         for i in it {
             staged[i].0.status = conflict_status(strategy, "skip-conflict").to_string();
             staged[i].0.conflict_with = Some(first_id);
+        }
+    }
+    // KeepBoth 预演（#1083/R138）：按 apply 的行序模拟一次移动，把 keep-both 行的
+    // new_rel 直接算成实际唯一化落点（目标已占用 / 批内冲突 / (2) 也占用…）。
+    // apply 会重新预演再对 new_rel 调 unique_target；预测名本身可用时 idempotent，
+    // 因此预览与执行落点一致。Skip 策略不进入此段，行为不变。
+    if strategy == OrganizeStrategy::KeepBoth {
+        let mut used = std::collections::HashSet::<PathBuf>::new();
+        // 前序行移走的旧路径：顺序执行到后面的 unique_target 时这些路径已不存在。
+        let mut vacated = std::collections::HashSet::<PathBuf>::new();
+        for (row, root) in staged.iter_mut() {
+            let Some(root) = root.as_ref() else {
+                continue;
+            };
+            if row.status == "ok" {
+                used.insert(root.join(&row.new_rel));
+                vacated.insert(root.join(&row.old_rel));
+            } else if row.status == "keep-both" {
+                let (abs, rel) = unique_target_with(root, &row.new_rel, &mut used, |p| {
+                    p.exists() && !vacated.contains(p)
+                });
+                row.new_rel = rel.to_string_lossy().into_owned();
+                used.insert(abs);
+                vacated.insert(root.join(&row.old_rel));
+            }
         }
     }
     Ok(staged.into_iter().map(|(row, _)| row).collect())
@@ -1395,6 +1429,10 @@ mod tests {
             rows[0].status, "keep-both",
             "keep-both 不应再输出 skip-exists"
         );
+        assert_eq!(
+            rows[0].new_rel, "周杰伦/2003 - 叶惠美/01-01 晴天 (2).flac",
+            "预演应显示实际唯一化落点"
+        );
 
         let rep = apply_organize_with_strategy(
             &e.conn,
@@ -1455,6 +1493,10 @@ mod tests {
         assert_eq!(rows[0].status, "ok", "组内第一首落原目标");
         assert_eq!(rows[1].track_id, t2);
         assert_eq!(rows[1].status, "keep-both", "组内第二首待唯一化");
+        assert_eq!(
+            rows[1].new_rel, "周杰伦/2003 - 叶惠美/01-01 晴天 (2).flac",
+            "批内冲突的预演也应显示唯一化落点"
+        );
 
         let rep = apply_organize_with_strategy(
             &e.conn,
@@ -1479,6 +1521,55 @@ mod tests {
         assert!(e.dir.join("root/a.flac").exists());
         assert!(e.dir.join("root/b.flac").exists());
 
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// 预演要一直模拟到 (3)：目标与 (2) 都被占用时，keep-both 行的 new_rel
+    /// 就是实际落点，且执行后逐行结果与文件位置一致（#1083/R138）。
+    #[test]
+    fn keep_both_preview_predicts_third_when_two_targets_occupied() {
+        let e = env("keep-both-third");
+        std::fs::write(e.dir.join("root/a.flac"), b"data").unwrap();
+        let _tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let target_dir = e.dir.join("root/周杰伦/2003 - 叶惠美");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::write(target_dir.join("01-01 晴天.flac"), b"first").unwrap();
+        std::fs::write(target_dir.join("01-01 晴天 (2).flac"), b"second").unwrap();
+
+        let rows =
+            plan_organize_with_strategy(&e.conn, DEFAULT_TEMPLATE, OrganizeStrategy::KeepBoth)
+                .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, "keep-both");
+        assert_eq!(
+            rows[0].new_rel, "周杰伦/2003 - 叶惠美/01-01 晴天 (3).flac",
+            "预演应跳过已占用的原目标与 (2)"
+        );
+
+        let rep = apply_organize_with_strategy(
+            &e.conn,
+            &e.dir.join("data"),
+            &rows,
+            OrganizeStrategy::KeepBoth,
+        )
+        .unwrap();
+        assert_eq!(rep.moved, 1, "keep-both 应移动 1 首: {:?}", rep.failures);
+        assert_eq!(
+            rep.rows[0].new_rel, rows[0].new_rel,
+            "执行落点必须与预演一致"
+        );
+        assert_eq!(
+            std::fs::read(target_dir.join("01-01 晴天.flac")).unwrap(),
+            b"first"
+        );
+        assert_eq!(
+            std::fs::read(target_dir.join("01-01 晴天 (2).flac")).unwrap(),
+            b"second"
+        );
+        assert_eq!(
+            std::fs::read(target_dir.join("01-01 晴天 (3).flac")).unwrap(),
+            b"data"
+        );
         let _ = std::fs::remove_dir_all(e.dir);
     }
 }
