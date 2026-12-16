@@ -45,8 +45,33 @@ test.describe("任务中心停滞告警 [#1059]", () => {
     await expectShell(page);
     const banner = tid(page, "jobs-stall-banner");
     await expect(banner).toBeVisible();
-    await expect(banner).toContainText("tags");
-    await expect(banner).toContainText("fp");
+    // 不把内部 worker key 直接给用户：显示可读名 + 最后推进秒数（#1079）
+    await expect(banner).toContainText("标签补全（999 秒未推进）");
+    await expect(banner).toContainText("指纹（1200 秒未推进）");
+    await expect(banner).not.toContainText("tags");
+    await expect(banner).not.toContainText("fp");
+  });
+
+  test("[OL-30:jobs-stall-unknown] 未知 worker 原样显示，缺年龄时只显示名称", async ({ page }) => {
+    await page.route(deepHealthPattern, (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...degraded,
+          workers_age_secs: { tags: 999 },
+          stalled: ["tags", "custom-worker"],
+        }),
+      }),
+    );
+
+    await page.goto("/jobs");
+    await expectShell(page);
+    const banner = tid(page, "jobs-stall-banner");
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText("标签补全（999 秒未推进）");
+    await expect(banner).toContainText("custom-worker");
+    await expect(banner).not.toContainText("custom-worker（");
   });
 
   test("[OL-30:jobs-stall-clear] deep healthz 正常时不显示停滞告警", async ({ page }) => {

@@ -35,6 +35,23 @@ const fmtAgo = (sec: number, lang: Lang) => {
   return fmtTime(sec);
 };
 
+const stalledWorkerText = (key: string, age: number | null | undefined, lang: Lang) => {
+  // 未知 key 原样显示，别把信息吞掉。
+  const label =
+    key === "fp"
+      ? t("指纹", lang)
+      : key === "tags"
+        ? t("标签补全", lang)
+        : key === "scrape"
+          ? t("刮削", lang)
+          : key === "watchdog"
+            ? t("看门狗线程", lang)
+            : key;
+  return typeof age === "number"
+    ? t("{label}（{age} 秒未推进）", { label, age }, lang)
+    : label;
+};
+
 /** 任务类型 → 中文名。后端 kind 是英文标识，界面上不该直接露出。 */
 const KIND_LABEL: Record<string, string> = {
   scan: "扫描曲库",
@@ -172,6 +189,9 @@ export function JobsPage() {
     retry: 0,
   });
   const stalled = healthQ.data?.stalled ?? [];
+  const stalledDetail = stalled
+    .map((key) => stalledWorkerText(key, healthQ.data?.workers_age_secs?.[key], lang))
+    .join(", ");
 
   const jobs: JobRow[] = q.data?.items ?? [];
   // #495：任务列表请求失败时，页面原先照样说「还没有任务 / 0 个任务」——
@@ -378,7 +398,7 @@ export function JobsPage() {
           <div className="err-banner" role="status" data-testid="jobs-stall-banner">
             <span>
               <b>{t("后台任务可能停滞", lang)}</b>{" "}
-              {t("停滞的 worker：{list}。任务中心每 15 秒检查一次后台心跳，可查看日志或重启服务。", { list: stalled.join(", ") }, lang)}
+              {t("停滞的 worker：{list}。任务中心每 15 秒检查一次后台心跳，可查看日志或重启服务。", { list: stalledDetail }, lang)}
             </span>
           </div>
         )}
