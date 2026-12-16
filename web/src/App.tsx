@@ -1,13 +1,14 @@
-import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Component, lazy, Suspense, type ComponentType, type ErrorInfo, type ReactNode } from "react";
+import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AuthGate } from "./components/AuthGate";
 import { DocumentTitle } from "./components/DocumentTitle";
+import { ErrorState } from "./components/ui";
 import { Placeholder } from "./pages/Placeholder";
 import { LoginPage } from "./features/auth/LoginPage";
 import { OnboardingPage } from "./features/onboarding/OnboardingPage";
 import { LibraryPage } from "./features/library/LibraryPage";
 import { aliasRoutes, placeholderRoutes, routes } from "./routes";
-import { t } from "./i18n";
+import { t, useLang } from "./i18n";
 
 /**
  * 非首屏页面按需加载（#1037）：首屏只带登录 / 曲库两块，
@@ -80,6 +81,60 @@ function hasStatusbar(path: string) {
   return !path.startsWith("/settings") && path !== "/login";
 }
 
+function RouteErrorFallback({ onRetry }: { onRetry: () => void }) {
+  const lang = useLang();
+  return (
+    <ErrorState
+      testId="route-error"
+      title={t("页面加载失败", lang)}
+      desc={t("应用可能刚更新，或网络暂时中断；请重试加载这一页。", lang)}
+      retryLabel={t("重试", lang)}
+      onRetry={onRetry}
+      action={
+        <Link className="btn" to="/library" data-testid="route-error-home">
+          {t("回到曲库", lang)}
+        </Link>
+      }
+    />
+  );
+}
+
+interface RouteErrorBoundaryProps {
+  children: ReactNode;
+  /** 路由变化（location.key）时清掉旧错误，回曲库/换页不会被旧错误困住。 */
+  resetKey: string;
+}
+
+/**
+ * 路由级错误边界（#1081/R135）：懒加载页面 chunk 拉取失败时，`Suspense` 在
+ * `Routes` 外层、`AppShell` 里的 ErrorBoundary 抓不到；放在 Suspense 外层后
+ * 显示可恢复错误页（重试/回到曲库），不再把整个 `#root` 清空成白屏。
+ */
+class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, { error: Error | null }> {
+  state = { error: null as Error | null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("[路由加载失败]", error, info.componentStack);
+  }
+
+  componentDidUpdate(prevProps: RouteErrorBoundaryProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return <RouteErrorFallback onRetry={() => window.location.reload()} />;
+    }
+    return this.props.children;
+  }
+}
+
 /**
  * **真实页面**的路径 → 元素（#497 验收 2）。
  *
@@ -133,37 +188,40 @@ function assertTableMatchesElements(): void {
 assertTableMatchesElements();
 
 export function App() {
+  const location = useLocation();
   return (
     <>
       <DocumentTitle />
-      <Suspense fallback={<RouteFallback />}>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route element={<AuthGate />}>
-            {/* 别名一律走表里的 redirectTo：不再有第二份「别名 → 组件」映射，
-                否则 /import/map 的 redirectTo 会变成没人读的死数据（#497 验证残余 1）。 */}
-            {aliasRoutes.map((r) => (
-              <Route key={r.path} path={r.path} element={<Navigate to={r.redirectTo} replace />} />
-            ))}
-            {Object.entries(ROUTE_ELEMENTS).map(([path, el]) => (
-              <Route key={path} path={path} element={el} />
-            ))}
-            {placeholderRoutes.map((r) => (
-              <Route
-                key={r.path}
-                path={r.path}
-                element={
-                  <Placeholder
-                    name={r.name}
-                    design={r.design ?? ""}
-                    statusbar={hasStatusbar(r.path)}
-                  />
-                }
-              />
-            ))}
-          </Route>
-        </Routes>
-      </Suspense>
+      <RouteErrorBoundary resetKey={location.key}>
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route element={<AuthGate />}>
+              {/* 别名一律走表里的 redirectTo：不再有第二份「别名 → 组件」映射，
+                  否则 /import/map 的 redirectTo 会变成没人读的死数据（#497 验证残余 1）。 */}
+              {aliasRoutes.map((r) => (
+                <Route key={r.path} path={r.path} element={<Navigate to={r.redirectTo} replace />} />
+              ))}
+              {Object.entries(ROUTE_ELEMENTS).map(([path, el]) => (
+                <Route key={path} path={path} element={el} />
+              ))}
+              {placeholderRoutes.map((r) => (
+                <Route
+                  key={r.path}
+                  path={r.path}
+                  element={
+                    <Placeholder
+                      name={r.name}
+                      design={r.design ?? ""}
+                      statusbar={hasStatusbar(r.path)}
+                    />
+                  }
+                />
+              ))}
+            </Route>
+          </Routes>
+        </Suspense>
+      </RouteErrorBoundary>
     </>
   );
 }

@@ -240,4 +240,38 @@ test.describe("Iter 1 [OL-02] 深链与路由", () => {
     }
     expect(jsErrors, `JS 运行时错误：${jsErrors.slice(0, 3).join(" | ")}`).toEqual([]);
   });
+
+  /**
+   * R135：懒加载页面 chunk 拉取失败时不能整页白屏；给可恢复错误页，重试重新加载。
+   */
+  test("[OL-03:route-chunk-error-retry] 页面 chunk 失败显示错误页，重试后恢复", async ({ page }) => {
+    let aborted = 0;
+    await page.route("**/assets/HistoryPage-*.js", (route) => {
+      if (aborted++ === 0) return route.abort();
+      return route.continue();
+    });
+    await page.goto("/history");
+    const err = tid(page, "route-error");
+    await expect(err).toBeVisible({ timeout: 15_000 });
+    await expect(err).toContainText("页面加载失败");
+    await expect(tid(page, "app-shell")).toHaveCount(0);
+
+    await tid(page, "route-error-retry").click();
+    await expect(page).toHaveURL(/\/history$/);
+    await tid(page, "app-shell").waitFor({ state: "visible", timeout: 15_000 });
+    await expect(tid(page, "route-error")).toHaveCount(0);
+  });
+
+  /**
+   * 错误页的「回到曲库」要能离开错误态：路由变化后错误边界重置（不是被困在错误页）。
+   */
+  test("[OL-03:route-chunk-error-home] 错误页点回到曲库可离开错误态", async ({ page }) => {
+    await page.route("**/assets/HistoryPage-*.js", (route) => route.abort());
+    await page.goto("/history");
+    await expect(tid(page, "route-error")).toBeVisible({ timeout: 15_000 });
+    await tid(page, "route-error-home").click();
+    await expect(page).toHaveURL(/\/library$/, { timeout: 15_000 });
+    await tid(page, "app-shell").waitFor({ state: "visible", timeout: 15_000 });
+    await expect(tid(page, "route-error")).toHaveCount(0);
+  });
 });
