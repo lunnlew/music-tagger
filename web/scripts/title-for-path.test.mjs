@@ -46,11 +46,11 @@ test("静态路由映射到页面名与设计稿一致的 title", () => {
   }
 });
 
-test("动态路由：/track/:id 与 /plugins/:id 也有页面名", () => {
+test("动态路由：/track/:id 与旧 /plugins/:id 重定向也有页面名", () => {
   assert.equal(pageNameForPath("/track/42"), "编辑曲目");
   assert.equal(titleForPath("/track/42"), `编辑曲目 · ${BRAND}`);
-  assert.equal(pageNameForPath("/plugins/musicbrainz"), "插件详情");
-  assert.equal(titleForPath("/plugins/musicbrainz"), `插件详情 · ${BRAND}`);
+  assert.equal(pageNameForPath("/plugins/musicbrainz"), "插件");
+  assert.equal(titleForPath("/plugins/musicbrainz"), `插件 · ${BRAND}`);
 });
 
 test("尾斜杠与查询串不影响映射", () => {

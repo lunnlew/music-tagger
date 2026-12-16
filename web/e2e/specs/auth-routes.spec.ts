@@ -198,14 +198,13 @@ test.describe("Iter 1 [OL-02] 深链与路由", () => {
   });
 
   /**
-   * #497 验收 1：`/plugins/:id` 必须是**真页面**，不是通用占位页。
-   * 之前只注册了固定路径 `/plugins/x`，其它 id 落到 `<Placeholder>`（「路由骨架已就绪」）。
+   * 2026-12-16 人工裁决：第三方插件运行时推迟至 V2，移除插件说明页；
+   * `/plugins/:id` 旧深链保留为显式重定向，落到真实可用的数据源设置。
    */
-  test("[OL-02:plugin-id-route] 任意插件 id 都渲染插件详情页，不再落到占位页", async ({ page }) => {
+  test("[OL-02:plugin-id-route] 旧 /plugins/:id 深链重定向到数据源设置", async ({ page }) => {
     await page.goto("/plugins/builtin-somewhere-else");
-    await tid(page, "plugin-detail-title").waitFor({ state: "visible" });
-    await expect(tid(page, "plugin-detail-id")).toContainText("builtin-somewhere-else");
-    // 占位页（`Placeholder`）不该出现：出现说明又退回了「只注册 /plugins/x」。
+    await expect(page).toHaveURL(/\/settings-sources$/, { timeout: 15_000 });
+    await expect(tid(page, "settings-h1")).toHaveAttribute("data-settings-section", "sources");
     await expect(tid(page, "route-placeholder")).toHaveCount(0);
   });
 

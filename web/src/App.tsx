@@ -51,10 +51,6 @@ const SettingsLibraryPage = lazyNamed(
   () => import("./features/settings/SettingsLibraryPage"),
   "SettingsLibraryPage",
 );
-const PluginDetailPage = lazyNamed(
-  () => import("./features/plugins/PluginDetailPage"),
-  "PluginDetailPage",
-);
 const TrackPage = lazyNamed(() => import("./features/track/TrackPage"), "TrackPage");
 const ReviewPage = lazyNamed(() => import("./features/review/ReviewPage"), "ReviewPage");
 
@@ -164,7 +160,6 @@ const ROUTE_ELEMENTS: Partial<Record<string, ReactNode>> = {
   "/duplicates": <DuplicatesPage />,
   "/gaps": <GapsPage />,
   "/logs": <LogsPage />,
-  "/plugins/:id": <PluginDetailPage />,
   "/settings": <SettingsGeneralPage />,
   "/settings-automation": <SettingsAutomationPage />,
   "/settings-sources": <SettingsSourcesPage />,

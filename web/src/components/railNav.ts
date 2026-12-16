@@ -115,7 +115,6 @@ export const IN_PAGE_ENTRY: { path: string; via: string }[] = [
   { path: "/track/:id", via: "/library" },
   { path: "/match", via: "/library" },
   { path: "/onboarding", via: "/settings-library" },
-  { path: "/plugins/:id", via: "/settings-sources" },
   { path: "/settings-automation", via: "/settings" },
   { path: "/settings-sources", via: "/settings" },
   { path: "/settings-library", via: "/settings" },

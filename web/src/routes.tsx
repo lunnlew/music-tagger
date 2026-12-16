@@ -61,7 +61,9 @@ const ROUTE_TABLE = [
   // 真实页面已实现，但设计稿阶段没有单独出稿（沿用所在屏的框架）。
   { path: "/gaps", name: "缺口", status: "page" },
   { path: "/logs", name: "日志", status: "page" },
-  { path: "/plugins/:id", name: "插件详情", status: "page", design: "plugin-detail.html" },
+  // 第三方插件运行时推迟至 V2（2026-12-16 人工裁决）；旧插件说明页已移除，
+  // 保留旧深链为显式重定向，落到真实可用的数据源设置。
+  { path: "/plugins/:id", name: "插件", status: "alias", redirectTo: "/settings-sources" },
   { path: "/settings", name: "通用设置", status: "page", design: "settings-general.html" },
   { path: "/settings-automation", name: "自动化设置", status: "page", design: "settings-automation.html" },
   { path: "/settings-sources", name: "数据源设置", status: "page", design: "settings-sources.html" },

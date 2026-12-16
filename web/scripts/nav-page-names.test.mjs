@@ -127,5 +127,5 @@ test("#981 返回层级没被页名守卫改坏", () => {
   assert.deepEqual(parentOf("/match", "?track=7"), { to: "/library", label: "曲库" });
   assert.deepEqual(parentOf("/settings-tuning", ""), { to: "/settings", label: "设置" });
   assert.deepEqual(parentOf("/import/map", ""), { to: "/import", label: "导入" });
-  assert.deepEqual(parentOf("/plugins/x", ""), { to: "/settings-sources", label: "数据源" });
+  assert.deepEqual(parentOf("/settings-sources", ""), { to: "/settings", label: "设置" });
 });

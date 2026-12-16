@@ -136,9 +136,7 @@ export function WorkbenchNav() {
                   {g.items.map((it) => {
                     const active = it.to === "/track/0"
                       ? loc.pathname.startsWith("/track/")
-                      : it.to === "/plugins/x"
-                        ? loc.pathname.startsWith("/plugins")
-                        : loc.pathname === it.to || loc.pathname.startsWith(it.to + "/");
+                      : loc.pathname === it.to || loc.pathname.startsWith(it.to + "/");
                     return (
                       <button
                         key={it.to}
