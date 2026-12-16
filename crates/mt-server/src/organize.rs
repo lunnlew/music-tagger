@@ -374,7 +374,23 @@ pub fn plan_organize_with_strategy(
                 continue;
             };
             if row.status == "ok" {
-                used.insert(root.join(&row.new_rel));
+                let abs = root.join(&row.new_rel);
+                if used.contains(&abs) {
+                    // 后序 ok 行的目标已被前序 keep-both 的预测唯一化名占用：按 KeepBoth
+                    // 语义改成保留两份并预测下一个唯一名，否则执行时该 ok 行会因目标
+                    // 已存在而失败（#1093/R200）。
+                    row.status = "keep-both".to_string();
+                    let (new_abs, rel) = unique_target_with(
+                        root,
+                        &row.new_rel,
+                        &mut used,
+                        |p| p.exists() && !vacated.contains(p),
+                    );
+                    row.new_rel = rel.to_string_lossy().into_owned();
+                    used.insert(new_abs);
+                } else {
+                    used.insert(abs);
+                }
                 vacated.insert(root.join(&row.old_rel));
             } else if row.status == "keep-both" {
                 let (abs, rel) = unique_target_with(root, &row.new_rel, &mut used, |p| {
@@ -1570,6 +1586,72 @@ mod tests {
             std::fs::read(target_dir.join("01-01 晴天 (3).flac")).unwrap(),
             b"data"
         );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// keep-both 预测出来的唯一化名可能正好是后序 ok 行的目标（R200）：plan 必须把后者
+    /// 也按保留两份预测（如 `X (2) (2).flac`），否则执行时后序 ok 行会因目标已存在失败。
+    #[test]
+    fn keep_both_prediction_collision_turns_later_ok_row_into_keep_both() {
+        let e = env("keep-both-collision");
+        std::fs::write(e.dir.join("root/a.flac"), b"a").unwrap();
+        std::fs::write(e.dir.join("root/b.flac"), b"b").unwrap();
+        std::fs::write(e.dir.join("root/X.flac"), b"occupied").unwrap();
+        let t1 = seed_track(&e.conn, "a.flac", "X", "A", "B", 2003);
+        let t2 = seed_track(&e.conn, "b.flac", "X (2)", "A", "B", 2003);
+
+        let rows =
+            plan_organize_with_strategy(&e.conn, "{title}.flac", OrganizeStrategy::KeepBoth)
+                .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].track_id, t1);
+        assert_eq!(rows[0].status, "keep-both");
+        assert_eq!(
+            rows[0].new_rel, "X (2).flac",
+            "第一首冲突行预测占用 X (2).flac"
+        );
+        assert_eq!(rows[1].track_id, t2);
+        assert_eq!(
+            rows[1].status, "keep-both",
+            "后序 ok 行目标被前序预测占用，应改为保留两份而不是保持 ok"
+        );
+        assert_eq!(
+            rows[1].new_rel, "X (2) (2).flac",
+            "后序行应继续预测下一个唯一落点"
+        );
+
+        let rep = apply_organize_with_strategy(
+            &e.conn,
+            &e.dir.join("data"),
+            &rows,
+            OrganizeStrategy::KeepBoth,
+        )
+        .unwrap();
+        assert_eq!(
+            (rep.moved, rep.failed),
+            (2, 0),
+            "两首都应成功移动: {:?}",
+            rep.failures
+        );
+        assert_eq!(rep.rows[0].new_rel, rows[0].new_rel);
+        assert_eq!(rep.rows[1].new_rel, rows[1].new_rel);
+        assert_eq!(std::fs::read(e.dir.join("root/X.flac")).unwrap(), b"occupied");
+        assert_eq!(std::fs::read(e.dir.join("root/X (2).flac")).unwrap(), b"a");
+        assert_eq!(
+            std::fs::read(e.dir.join("root/X (2) (2).flac")).unwrap(),
+            b"b"
+        );
+        let rel = |id: i64| -> String {
+            e.conn
+                .query_row(
+                    "SELECT rel_path FROM track WHERE id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(rel(t1), "X (2).flac");
+        assert_eq!(rel(t2), "X (2) (2).flac");
         let _ = std::fs::remove_dir_all(e.dir);
     }
 }
