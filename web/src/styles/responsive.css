@@ -141,6 +141,16 @@
   }
 }
 
+/* 641–900：右抽屉仍为侧栏宽度，但底部动作栏常驻（≤900 显示）。
+   抽屉必须让出动作栏高度，否则动作栏会压住抽屉底部约 55px（R46）；≤640 的
+   整屏抽屉规则（shell.css）已自行让位，>900 无动作栏，均不受影响。 */
+@media (min-width: 641px) and (max-width: 900px) {
+  .app-shell.has-drawer:has(.mbar) > .drawer {
+    bottom: calc(var(--mbar-gap) + var(--mbar-h));
+    z-index: 30;
+  }
+}
+
 /* 手机专用筛选条 */
 .mchips {
   display: none;

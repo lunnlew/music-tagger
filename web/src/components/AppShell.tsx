@@ -58,7 +58,11 @@ export function AppShell({
       <main className={`shell-main${mainClassName ? " " + mainClassName : ""}`}>
         <ErrorBoundary>{children}</ErrorBoundary>
       </main>
-      {drawer && <aside className="drawer">{drawer}</aside>}
+      {drawer && (
+        <aside className="drawer" data-testid="app-drawer">
+          {drawer}
+        </aside>
+      )}
       {mobileBar && <MobileActionBar label={mobileBarLabel}>{mobileBar}</MobileActionBar>}
       {(statusLeft || statusRight) && (
         <footer className="shell-statusbar">
