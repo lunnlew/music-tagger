@@ -382,7 +382,11 @@ mod tests {
             active: 2,
             first: None,
         };
-        assert_eq!(quit_active_count(Some(&fresh), 0), 2, "即时查成功应覆盖旧快照");
+        assert_eq!(
+            quit_active_count(Some(&fresh), 0),
+            2,
+            "即时查成功应覆盖旧快照"
+        );
         assert_eq!(quit_active_count(None, 3), 3, "查询失败应回退旧快照");
         assert_eq!(quit_active_count(None, 0), 0);
     }
