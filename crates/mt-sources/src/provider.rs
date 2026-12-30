@@ -448,7 +448,7 @@ impl MetadataSource for QQSource {
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
         let qq = QQMusic::with_client((self.make_client)(), self.base.clone(), self.ua.clone());
         let hits = qq.search_tracks(&term_from_query(q), 8)?;
-        Ok(hits.into_iter().map(|h| qq_to_candidate(h)).collect())
+        Ok(hits.into_iter().map(qq_to_candidate).collect())
     }
 }
 
@@ -500,7 +500,7 @@ impl MetadataSource for NetEaseSource {
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
         let ne = NetEase::with_client((self.make_client)(), self.base.clone(), self.ua.clone());
         let hits = ne.search_tracks(&term_from_query(q), 8)?;
-        Ok(hits.into_iter().map(|h| netease_to_candidate(h)).collect())
+        Ok(hits.into_iter().map(netease_to_candidate).collect())
     }
 }
 
