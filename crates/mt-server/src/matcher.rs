@@ -596,6 +596,91 @@ pub fn search_text_against(
     out
 }
 
+/// #1031 第 3b-2b 片：文本源候选统一走 `SourceRegistry`（多源派发 seam）。
+///
+/// 与 `search_text_against` 的区别：不手写网易云/QQ，而是经 `source_registry::search_all`
+/// 派发所有 enabled 且未熔断的源，取**文本源**（网易云/QQ）候选，映射成 `MatchCand`，
+/// 再由 `rank_by_engine` 按本地元数据评分。`search_text_against` 保留（既有调用方仍用），
+/// 此函数供 `/api/match` 兜底分支逐步迁移。
+pub fn registry_text_candidates(
+    conn: &Connection,
+    local: &TrackMeta,
+    title: &str,
+    artist: Option<&str>,
+) -> Vec<MatchCand> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Vec::new();
+    }
+    let q = mt_sources::SearchQuery {
+        title: title.to_string(),
+        artist: artist
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty()),
+        album: local.album.clone(),
+        year: local.year,
+        duration_ms: if local.duration_sec > 0 {
+            Some(local.duration_sec as u64 * 1000)
+        } else {
+            None
+        },
+        isrc: None,
+    };
+    let outcomes = crate::source_registry::search_all(conn, &q);
+
+    let mut cands: Vec<MatchCand> = Vec::new();
+    let mut metas: Vec<TrackMeta> = Vec::new();
+    for (_id, result) in outcomes {
+        let Ok(hits) = result else { continue };
+        for c in hits {
+            // 只取文本源（网易云/QQ）；MB 候选在 `api_match` 主链路，不重复。
+            if c.source_id != "netease" && c.source_id != "qq" {
+                continue;
+            }
+            let Some(t) = c.title else { continue };
+            metas.push(TrackMeta {
+                title: Some(t.clone()),
+                artist: c.artist.clone(),
+                album: c.album.clone(),
+                duration_sec: c.duration_sec.unwrap_or(0),
+                track_no: None,
+                year: c.year,
+                // 文本源不如指纹可信
+                source_trust: 0.8,
+                album_artist: None,
+                disc_no: None,
+            });
+            cands.push(MatchCand {
+                source: c.source_id,
+                release_id: c.external_id,
+                title: t,
+                artist: c.artist,
+                album: c.album,
+                year: c.year,
+                track_count: c.track_count,
+                score: 0.0,
+                duration_sec: c.duration_sec,
+                track_no: None,
+                breakdown: None,
+            });
+        }
+    }
+
+    let mut out = rank_by_engine(local, cands, metas);
+    out.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|c| {
+        let key = format!(
+            "{}|{}",
+            norm(&c.title),
+            norm(c.artist.as_deref().unwrap_or_default())
+        );
+        seen.insert(key)
+    });
+    out.truncate(12);
+    out
+}
+
 /// 多假设匹配：一次查询不行就换几种读法再查，取分最高的候选。
 ///
 /// 为什么需要：本库 86% 的音频平铺在根目录、标签为空，标题是从文件名推断的。
