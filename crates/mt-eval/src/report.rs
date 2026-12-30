@@ -88,17 +88,17 @@ impl OverviewRow {
             fail,
             auto,
             auto_correct,
-            precision: (auto > 0).then(|| auto_correct as f64 / auto as f64),
+            precision: (auto > 0).then_some(auto_correct as f64 / auto as f64),
             wilson: wilson_lower_95(auto_correct as u64, auto as u64),
-            recall: (expected_auto > 0).then(|| auto_correct as f64 / expected_auto as f64),
-            album_exact: (train.judged_albums + holdout.judged_albums > 0).then(|| {
+            recall: (expected_auto > 0).then_some(auto_correct as f64 / expected_auto as f64),
+            album_exact: (train.judged_albums + holdout.judged_albums > 0).then_some(
                 (train.auto_correct + holdout.auto_correct) as f64
-                    / (train.judged_albums + holdout.judged_albums) as f64
-            }),
-            coverage: (train.judged_albums + holdout.judged_albums > 0).then(|| {
+                    / (train.judged_albums + holdout.judged_albums) as f64,
+            ),
+            coverage: (train.judged_albums + holdout.judged_albums > 0).then_some(
                 (train.covered_albums + holdout.covered_albums) as f64
-                    / (train.judged_albums + holdout.judged_albums) as f64
-            }),
+                    / (train.judged_albums + holdout.judged_albums) as f64,
+            ),
             accuracy: if total == 0 {
                 1.0
             } else {
