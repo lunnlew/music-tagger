@@ -54,6 +54,7 @@ fn default_enabled(id: &str) -> bool {
 pub fn search_all(
     conn: &rusqlite::Connection,
     q: &SearchQuery,
+    only: &[&str],
 ) -> Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> {
     let mut guard = registry().lock().unwrap_or_else(|e| e.into_inner());
     // 按配置同步各源开关（遍历已注册的源 id）。
@@ -63,7 +64,7 @@ pub fn search_all(
             crate::config::source_enabled(conn, id).unwrap_or_else(|| default_enabled(id));
         guard.set_enabled(id, enabled);
     }
-    guard.search_all(q)
+    guard.search_all(q, only)
 }
 
 /// 逐源状态（给设置页 / 清单接口用）。

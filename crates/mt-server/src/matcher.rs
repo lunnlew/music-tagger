@@ -626,7 +626,8 @@ pub fn registry_text_candidates(
         },
         isrc: None,
     };
-    let outcomes = crate::source_registry::search_all(conn, &q);
+    // 只派发文本源（网易云/QQ）；MB 主链路在 `api_match` 已单独查，不重复。
+    let outcomes = crate::source_registry::search_all(conn, &q, &["netease", "qq"]);
 
     let mut cands: Vec<MatchCand> = Vec::new();
     let mut metas: Vec<TrackMeta> = Vec::new();

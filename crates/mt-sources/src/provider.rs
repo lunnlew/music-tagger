@@ -778,10 +778,15 @@ impl SourceRegistry {
     pub fn search_all(
         &mut self,
         q: &SearchQuery,
+        only: &[&str],
     ) -> Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> {
         let mut outcomes: Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> = Vec::new();
         for src in &self.sources {
             let id = src.descriptor().id.to_string();
+            // only 非空时只派发指定源（避免重复派发其它源，如 api_match 已单独查 MB）。
+            if !only.is_empty() && !only.contains(&id.as_str()) {
+                continue;
+            }
             if !src.enabled() {
                 continue;
             }
@@ -1557,7 +1562,7 @@ mod tests {
             title: "probe".into(),
             ..Default::default()
         };
-        let out = reg.search_all(&q);
+        let out = reg.search_all(&q, &[]);
         assert_eq!(
             enabled_calls.load(Ordering::SeqCst),
             1,
@@ -1602,7 +1607,7 @@ mod tests {
             title: "probe".into(),
             ..Default::default()
         };
-        let out = reg.search_all(&q);
+        let out = reg.search_all(&q, &[]);
         assert_eq!(
             broken_calls.load(Ordering::SeqCst),
             0,
@@ -1641,7 +1646,7 @@ mod tests {
             title: "probe".into(),
             ..Default::default()
         };
-        let out = reg.search_all(&q);
+        let out = reg.search_all(&q, &[]);
         assert_eq!(out.len(), 2);
         assert!(out.iter().any(|(id, r)| id == "probe-ok" && r.is_ok()));
         assert!(out.iter().any(|(id, r)| id == "probe-err" && r.is_err()));
@@ -1683,7 +1688,7 @@ mod tests {
             title: "probe".into(),
             ..Default::default()
         };
-        let out = reg.search_all(&q);
+        let out = reg.search_all(&q, &[]);
         let ids: Vec<&str> = out.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(
             ids,
