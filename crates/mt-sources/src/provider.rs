@@ -544,6 +544,43 @@ impl SourceRegistry {
             })
             .collect()
     }
+
+    /// 多源派发 seam（#1031 第 1 片）：按注册顺序确定性遍历，只派发
+    /// 「enabled 且未熔断」的源，调用 `search` 并记录 success/failure/health。
+    ///
+    /// 被跳过的源：`enabled()` 为 false（disabled / default_off / unconfigured），
+    /// 或 `health_of(id) == Degraded`（熔断中）。跳过者不返回、不计入结果。
+    ///
+    /// 返回每个**已派发**源的 `(source_id, Result)`，顺序 = 注册顺序，
+    /// 供调用方聚合与后续片的多源融合（`fuse_candidates`）使用。
+    ///
+    /// 借用规则：先只读遍历派发（`search(&self)`），遍历结束后再写健康
+    /// （`record_success` / `record_failure(&mut self)`），避免不可变/可变
+    /// 借用冲突；本 crate `#![forbid(unsafe_code)]`，不使用任何 unsafe。
+    pub fn search_all(
+        &mut self,
+        q: &SearchQuery,
+    ) -> Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> {
+        let mut outcomes: Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> = Vec::new();
+        for src in &self.sources {
+            let id = src.descriptor().id.to_string();
+            if !src.enabled() {
+                continue;
+            }
+            if self.health_of(&id) == HealthState::Degraded {
+                continue;
+            }
+            let r = src.search(q);
+            outcomes.push((id, r));
+        }
+        for (id, r) in &outcomes {
+            match r {
+                Ok(_) => self.record_success(id),
+                Err(e) => self.record_failure(id, &e.to_string()),
+            }
+        }
+        outcomes
+    }
 }
 
 #[cfg(test)]
@@ -1203,5 +1240,225 @@ mod tests {
         assert_eq!(h.consecutive_failures, 0);
         assert!(h.open_until.is_none());
         assert!(h.last_error.is_none());
+    }
+
+    // ---------------------------------------------------------------- 派发 seam（#1031 第 1 片）
+
+    /// 造一个**独立 id** 的静态描述符（测试里多个 probe 需要互不相同的
+    /// registry 健康键，不能共用同一个 descriptor）。测试二进制短命，泄漏可接受。
+    fn probe_descriptor(id: &str) -> &'static SourceDescriptor {
+        Box::leak(Box::new(SourceDescriptor {
+            id: Box::leak(id.to_string().into_boxed_str()),
+            name: "Probe",
+            kind: SourceKind::Metadata,
+            requires_key: false,
+            rate_per_sec: 0.0,
+            homepage: "https://example.invalid",
+        }))
+    }
+
+    /// 可控 probe：独立 id、可开关、可返回成功/失败，`calls` 共享计数出网次数。
+    #[derive(Clone)]
+    struct ProbeSource {
+        descriptor: &'static SourceDescriptor,
+        enabled: bool,
+        calls: Arc<AtomicUsize>,
+        fail: bool,
+    }
+
+    impl ProbeSource {
+        fn new(id: &str, enabled: bool, fail: bool, calls: Arc<AtomicUsize>) -> Self {
+            Self {
+                descriptor: probe_descriptor(id),
+                enabled,
+                calls,
+                fail,
+            }
+        }
+    }
+
+    impl MetadataSource for ProbeSource {
+        fn descriptor(&self) -> &'static SourceDescriptor {
+            self.descriptor
+        }
+
+        fn state(&self) -> SourceState {
+            if self.enabled {
+                SourceState::Enabled
+            } else {
+                SourceState::DefaultOff
+            }
+        }
+
+        fn enabled(&self) -> bool {
+            self.enabled
+        }
+
+        fn search(&self, _q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail {
+                return Err(SourceError::Unavailable("probe 故意失败".to_string()));
+            }
+            Ok(vec![SourceCandidate {
+                source_id: self.descriptor.id.to_string(),
+                external_id: "probe-1".to_string(),
+                title: Some("Probe".to_string()),
+                artist: None,
+                album: None,
+                year: None,
+                track_count: None,
+                isrc: None,
+                cover_urls: Vec::new(),
+                score_hint: 0.0,
+                raw: serde_json::Value::Null,
+            }])
+        }
+    }
+
+    /// a. 只派发 enabled 源：disabled/default_off 源零请求。
+    #[test]
+    fn search_all_dispatches_only_enabled_sources() {
+        let mut reg = SourceRegistry::new();
+        let enabled_calls = Arc::new(AtomicUsize::new(0));
+        let disabled_calls = Arc::new(AtomicUsize::new(0));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-enabled",
+            true,
+            false,
+            enabled_calls.clone(),
+        )));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-disabled",
+            false,
+            false,
+            disabled_calls.clone(),
+        )));
+
+        let q = SearchQuery {
+            title: "probe".into(),
+            ..Default::default()
+        };
+        let out = reg.search_all(&q);
+        assert_eq!(enabled_calls.load(Ordering::SeqCst), 1, "enabled 源必须被派发");
+        assert_eq!(
+            disabled_calls.load(Ordering::SeqCst),
+            0,
+            "disabled 源必须零请求"
+        );
+        assert_eq!(out.len(), 1, "只有已派发的源进入结果");
+        assert_eq!(out[0].0, "probe-enabled");
+        assert!(out[0].1.is_ok());
+    }
+
+    /// b. 熔断（Degraded）中的源被跳过，其余源仍派发。
+    #[test]
+    fn search_all_skips_circuit_broken_sources() {
+        let mut reg = SourceRegistry::new();
+        let broken_calls = Arc::new(AtomicUsize::new(0));
+        let healthy_calls = Arc::new(AtomicUsize::new(0));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-broken",
+            true,
+            false,
+            broken_calls.clone(),
+        )));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-healthy",
+            true,
+            false,
+            healthy_calls.clone(),
+        )));
+
+        // 连续 5 次失败把 probe-broken 打到熔断。
+        for _ in 0..FAILURE_THRESHOLD {
+            reg.record_failure("probe-broken", "boom");
+        }
+        assert_eq!(reg.health_of("probe-broken"), HealthState::Degraded);
+
+        let q = SearchQuery {
+            title: "probe".into(),
+            ..Default::default()
+        };
+        let out = reg.search_all(&q);
+        assert_eq!(
+            broken_calls.load(Ordering::SeqCst),
+            0,
+            "熔断中的源必须被跳过"
+        );
+        assert_eq!(healthy_calls.load(Ordering::SeqCst), 1, "未熔断的源仍派发");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, "probe-healthy");
+    }
+
+    /// c. 派发记录健康：成功清零失败数；失败累积到阈值熔断。
+    #[test]
+    fn search_all_records_success_and_failure() {
+        let mut reg = SourceRegistry::new();
+        let ok_calls = Arc::new(AtomicUsize::new(0));
+        let err_calls = Arc::new(AtomicUsize::new(0));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-ok",
+            true,
+            false,
+            ok_calls.clone(),
+        )));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-err",
+            true,
+            true,
+            err_calls.clone(),
+        )));
+
+        // 先累积 4 次失败（还差 1 次到阈值）。
+        for _ in 0..(FAILURE_THRESHOLD - 1) {
+            reg.record_failure("probe-err", "prev");
+        }
+
+        let q = SearchQuery {
+            title: "probe".into(),
+            ..Default::default()
+        };
+        let out = reg.search_all(&q);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().any(|(id, r)| id == "probe-ok" && r.is_ok()));
+        assert!(out.iter().any(|(id, r)| id == "probe-err" && r.is_err()));
+
+        // probe-ok 成功 → 失败数清零、健康。
+        assert_eq!(reg.health_of("probe-ok"), HealthState::Healthy);
+        assert_eq!(reg.health_snapshot("probe-ok").unwrap().consecutive_failures, 0);
+        assert!(reg.health_snapshot("probe-ok").unwrap().last_error.is_none());
+        // probe-err 第 5 次失败 → 熔断。
+        assert_eq!(reg.health_of("probe-err"), HealthState::Degraded);
+        assert_eq!(
+            reg.health_snapshot("probe-err").unwrap().consecutive_failures,
+            FAILURE_THRESHOLD
+        );
+    }
+
+    /// d. 派发顺序 = 注册顺序（确定性）。
+    #[test]
+    fn search_all_follows_registration_order() {
+        let mut reg = SourceRegistry::new();
+        let c1 = Arc::new(AtomicUsize::new(0));
+        let c2 = Arc::new(AtomicUsize::new(0));
+        reg.register(Box::new(ProbeSource::new("probe-first", true, false, c1)));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-second",
+            true,
+            false,
+            c2,
+        )));
+
+        let q = SearchQuery {
+            title: "probe".into(),
+            ..Default::default()
+        };
+        let out = reg.search_all(&q);
+        let ids: Vec<&str> = out.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["probe-first", "probe-second"],
+            "必须按注册顺序确定性派发"
+        );
     }
 }
