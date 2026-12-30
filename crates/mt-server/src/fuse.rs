@@ -183,6 +183,7 @@ mod tests {
             album: Some(album.to_string()),
             year: Some(year),
             track_count: None,
+            duration_sec: None,
             isrc: None,
             cover_urls: Vec::new(),
             score_hint: 0.0,

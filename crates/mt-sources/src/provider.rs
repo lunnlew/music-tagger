@@ -67,6 +67,8 @@ pub struct SourceCandidate {
     pub album: Option<String>,
     pub year: Option<i32>,
     pub track_count: Option<u32>,
+    /// 时长（秒；文本源有，MB release 候选没有）
+    pub duration_sec: Option<u32>,
     pub isrc: Option<String>,
     /// (url, 边长)，按边长降序更好用
     pub cover_urls: Vec<(String, u32)>,
@@ -312,6 +314,7 @@ impl MetadataSource for ITunesSource {
                 album: Some(h.album.clone()),
                 year: h.year,
                 track_count: h.track_count,
+                duration_sec: None,
                 isrc: None,
                 cover_urls: cover_urls_from(h.artwork_600.as_deref(), h.artwork_100.as_deref()),
                 score_hint: 0.0,
@@ -526,6 +529,7 @@ fn qq_to_candidate(h: crate::qqmusic::TrackHit) -> SourceCandidate {
         album: h.album.clone().filter(|a| !a.is_empty()),
         year: h.year.filter(|y| *y >= 1900),
         track_count: None,
+        duration_sec: h.duration_sec,
         isrc: None,
         cover_urls: Vec::new(),
         score_hint: 0.0,
@@ -543,6 +547,7 @@ fn netease_to_candidate(h: crate::netease::NetEaseHit) -> SourceCandidate {
         album: h.album.clone().filter(|a| !a.is_empty()),
         year: None,
         track_count: None,
+        duration_sec: h.duration_sec,
         isrc: None,
         cover_urls: Vec::new(),
         score_hint: 0.0,
@@ -574,6 +579,7 @@ fn candidate_from(c: &Candidate, source_id: &str) -> SourceCandidate {
         album: None,
         year: c.year,
         track_count: c.track_count,
+        duration_sec: None,
         isrc: None,
         cover_urls: c
             .extra
@@ -1494,6 +1500,7 @@ mod tests {
                 album: None,
                 year: None,
                 track_count: None,
+                duration_sec: None,
                 isrc: None,
                 cover_urls: Vec::new(),
                 score_hint: 0.0,
