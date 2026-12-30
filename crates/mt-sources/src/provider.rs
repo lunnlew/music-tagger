@@ -446,11 +446,7 @@ impl MetadataSource for QQSource {
     }
 
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
-        let qq = QQMusic::with_client(
-            (self.make_client)(),
-            self.base.clone(),
-            self.ua.clone(),
-        );
+        let qq = QQMusic::with_client((self.make_client)(), self.base.clone(), self.ua.clone());
         let hits = qq.search_tracks(&term_from_query(q), 8)?;
         Ok(hits.into_iter().map(|h| qq_to_candidate(h)).collect())
     }
@@ -1530,7 +1526,11 @@ mod tests {
             ..Default::default()
         };
         let out = reg.search_all(&q);
-        assert_eq!(enabled_calls.load(Ordering::SeqCst), 1, "enabled 源必须被派发");
+        assert_eq!(
+            enabled_calls.load(Ordering::SeqCst),
+            1,
+            "enabled 源必须被派发"
+        );
         assert_eq!(
             disabled_calls.load(Ordering::SeqCst),
             0,
@@ -1616,12 +1616,24 @@ mod tests {
 
         // probe-ok 成功 → 失败数清零、健康。
         assert_eq!(reg.health_of("probe-ok"), HealthState::Healthy);
-        assert_eq!(reg.health_snapshot("probe-ok").unwrap().consecutive_failures, 0);
-        assert!(reg.health_snapshot("probe-ok").unwrap().last_error.is_none());
+        assert_eq!(
+            reg.health_snapshot("probe-ok")
+                .unwrap()
+                .consecutive_failures,
+            0
+        );
+        assert!(
+            reg.health_snapshot("probe-ok")
+                .unwrap()
+                .last_error
+                .is_none()
+        );
         // probe-err 第 5 次失败 → 熔断。
         assert_eq!(reg.health_of("probe-err"), HealthState::Degraded);
         assert_eq!(
-            reg.health_snapshot("probe-err").unwrap().consecutive_failures,
+            reg.health_snapshot("probe-err")
+                .unwrap()
+                .consecutive_failures,
             FAILURE_THRESHOLD
         );
     }
@@ -1633,12 +1645,7 @@ mod tests {
         let c1 = Arc::new(AtomicUsize::new(0));
         let c2 = Arc::new(AtomicUsize::new(0));
         reg.register(Box::new(ProbeSource::new("probe-first", true, false, c1)));
-        reg.register(Box::new(ProbeSource::new(
-            "probe-second",
-            true,
-            false,
-            c2,
-        )));
+        reg.register(Box::new(ProbeSource::new("probe-second", true, false, c2)));
 
         let q = SearchQuery {
             title: "probe".into(),
@@ -1667,8 +1674,7 @@ mod tests {
             artist: Some("ProbeArtist".into()),
             ..Default::default()
         };
-        let url =
-            "https://qq.test/soso/fcgi-bin/client_search_cp?w=QQAdapterProbe+ProbeArtist&format=json&n=8&cr=1&t=0";
+        let url = "https://qq.test/soso/fcgi-bin/client_search_cp?w=QQAdapterProbe+ProbeArtist&format=json&n=8&cr=1&t=0";
         let url = url.to_string();
         let body = body.to_string();
         let src = QQSource::with_factory(move || {
