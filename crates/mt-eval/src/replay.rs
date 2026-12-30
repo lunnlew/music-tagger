@@ -739,13 +739,14 @@ impl SplitStats {
     }
 
     fn finish(&mut self) {
-        self.auto_precision = (self.auto > 0).then_some(self.auto_correct as f64 / self.auto as f64);
+        self.auto_precision =
+            (self.auto > 0).then_some(self.auto_correct as f64 / self.auto as f64);
         self.auto_precision_wilson_lower_95 =
             wilson_lower_95(self.auto_correct as u64, self.auto as u64);
-        self.auto_recall =
-            (self.expected_auto > 0).then_some(self.auto_correct as f64 / self.expected_auto as f64);
-        self.album_exact =
-            (self.judged_albums > 0).then_some(self.auto_correct as f64 / self.judged_albums as f64);
+        self.auto_recall = (self.expected_auto > 0)
+            .then_some(self.auto_correct as f64 / self.expected_auto as f64);
+        self.album_exact = (self.judged_albums > 0)
+            .then_some(self.auto_correct as f64 / self.judged_albums as f64);
         self.coverage = (self.judged_albums > 0)
             .then_some(self.covered_albums as f64 / self.judged_albums as f64);
         self.decision_accuracy = if self.total == 0 {
@@ -779,7 +780,8 @@ pub struct TrackStats {
 
 impl TrackStats {
     fn finish(&mut self) {
-        self.auto_precision = (self.auto > 0).then_some(self.auto_correct as f64 / self.auto as f64);
+        self.auto_precision =
+            (self.auto > 0).then_some(self.auto_correct as f64 / self.auto as f64);
         self.auto_precision_wilson_lower_95 =
             wilson_lower_95(self.auto_correct as u64, self.auto as u64);
         self.coverage =
