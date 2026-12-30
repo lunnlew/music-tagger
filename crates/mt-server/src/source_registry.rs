@@ -9,10 +9,9 @@
 //! 默认关闭——对齐设计文档 §5「不接 QQ/网易云」的风险底线，仅用户显式启用才出网）。
 //! 每个源的 `enabled` 状态由调用方在接线时从配置注入（`config::source_enabled`）。
 
+use mt_sources::SourceError;
 use mt_sources::http::UreqClient;
-use mt_sources::provider::{
-    MetadataSource, SearchQuery, SourceCandidate, SourceError, SourceRegistry,
-};
+use mt_sources::provider::{MetadataSource, SearchQuery, SourceCandidate, SourceRegistry};
 use std::sync::{Mutex, OnceLock};
 
 /// 进程级全局注册表。
