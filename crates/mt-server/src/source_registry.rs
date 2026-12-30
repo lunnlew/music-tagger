@@ -1,0 +1,80 @@
+//! 多源注册表（#1031 第 3 片）：进程级全局单例，持有 `SourceRegistry`。
+//!
+//! 设计选择：用 `OnceLock<Mutex<SourceRegistry>>` 全局单例，而不是塞进 `AppState`——
+//! mt-server 已有多个进程级单例（coversource 的 STORE_GATE、musicbrainz 的 LOCK、
+//! qqsource 的 state、watch 的 WATCHER），这与现有风格一致，且不波及 14 处 `AppState`
+//! 构造点（生产 + 测试）。
+//!
+//! 默认注册：MusicBrainz（主源，默认启用）+ QQ / 网易云（逆向接口，ToS 风险，
+//! 默认关闭——对齐设计文档 §5「不接 QQ/网易云」的风险底线，仅用户显式启用才出网）。
+//! 每个源的 `enabled` 状态由调用方在接线时从配置注入（`config::source_enabled`）。
+
+use mt_sources::http::UreqClient;
+use mt_sources::provider::{
+    MetadataSource, SearchQuery, SourceCandidate, SourceError, SourceRegistry,
+};
+use std::sync::{Mutex, OnceLock};
+
+/// 进程级全局注册表。
+static REGISTRY: OnceLock<Mutex<SourceRegistry>> = OnceLock::new();
+
+/// 取全局注册表；首次调用时初始化默认源。
+pub fn registry() -> &'static Mutex<SourceRegistry> {
+    REGISTRY.get_or_init(|| {
+        let mut reg = SourceRegistry::new();
+        reg.register(Box::new(mt_sources::MusicBrainzSource::with_factory(
+            || Box::new(UreqClient::for_source("musicbrainz")),
+        )));
+        // 逆向接口源默认关闭（ToS 风险底线）；接线时由配置注入开关。
+        reg.register(Box::new(
+            mt_sources::QQSource::with_factory(|| Box::new(UreqClient::for_source("qq")))
+                .with_enabled(false),
+        ));
+        reg.register(Box::new(
+            mt_sources::NetEaseSource::with_factory(|| Box::new(UreqClient::for_source("netease")))
+                .with_enabled(false),
+        ));
+        Mutex::new(reg)
+    })
+}
+
+/// 多源派发（对应 `SourceRegistry::search_all`）：只派发 enabled 且未熔断的源。
+pub fn search_all(q: &SearchQuery) -> Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> {
+    let mut guard = registry().lock().unwrap_or_else(|e| e.into_inner());
+    guard.search_all(q)
+}
+
+/// 逐源状态（给设置页 / 清单接口用）。
+pub fn provider_statuses() -> Vec<mt_sources::provider::ProviderStatus> {
+    let guard = registry().lock().unwrap_or_else(|e| e.into_inner());
+    guard.provider_statuses()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_defaults_to_three_sources() {
+        let guard = registry().lock().unwrap_or_else(|e| e.into_inner());
+        let ids: Vec<&str> = guard.descriptors().iter().map(|d| d.id).collect();
+        assert_eq!(ids, vec!["musicbrainz", "qq", "netease"]);
+    }
+
+    #[test]
+    fn qq_and_netease_default_disabled() {
+        let statuses = provider_statuses();
+        let qq = statuses.iter().find(|s| s.descriptor.id == "qq").unwrap();
+        let ne = statuses
+            .iter()
+            .find(|s| s.descriptor.id == "netease")
+            .unwrap();
+        assert!(!qq.enabled, "QQ 逆向接口默认关闭");
+        assert!(!ne.enabled, "网易云逆向接口默认关闭");
+        let mb = statuses
+            .iter()
+            .find(|s| s.descriptor.id == "musicbrainz")
+            .unwrap();
+        assert!(mb.enabled, "MB 主源默认启用");
+    }
+}
