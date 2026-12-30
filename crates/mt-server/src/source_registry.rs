@@ -41,9 +41,28 @@ pub fn registry() -> &'static Mutex<SourceRegistry> {
     })
 }
 
-/// 多源派发（对应 `SourceRegistry::search_all`）：只派发 enabled 且未熔断的源。
-pub fn search_all(q: &SearchQuery) -> Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> {
+/// 某源的默认启用状态（对齐初始注册：MB 开、QQ/网易云关——ToS 风险底线）。
+fn default_enabled(id: &str) -> bool {
+    id == "musicbrainz"
+}
+
+/// 多源派发（对应 `SourceRegistry::search_all`）：先按配置同步各源开关，
+/// 再只派发 enabled 且未熔断的源。
+///
+/// 配置来自 `config::source_enabled(conn, id)`：`Some(v)` 用用户保存的开关，
+/// `None`（unconfigured / default_off）回落默认（[`default_enabled`]）。
+pub fn search_all(
+    conn: &rusqlite::Connection,
+    q: &SearchQuery,
+) -> Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> {
     let mut guard = registry().lock().unwrap_or_else(|e| e.into_inner());
+    // 按配置同步各源开关（遍历已注册的源 id）。
+    let ids: Vec<&str> = guard.descriptors().iter().map(|d| d.id).collect();
+    for id in ids {
+        let enabled =
+            crate::config::source_enabled(conn, id).unwrap_or_else(|| default_enabled(id));
+        guard.set_enabled(id, enabled);
+    }
     guard.search_all(q)
 }
 

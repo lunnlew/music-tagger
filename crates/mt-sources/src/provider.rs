@@ -145,6 +145,9 @@ pub trait MetadataSource: Send + Sync {
     fn enabled(&self) -> bool {
         self.state().is_enabled()
     }
+    /// 运行时更新启用状态（#1031 第 3b-2 片：registry 每次派发前按配置同步）。
+    /// 默认 no-op；适配器需覆盖（MB/QQ/网易云更新 self.enabled）。
+    fn set_enabled(&mut self, _enabled: bool) {}
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError>;
     /// 不可用时给出明确原因（给设置页显示）
     fn unavailable_reason(&self) -> Option<String> {
@@ -256,6 +259,10 @@ impl MetadataSource for MusicBrainzSource {
         } else {
             SourceState::Disabled
         }
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
     }
 
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
@@ -448,6 +455,10 @@ impl MetadataSource for QQSource {
         }
     }
 
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
         let qq = QQMusic::with_client((self.make_client)(), self.base.clone(), self.ua.clone());
         let hits = qq.search_tracks(&term_from_query(q), 8)?;
@@ -498,6 +509,10 @@ impl MetadataSource for NetEaseSource {
         } else {
             SourceState::Disabled
         }
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
     }
 
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
@@ -671,6 +686,16 @@ impl SourceRegistry {
         self.health
             .insert(src.descriptor().id.to_string(), Health::default());
         self.sources.push(src);
+    }
+
+    /// 运行时更新某源启用状态（#1031 第 3b-2 片：派发前按配置同步）。
+    /// 找不到该 id 时静默（不 panic）。
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) {
+        for src in &mut self.sources {
+            if src.descriptor().id == id {
+                src.set_enabled(enabled);
+            }
+        }
     }
 
     /// 按注册顺序列出描述符。
