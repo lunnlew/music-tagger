@@ -32,6 +32,7 @@ export const CASCADE = [
   "tokens.generated.css",
   "design-system.css",
   "visual-polish.css",
+  "unslop.css",
 ];
 
 export const MODES = ["light", "dark"];

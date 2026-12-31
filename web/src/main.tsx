@@ -24,6 +24,8 @@ import "./styles/components.css"; // 新外壳（界面重设计 V1）：必须�
 import "./styles/tokens.generated.css";
 import "./styles/design-system.css";
 import "./styles/visual-polish.css";
+// unslop-dashboard 试点层（任务中心）：最后引入，仅作用于 .shell-main.uj-jobs
+import "./styles/unslop.css";
 
 import { App } from "./App";
 import { bootTheme } from "./theme";

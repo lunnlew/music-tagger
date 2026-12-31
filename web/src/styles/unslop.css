@@ -1,0 +1,409 @@
+/* ============================================================
+ * unslop-dashboard 试点层 —— 任务中心（JobsPage）
+ *
+ * 目的：按 unslop-dashboard 的层序（Space → Color → Icons → Type → Charts）
+ * 把任务中心从「满屏同权重的框 + 彩色大数字」收拾成一张克制的数据看板。
+ *
+ * 约束（与 docs/design/ui-system.md 一致）：
+ *   - 只作用于 .shell-main.uj-jobs（JobsPage 的 AppShell mainClassName），不污染全站；
+ *   - 颜色全部走主题令牌（6 套皮肤 × 昼夜自动跟随），不写死色值；
+ *   - 字号不低于 12px（check-font-floor + e2e 字号扫描）；
+ *   - 不改任何 data-testid / 文案 / 数据值 / 行为，只换视觉表达。
+ * ============================================================ */
+
+/* ---- 1. Space：页面留白、同一行对齐、4/8/12/16/24 的间距阶梯 ---- */
+.shell-main.uj-jobs .jobs-page {
+  padding: 20px 24px 24px;
+  gap: 16px;
+  background: var(--color-surface);
+}
+.shell-main.uj-jobs .jobs-result {
+  padding: 0;
+  border-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.shell-main.uj-jobs .jobs-result h1 {
+  font-size: var(--text-lg);
+  line-height: 22px;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+  gap: 8px;
+}
+.shell-main.uj-jobs .jobs-lead {
+  font-size: var(--f-sm);
+  line-height: 1.5;
+  margin-top: 4px;
+  color: var(--color-text-muted);
+}
+
+/* ---- 2. Color：白卡片 + 1px 发丝线；结构靠线，不靠阴影 ---- */
+.shell-main.uj-jobs .jobs-result h1 .pill {
+  height: auto;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: var(--f-xs);
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+/* 顶部指标：每格一张 16px 圆角、1px 线的白卡片；一屏四个数各自独立 */
+.shell-main.uj-jobs .jobs-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+  overflow: visible;
+}
+.shell-main.uj-jobs .jobs-stat {
+  min-height: 112px;
+  padding: 16px 20px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 6px;
+  border: 1px solid var(--color-line);
+  border-radius: 16px;
+  background: var(--color-surface-raised);
+}
+
+/* 列表：浅底列（不描边），里面的任务是一张张 10px 圆角的线框卡 */
+.shell-main.uj-jobs .jobs-cols {
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+}
+.shell-main.uj-jobs .jobs-list {
+  padding: 8px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--color-surface-2);
+}
+.shell-main.uj-jobs .jobs-list > div + div {
+  margin-top: 8px;
+}
+.shell-main.uj-jobs .jtask {
+  display: block;
+  width: 100%;
+  padding: 11px 12px 12px;
+  margin-bottom: 6px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-raised);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.shell-main.uj-jobs .jtask:last-child {
+  margin-bottom: 0;
+}
+.shell-main.uj-jobs .jtask:hover {
+  border-color: var(--color-line-strong);
+  background: var(--color-surface-raised);
+}
+/* 选中：柔底 + 主色细边，不用整块深色底压住文字 */
+.shell-main.uj-jobs .jtask.on {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 6%, var(--color-surface-raised));
+}
+.shell-main.uj-jobs .jtask:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
+/* 右侧明细：一张白卡，头部页签 + 操作条 + 内容都在卡内 */
+.shell-main.uj-jobs .jobs-detail {
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: var(--color-surface-raised);
+}
+.shell-main.uj-jobs .jobs-detail .viewtabs {
+  padding: 12px 16px;
+  gap: 8px;
+  border-bottom: 1px solid var(--color-line);
+  background: transparent;
+}
+.shell-main.uj-jobs .jobs-detail .tabs {
+  gap: 4px;
+}
+.shell-main.uj-jobs .jobs-detail .vtab {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-bottom: 1px solid transparent;
+  border-radius: 6px;
+  font-size: var(--f-sm);
+  font-weight: 400;
+  color: var(--color-text-muted);
+}
+.shell-main.uj-jobs .jobs-detail .vtab:hover {
+  background: var(--hover);
+  color: var(--color-text);
+}
+.shell-main.uj-jobs .jobs-detail .vtab.on {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--color-line);
+}
+
+/* 操作条：底色收平；次要动作无框，一屏只留一个主按钮（「全部送去复核」） */
+.shell-main.uj-jobs .jobs-detail .ops {
+  padding: 8px 16px;
+  gap: 8px;
+  row-gap: 8px;
+  border-bottom: 1px solid var(--color-line);
+  background: transparent;
+}
+.shell-main.uj-jobs .jobs-detail .ops .range {
+  font-size: var(--f-xs);
+  color: var(--color-text-muted);
+}
+.shell-main.uj-jobs .jobs-detail .btn {
+  height: 32px;
+  border-radius: 6px;
+  font-size: var(--f-sm);
+  font-weight: 500;
+}
+.shell-main.uj-jobs .jobs-detail .btn:not(.btn-primary):not(.btn-danger) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-text-muted);
+  padding: 0 8px;
+}
+.shell-main.uj-jobs .jobs-detail .btn:not(.btn-primary):not(.btn-danger):hover:not([disabled]) {
+  background: var(--hover);
+  color: var(--color-text);
+}
+/* 危险动作降为软底 + 深色字，不再用整块纯红抢走主按钮的注意力 */
+.shell-main.uj-jobs .jobs-detail .btn-danger:not([disabled]) {
+  border-color: transparent;
+  background: var(--danger-soft);
+  color: var(--danger-on-tint);
+  box-shadow: none;
+}
+.shell-main.uj-jobs .jobs-detail .btn-danger:not([disabled]):hover {
+  border-color: color-mix(in srgb, var(--color-danger) 40%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger-on-tint);
+}
+
+/* 空态：一句标题 + 一句说明，字号收小，别和指标数字抢 */
+.shell-main.uj-jobs .shell-empty .t {
+  font-size: var(--f-md);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.shell-main.uj-jobs .shell-empty .d {
+  font-size: var(--f-sm);
+  line-height: 1.6;
+}
+
+/* ---- 3. Icons：本页不新增图标（现有线性图标集留给外壳；任务状态用圆点 + 状态词表达）---- */
+
+/* ---- 4. Type：标题小而稳，关键数字 38/600；「无结果」不是数字，降一档、退成灰色 ---- */
+.shell-main.uj-jobs .jobs-stat .n {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 38px;
+  line-height: 1.1;
+  font-weight: 600;
+  letter-spacing: -1.2px;
+  color: var(--color-text);
+}
+.shell-main.uj-jobs .jobs-stat .l {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--f-sm);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+/* 语义色只留一个 6px 圆点 + 既有标签词（颜色不是唯一信号）；数字本身回到墨色 */
+.shell-main.uj-jobs .jobs-stat.ok .n,
+.shell-main.uj-jobs .jobs-stat.fail .n,
+.shell-main.uj-jobs .jobs-stat.wait .n {
+  color: var(--color-text);
+}
+.shell-main.uj-jobs .jobs-stat.ok .l::before,
+.shell-main.uj-jobs .jobs-stat.fail .l::before,
+.shell-main.uj-jobs .jobs-stat.wait .l::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.shell-main.uj-jobs .jobs-stat.ok .l::before {
+  background: var(--success);
+}
+.shell-main.uj-jobs .jobs-stat.fail .l::before {
+  background: var(--danger);
+}
+.shell-main.uj-jobs .jobs-stat.wait .l::before {
+  background: var(--warning);
+}
+.shell-main.uj-jobs .jobs-stat.uj-empty .n {
+  font-size: var(--text-xl);
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--color-text-muted);
+}
+
+.shell-main.uj-jobs .jgrp {
+  font-size: var(--f-xs);
+  font-weight: 600;
+  color: var(--color-text-muted);
+  letter-spacing: 0;
+  padding: 12px 8px 6px;
+}
+.shell-main.uj-jobs .jtask .nm {
+  font-size: var(--f-md);
+  font-weight: 500;
+  color: var(--color-text);
+  gap: 8px;
+}
+.shell-main.uj-jobs .jtask.on .nm {
+  color: var(--color-text);
+}
+.shell-main.uj-jobs .jtask .mt {
+  font-size: var(--f-xs);
+  color: var(--color-text-muted);
+  margin-top: 4px;
+}
+.shell-main.uj-jobs .jobs-cells {
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 12px;
+  padding: 16px;
+}
+.shell-main.uj-jobs .jobs-cell {
+  padding: 12px 16px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-raised);
+}
+.shell-main.uj-jobs .jobs-cell b {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.2px;
+}
+.shell-main.uj-jobs .jobs-cell span {
+  font-size: var(--f-xs);
+  color: var(--color-text-muted);
+  margin-top: 2px;
+  display: block;
+}
+.shell-main.uj-jobs .jobs-log {
+  margin: 16px;
+  padding: 16px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-2);
+  font-family: var(--mono);
+  font-size: var(--f-xs);
+  line-height: 1.7;
+  color: var(--color-text-muted);
+}
+
+/* ---- 5. Charts：只画真实进度；粗条 + 左端白色标记，数值同时以文字给出 ---- */
+.shell-main.uj-jobs .uj-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  max-width: 560px;
+  min-width: 0;
+}
+.shell-main.uj-jobs .uj-progress {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 80px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--color-surface-3);
+  overflow: hidden;
+}
+.shell-main.uj-jobs .uj-progress i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: block;
+  border-radius: 4px;
+  background: var(--color-primary);
+}
+.shell-main.uj-jobs .uj-progress i::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  bottom: 2px;
+  width: 8px;
+  border-radius: 2px;
+  background: var(--color-surface-raised);
+}
+.shell-main.uj-jobs .uj-progress-text {
+  flex: none;
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--f-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+/* 列表卡片里的细进度条（5px）：同一套标记，但更安静 */
+.shell-main.uj-jobs .jtask .prog {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  margin-top: 10px;
+  border-radius: 2px;
+  background: var(--color-surface-3);
+  overflow: hidden;
+}
+.shell-main.uj-jobs .jtask .prog i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--color-primary);
+}
+.shell-main.uj-jobs .jtask .prog i::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 1px;
+  bottom: 1px;
+  width: 3px;
+  border-radius: 1px;
+  background: var(--color-surface-raised);
+}
+
+/* ---- 窄屏：保留堆叠顺序，只收紧留白与数字 ---- */
+@media (max-width: 899px) {
+  .shell-main.uj-jobs .jobs-page {
+    padding: 16px;
+    gap: 12px;
+  }
+  .shell-main.uj-jobs .jobs-cols {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .shell-main.uj-jobs .jobs-list {
+    max-height: 240px;
+    border-bottom: 0;
+  }
+  .shell-main.uj-jobs .jobs-stats {
+    gap: 8px;
+  }
+  .shell-main.uj-jobs .jobs-stat {
+    min-height: 96px;
+    padding: 12px 16px;
+  }
+  .shell-main.uj-jobs .jobs-stat .n {
+    font-size: var(--text-2xl);
+    letter-spacing: -0.6px;
+  }
+}
