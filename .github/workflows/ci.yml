@@ -1,8 +1,15 @@
 name: CI
 
-# 触发策略（省额度、也省等待）：
-#   - tag v*：发版，跑全量（含三端矩阵、桌面端构建、容器 + 端到端冒烟）
-#   - 手动 dispatch：默认 quick（只跑快门禁，约 5 分钟出结论），需要时选 full
+# 触发策略（公有库，Actions 额度不受限）：
+#   - PR：自动跑快门禁（gate-fast + gate-full），不跑重活
+#   - push to main：同 PR
+#   - tag v*：跑全量（含重活：三端矩阵、桌面端构建、容器 + e2e）
+#   - 手动 dispatch：默认 quick（只跑 gate-fast），需要时选 full
+#
+# 层级（needs 依赖，快门禁挂了重活不跑、不浪费额度）：
+#   gate-fast (所有触发器):            fmt, workflow-lint, versions, deny
+#   gate-full (PR/push/main/tag/full): clippy, test-linux, eval-gate, web
+#   重活      (仅 tag/full):            test-cross, tauri-linux, web-e2e, docker
 #
 # 注意：这个文件必须保持为**合法 YAML**。GitHub 遇到非法工作流会静默沿用
 # 上一次注册成功的定义——真实事故：一次 GBK/UTF-8 混编把一行注释和下一条
@@ -11,7 +18,9 @@ name: CI
 # 下面的 workflow-lint 任务就是为这类事故兜底的。
 on:
   push:
+    branches: ["main"]
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
     inputs:
       scope:
@@ -35,7 +44,7 @@ env:
   CARGO_NET_RETRY: 3
 
 jobs:
-  # ——— 快门禁：都在 ubuntu 上并行，几条加起来就是最快反馈 ———
+  # ——— gate-fast：纯检查不编译，所有触发器都跑，< 1 分钟出结论 ———
 
   fmt:
     runs-on: ubuntu-latest
@@ -92,7 +101,16 @@ jobs:
       # workspace / tauri / web 三处版本必须一致；发版时漏改一处会在这里红
       - run: pwsh -File scripts/check-versions.ps1
 
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  # ——— gate-full：需要编译/构建，PR/push/main/tag/full 跑，quick 不跑 ———
+
   clippy:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.scope == 'quick') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -106,6 +124,7 @@ jobs:
       - run: cargo clippy --locked --workspace --exclude mt-app --all-targets -- -D warnings -D clippy::unwrap_used
 
   test-linux:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.scope == 'quick') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -116,6 +135,7 @@ jobs:
       - run: cargo test --locked --workspace --exclude mt-app
 
   eval-gate:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.scope == 'quick') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -128,6 +148,8 @@ jobs:
       # 与上面那行答案级门禁互补：一个测「答案候选自己的分够不够」，一个测「真实候选里选没选对」。
       # 判定不通过时 exit 1；机器可读 + 人读报告都写到 target/eval/，失败样例直接可下载。
       - run: cargo run --locked -p mt-eval -- replay-gate --dir tests/golden/candidates/v1 --json target/eval/replay-gate.json --report target/eval/replay-gate.md
+      # 逐曲 recognize 门禁（holdout 参与），原 eval.yml 的第三个门禁，合并于此
+      - run: cargo run --locked -p mt-eval -- replay-gate --engine track --dir tests/golden/candidates/v1 --json target/eval/replay-gate-track.json --report target/eval/replay-gate-track.md
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -136,8 +158,11 @@ jobs:
             target/eval/report.json
             target/eval/replay-gate.json
             target/eval/replay-gate.md
+            target/eval/replay-gate-track.json
+            target/eval/replay-gate-track.md
 
   web:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.scope == 'quick') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -155,17 +180,12 @@ jobs:
       - run: npm run build
         working-directory: web
 
-  deny:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-
-  # ——— 重活：只在发版 / 手动 full 时跑 ———
+  # ——— 重活：只在 tag push / 手动 full 时跑，needs 确保快门禁通过才启动 ———
 
   # 跨平台测试：ubuntu 已在 test-linux 覆盖，这里只补另外两端
   test-cross:
-    if: github.event_name == 'push' || github.event.inputs.scope == 'full'
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || github.event.inputs.scope == 'full' }}
+    needs: [fmt, clippy]
     strategy:
       fail-fast: false
       matrix:
@@ -180,7 +200,8 @@ jobs:
       - run: cargo test --locked --workspace --exclude mt-app
 
   tauri-linux:
-    if: github.event_name == 'push' || github.event.inputs.scope == 'full'
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || github.event.inputs.scope == 'full' }}
+    needs: [fmt, clippy]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -202,9 +223,9 @@ jobs:
   # 统一界面测试：Playwright Test + 操作线覆盖门禁（#138）。
   # 只在发版 / 手动 full 时跑（耗时），与 docker job 并行。
   web-e2e:
-    if: github.event_name == 'push' || github.event.inputs.scope == 'full'
-    runs-on: ubuntu-latest
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || github.event.inputs.scope == 'full' }}
     needs: [web]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -276,9 +297,9 @@ jobs:
           if-no-files-found: warn
 
   docker:
-    if: github.event_name == 'push' || github.event.inputs.scope == 'full'
-    runs-on: ubuntu-latest
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || github.event.inputs.scope == 'full' }}
     needs: [clippy, eval-gate]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
