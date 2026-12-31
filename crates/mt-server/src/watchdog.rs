@@ -162,6 +162,15 @@ mod tests {
         TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// 槽位由工作线程在 `tx.send(work())` 之后 drop guard 才归还，
+    /// 调用方拿到返回值时可能还没归还，需轮询等待。
+    fn wait_active_zero() {
+        let t0 = std::time::Instant::now();
+        while stats().active != 0 && t0.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn returns_fast_result() {
         let _g = lock_tests();
@@ -243,6 +252,7 @@ mod tests {
         );
         assert_eq!(holder.join().unwrap(), Ok(7));
         releaser.join().unwrap();
+        wait_active_zero();
         assert_eq!(stats().active, 0, "结束时应归还槽位");
     }
 
@@ -283,6 +293,7 @@ mod tests {
         *m.lock().unwrap() = true;
         c.notify_all();
         assert_eq!(holder.join().unwrap(), Ok(1));
+        wait_active_zero();
         assert_eq!(stats().active, 0, "结束时应归还槽位");
     }
 
@@ -291,10 +302,7 @@ mod tests {
         let _g = lock_tests();
         let r = run_with_timeout_cap(2, 1, || -> i32 { panic!("boom") });
         assert_eq!(r, Err(TimeoutError::Panicked));
-        let t0 = std::time::Instant::now();
-        while stats().active != 0 && t0.elapsed() < Duration::from_secs(2) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_active_zero();
         assert_eq!(stats().active, 0, "panic 后槽位必须归还");
         assert_eq!(run_with_timeout_cap(1, 1, || 5).unwrap(), 5);
     }
