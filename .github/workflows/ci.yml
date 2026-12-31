@@ -177,6 +177,10 @@ jobs:
       # 这里把 npm test（node --test scripts/*.test.mjs）接进 CI，让它们真的能拦人。
       - run: npm test
         working-directory: web
+      # 死代码（未使用文件 / 导出 / 依赖）由 knip 检；browse-dead-css-guard 的
+      # CSS 类选择器级断言已迁到行为测试 scripts/browse-view-skin.test.mjs（testing.md §7 第 5 步）。
+      - run: npm run knip
+        working-directory: web
       - run: npm run build
         working-directory: web
 
