@@ -1300,6 +1300,19 @@ mod tests {
         }
     }
 
+    /// 把文件的 mtime 拨到过去。Windows 文件时间粒度粗（~15ms），连续两次写入
+    /// 可能落在同一时刻，而 `stale_is_older` 要求严格更早才会删旧扩展名——
+    /// 把旧图 mtime 直接拨到过去，让「旧图应被清掉」在三端都稳定。
+    fn set_mtime_in_past(path: &std::path::Path) {
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    }
+
     /// 建一个最小库：track + tag 两张表足够跑 group_tracks / has_cover。
     fn mem_with_tags(rows: &[(i64, Option<&str>, Option<&str>)]) -> rusqlite::Connection {
         let c = rusqlite::Connection::open_in_memory().unwrap();
@@ -1351,6 +1364,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("covers")).unwrap();
         let old_png = dir.join("covers").join("42.png");
         std::fs::write(&old_png, b"old-cover").unwrap();
+        set_mtime_in_past(&old_png);
 
         // 成功：png → jpg，返回真实路径、旧扩展名清掉、版本号取真实文件 mtime
         let path = store_bytes(&dir, 42, b"new-cover-bytes", "image/jpeg").unwrap();
@@ -1779,6 +1793,7 @@ mod tests {
         // 先存一张 png
         let p1 = store_bytes(&dir, 7, b"\x89PNG\r\n\x1a\nxxxx", "image/png").unwrap();
         assert!(p1.ends_with("7.png"), "{p1:?}");
+        set_mtime_in_past(&p1);
         // 再存 jpg：旧 png 应被清掉
         let p2 = store_bytes(&dir, 7, &[0xFF, 0xD8, 0xFF, 0xE0], "image/jpeg").unwrap();
         assert!(p2.ends_with("7.jpg"), "{p2:?}");
