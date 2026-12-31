@@ -227,13 +227,23 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
-      - name: 起一次性 server（fixtures/audio + 临时 data）
+      # /music 必须可写：mt-server 启动时探测音乐目录，不可写就自动降级为只读模式
+      # （spec §30.4），于是删除/整理/补封面写音频一律 403、`fill-embed` 被禁用。
+      # e2e 的约定是「MUSIC_DIR 是一次性可写副本」，所以复制一份夹具：
+      # 同一宿主目录既挂到 /music（满足默认启动参数与可写探测），又按宿主原路径
+      # 挂进容器——Playwright 跑在宿主上，用例的 fs.mkdirSync/copyFileSync 必须
+      # 与服务端看到同一个目录，所以 MT_TEST_MUSIC_DIR 用宿主真实路径而非 /music。
+      - name: 起一次性 server（fixtures/audio 的一次性可写副本 + 临时 data）
         run: |
           DATA=$(mktemp -d)
+          MUSIC=$(mktemp -d)
+          cp -R fixtures/audio/. "$MUSIC/"
+          echo "MT_TEST_MUSIC_DIR=$MUSIC" >> "$GITHUB_ENV"
           docker rm -f mt-e2e 2>/dev/null || true
           docker run -d --name mt-e2e -p 8092:8080 \
             -v "$DATA:/data" \
-            -v "$PWD/fixtures/audio:/music:ro" \
+            -v "$MUSIC:$MUSIC" \
+            -v "$MUSIC:/music" \
             -v "$PWD/web/dist:/app/web/dist:ro" \
             -e MT_PASSWORD=music music-shelf:ci-web-e2e
           for i in $(seq 1 30); do
@@ -244,7 +254,6 @@ jobs:
         working-directory: web
         env:
           BASE: http://127.0.0.1:8092
-          MT_TEST_MUSIC_DIR: /music
           MT_PASSWORD: music
           CI: "true"
         # --reporter 不覆盖：config 里的 list+junit 必须写出 junit.xml 供覆盖门禁读

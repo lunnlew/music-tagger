@@ -8,6 +8,7 @@
  *
  * 端口/路径全部来自 BASE env，绝不硬编码。
  */
+import path from "node:path";
 import { test as base, expect } from "playwright/test";
 import type { Page, APIRequestContext, BrowserContext } from "playwright";
 import { TestApi, uniqueName } from "./helpers/api";
@@ -15,6 +16,25 @@ import { blockExternal } from "./helpers/external-stub";
 
 /** 测试库指向的音频夹具目录。容器内为 /music；本机可覆盖。 */
 export const MUSIC_DIR = process.env.MT_TEST_MUSIC_DIR || "/music";
+
+/**
+ * MUSIC_DIR 是**服务端**看到的路径（服务端可能跑在容器里，默认 `/music`）。
+ * 用例自己要复制/删除夹具文件时用宿主侧路径：本机把服务端挂在容器里时两者不同，
+ * 由 `MT_TEST_MUSIC_HOST_DIR` 指明；同机裸跑时缺省等于 `MUSIC_DIR`。
+ *
+ * 为什么必须区分：`base_dir` 要传给服务端（容器路径），而 `fs.copyFileSync`
+ * 是 Playwright 进程（宿主）在跑。用同一个字符串，必然一边失败。
+ */
+export const HOST_MUSIC_DIR = process.env.MT_TEST_MUSIC_HOST_DIR || MUSIC_DIR;
+
+/**
+ * 拼**服务端**路径（如库根 base_dir）一律用 POSIX 分隔符：Playwright 可能跑在
+ * Windows 上而服务端是 Linux 容器，`path.join("/music", dir)` 在 Windows 会
+ * 变成 `\music\dir`，容器里就找不到这个目录。
+ */
+export function serverPath(...parts: string[]): string {
+  return path.posix.join(...parts.map((p) => p.replace(/\\/g, "/")));
+}
 
 export interface Fixtures {
   authToken: string;

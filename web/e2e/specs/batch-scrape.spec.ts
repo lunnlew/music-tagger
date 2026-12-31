@@ -8,7 +8,7 @@
  * 只验「选 16 首 → 两个批次覆盖全部 16 首 → 进度可见 → 结束统计正确」。
  * 打桩也顺手复核了「锁定项先剔除再分批」：其中 1 首预先加锁，必须落在 15 首里。
  */
-import { test, expect, MUSIC_DIR } from "../fixtures";
+import { test, expect, MUSIC_DIR, HOST_MUSIC_DIR, serverPath } from "../fixtures";
 import { tid, expectShell } from "../helpers/selectors";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,13 +23,14 @@ interface BatchBody {
 test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
   test("[OL-20:batch-coverage] 选 16 首分两批全部处理，进度与统计可见", async ({ page, api }) => {
     const dir = `e2e-scrape-batch-${Date.now()}`;
-    const root = path.join(MUSIC_DIR, dir);
-    fs.mkdirSync(root, { recursive: true });
+    const root = serverPath(MUSIC_DIR, dir);
+    const hostRoot = path.join(HOST_MUSIC_DIR, dir);
+    fs.mkdirSync(hostRoot, { recursive: true });
     // 用同一个模板复制出 16 个唯一文件，保证只被本用例的库引用
     for (let i = 0; i < TRACKS; i += 1) {
       fs.copyFileSync(
-        path.join(MUSIC_DIR, "alpha01.flac"),
-        path.join(root, `track-${String(i).padStart(2, "0")}.flac`),
+        path.join(HOST_MUSIC_DIR, "alpha01.flac"),
+        path.join(hostRoot, `track-${String(i).padStart(2, "0")}.flac`),
       );
     }
     const lib = await api.createLibrary(`e2e-batch-${Date.now()}`, root);
@@ -122,7 +123,7 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
       await expect(tid(page, "batch-live")).toHaveAttribute("aria-live", "polite");
     } finally {
       await api.deleteLibrary(lib.id);
-      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(hostRoot, { recursive: true, force: true });
     }
   });
 
@@ -135,12 +136,13 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
   // 同一用例顺带钉住「部分写入后列表必须刷新」（catch 里的 invalidateQueries）。
   test("[OL-20:batch-partial-failure] 第 2 批 500 时消息保留已写入数与失败原因", async ({ page, api }) => {
     const dir = `e2e-scrape-partial-${Date.now()}`;
-    const root = path.join(MUSIC_DIR, dir);
-    fs.mkdirSync(root, { recursive: true });
+    const root = serverPath(MUSIC_DIR, dir);
+    const hostRoot = path.join(HOST_MUSIC_DIR, dir);
+    fs.mkdirSync(hostRoot, { recursive: true });
     for (let i = 0; i < 12; i += 1) {
       fs.copyFileSync(
-        path.join(MUSIC_DIR, "alpha01.flac"),
-        path.join(root, `track-${String(i).padStart(2, "0")}.flac`),
+        path.join(HOST_MUSIC_DIR, "alpha01.flac"),
+        path.join(hostRoot, `track-${String(i).padStart(2, "0")}.flac`),
       );
     }
     const lib = await api.createLibrary(`e2e-partial-${Date.now()}`, root);
@@ -228,7 +230,7 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
       await expect(tid(page, "batch-scrape-progress")).toHaveCount(0);
     } finally {
       await api.deleteLibrary(lib.id);
-      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(hostRoot, { recursive: true, force: true });
     }
   });
 
@@ -236,12 +238,13 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
   // 消息应当只有失败原因。
   test("[OL-20:batch-first-failure] 第 1 批 500 时消息只有失败原因，不含已刮削 0 首", async ({ page, api }) => {
     const dir = `e2e-scrape-firstfail-${Date.now()}`;
-    const root = path.join(MUSIC_DIR, dir);
-    fs.mkdirSync(root, { recursive: true });
+    const root = serverPath(MUSIC_DIR, dir);
+    const hostRoot = path.join(HOST_MUSIC_DIR, dir);
+    fs.mkdirSync(hostRoot, { recursive: true });
     for (let i = 0; i < 12; i += 1) {
       fs.copyFileSync(
-        path.join(MUSIC_DIR, "alpha01.flac"),
-        path.join(root, `track-${String(i).padStart(2, "0")}.flac`),
+        path.join(HOST_MUSIC_DIR, "alpha01.flac"),
+        path.join(hostRoot, `track-${String(i).padStart(2, "0")}.flac`),
       );
     }
     const lib = await api.createLibrary(`e2e-firstfail-${Date.now()}`, root);
@@ -279,7 +282,7 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
       expect(patched.length, "第一块就失败时不应有任何写入").toBe(0);
     } finally {
       await api.deleteLibrary(lib.id);
-      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(hostRoot, { recursive: true, force: true });
     }
   });
 
@@ -288,10 +291,11 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
   // 这里钉住**用户真正看到的那一行**：出现「标题/专辑」，不出现 `title:` / `album:`。
   test("[OL-16:write-preview-labels] 写盘预览显示字段标签，不显示内部 key", async ({ page, api }) => {
     const dir = `e2e-write-labels-${Date.now()}`;
-    const root = path.join(MUSIC_DIR, dir);
-    fs.mkdirSync(root, { recursive: true });
+    const root = serverPath(MUSIC_DIR, dir);
+    const hostRoot = path.join(HOST_MUSIC_DIR, dir);
+    fs.mkdirSync(hostRoot, { recursive: true });
     for (let i = 0; i < 2; i += 1) {
-      fs.copyFileSync(path.join(MUSIC_DIR, "alpha01.flac"), path.join(root, `track-0${i}.flac`));
+      fs.copyFileSync(path.join(HOST_MUSIC_DIR, "alpha01.flac"), path.join(hostRoot, `track-0${i}.flac`));
     }
     const lib = await api.createLibrary(`e2e-write-labels-${Date.now()}`, root);
     try {
@@ -342,7 +346,7 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
       await expect(dialog).toHaveCount(0);
     } finally {
       await api.deleteLibrary(lib.id);
-      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(hostRoot, { recursive: true, force: true });
     }
   });
 
@@ -356,13 +360,14 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
   // `sent.length` 直接从 1 变 2，断言当场红。
   test("[OL-20:batch-pause-resume] 暂停后不再发下一批，继续后跑完且计数不丢", async ({ page, api }) => {
     const dir = `e2e-scrape-pause-${Date.now()}`;
-    const root = path.join(MUSIC_DIR, dir);
-    fs.mkdirSync(root, { recursive: true });
+    const root = serverPath(MUSIC_DIR, dir);
+    const hostRoot = path.join(HOST_MUSIC_DIR, dir);
+    fs.mkdirSync(hostRoot, { recursive: true });
     const total = 24;
     for (let i = 0; i < total; i += 1) {
       fs.copyFileSync(
-        path.join(MUSIC_DIR, "alpha01.flac"),
-        path.join(root, `track-${String(i).padStart(2, "0")}.flac`),
+        path.join(HOST_MUSIC_DIR, "alpha01.flac"),
+        path.join(hostRoot, `track-${String(i).padStart(2, "0")}.flac`),
       );
     }
     const lib = await api.createLibrary(`e2e-pause-${Date.now()}`, root);
@@ -458,7 +463,7 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
       await expect(tid(page, "batch-scrape-pause")).toHaveCount(0);
     } finally {
       await api.deleteLibrary(lib.id);
-      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(hostRoot, { recursive: true, force: true });
     }
   });
 
@@ -466,13 +471,14 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
   // 永久挂在「等继续」上（闸必须被 stop 叫醒），且停止后界面上不再有「继续」。
   test("[OL-20:batch-pause-then-stop] 暂停中按停止：立刻结束，且不再提供继续", async ({ page, api }) => {
     const dir = `e2e-scrape-pausestop-${Date.now()}`;
-    const root = path.join(MUSIC_DIR, dir);
-    fs.mkdirSync(root, { recursive: true });
+    const root = serverPath(MUSIC_DIR, dir);
+    const hostRoot = path.join(HOST_MUSIC_DIR, dir);
+    fs.mkdirSync(hostRoot, { recursive: true });
     const total = 12;
     for (let i = 0; i < total; i += 1) {
       fs.copyFileSync(
-        path.join(MUSIC_DIR, "alpha01.flac"),
-        path.join(root, `track-${String(i).padStart(2, "0")}.flac`),
+        path.join(HOST_MUSIC_DIR, "alpha01.flac"),
+        path.join(hostRoot, `track-${String(i).padStart(2, "0")}.flac`),
       );
     }
     const lib = await api.createLibrary(`e2e-pausestop-${Date.now()}`, root);
@@ -544,7 +550,7 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
       expect(patched.length, "已写完的第 1 批保留，不再多写").toBe(MAX_PER_BATCH);
     } finally {
       await api.deleteLibrary(lib.id);
-      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(hostRoot, { recursive: true, force: true });
     }
   });
 });

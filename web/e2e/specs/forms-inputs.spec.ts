@@ -61,6 +61,18 @@ test.describe("Iter 2 缺口与重复 [OL-18][OL-23]", () => {
     const counts = await api.counts(fixtureLibrary.id);
     expect(counts.duplicate ?? 0, "一次性空库不应有重复组").toBe(0);
 
+    // `/api/duplicates` 是**全局**的（不按库过滤，页面也没有库参数）：同一台一次性
+    // server 上，前面用例扫过的库删不掉（有曲目时 DELETE /api/libraries 回 409），
+    // 它们的曲目一直留在全局列表里。所以「空态」只能靠打桩安排——与
+    // duplicates-fingerprint.spec 同一做法；下面的 API 双断言仍走真实服务端。
+    await page.route("**/api/duplicates", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ groups: [], total: 0, exact: [], exact_total: 0, acoustic: [], acoustic_total: 0 }),
+      }),
+    );
+
     await page.goto("/library");
     await tid(page, "app-shell").waitFor({ state: "visible" });
     await page.evaluate((id) => localStorage.setItem("mt.library", String(id)), fixtureLibrary.id);

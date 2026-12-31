@@ -5,7 +5,7 @@
  * 里强制 reverse，避免把夹具文件留在别处。只读断言走 api fixture，
  * 写操作走浏览器同源 fetch（服务端 cookie 写请求要求 Origin）。
  */
-import { test, expect, MUSIC_DIR } from "../fixtures";
+import { test, expect, MUSIC_DIR, HOST_MUSIC_DIR } from "../fixtures";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -79,16 +79,6 @@ type PatchResult = { outcome: string; version_id: number | null; fields: number 
 type Versions = { items: { id: number; tags: Record<string, unknown> }[] };
 type PlanRow = { track_id: number; old_rel: string; new_rel: string; status: string };
 type Plan = { rows: PlanRow[]; ok: number };
-
-/**
- * MUSIC_DIR 是**服务端**看到的路径（服务端可能跑在容器里，默认 `/music`）。
- * 用例自己要复制/删除夹具文件时用宿主侧路径：本机把服务端挂在容器里时两者不同，
- * 由 `MT_TEST_MUSIC_HOST_DIR` 指明；同机裸跑时缺省等于 `MUSIC_DIR`。
- *
- * 为什么必须区分：`base_dir` 要传给服务端（容器路径），而 `fs.copyFileSync`
- * 是 Playwright 进程（宿主）在跑。用同一个字符串，必然一边失败。
- */
-const HOST_MUSIC_DIR = process.env.MT_TEST_MUSIC_HOST_DIR || MUSIC_DIR;
 
 async function writeApi<T>(api: TestApi, path: string, method: "POST" | "PUT" | "DELETE", data?: unknown): Promise<T> {  return api.request<T>(path, method, data);
 }
