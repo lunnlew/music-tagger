@@ -896,6 +896,13 @@ mod tests {
         let subscriber = tracing_subscriber::registry().with(Capture(events.clone()));
         let conn = db_with(TITLE, KNOWN);
         let fallback = tracing::subscriber::with_default(subscriber, || {
+            // 全局 callsite interest 缓存（tracing-core）只在「注册 callsite / 新建 Dispatch /
+            // 显式 rebuild」时重算，且当进程里只有一个存活的 Dispatch 时按**当前线程**的
+            // dispatcher 判定兴趣。并行用例若先在本线程之外的无线程订阅者线程里命中同一
+            // callsite（`mt_server::fallback` 的守卫拒绝日志），该 callsite 会被缓存成
+            // Never，`with_default` 随后一条事件都收不到（events=[]，macOS 上实测偶发）。
+            // 进入本线程订阅者后强制重算一次，让兴趣按本线程的捕获层判定，消除顺序依赖。
+            tracing::callsite::rebuild_interest_cache();
             maybe_with(&conn, 1, "qq", |_q, _n| Ok(make_hits()))
         });
         assert!(

@@ -107,8 +107,14 @@ fn report_still_requires_golden_fixtures() {
         !out.status.success(),
         "report 仍应要求 golden 夹具（加载失败即报错）"
     );
+    // 不写死 OS 错误文案：`No such file` 只是 POSIX 的说法，Windows 对「父目录不存在」
+    // 报的是 ERROR_PATH_NOT_FOUND（且随系统语言本地化）。这里用同一系统调用取本机的
+    // 原生文案，再要求它出现在 stderr 里——报错必须指向 golden 文件读取失败。
+    let native = std::fs::read_to_string(missing_set.join("known-good.jsonl"))
+        .expect_err("夹具目录不存在，读取必然失败")
+        .to_string();
     assert!(
-        stderr.contains("No such file"),
+        stderr.contains("io:") && stderr.contains(&native),
         "报错应来自 golden 加载失败：stderr={stderr}"
     );
     let _ = std::fs::remove_dir_all(&root);
