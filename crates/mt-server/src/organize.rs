@@ -159,6 +159,9 @@ fn conflict_status(strategy: OrganizeStrategy, skip_status: &'static str) -> &'s
 /// 返回 `(绝对路径, 相对路径)`。`used` 是本批已认领的目标绝对路径集合，
 /// 用于防止批内两首算到同一个唯一名（文件系统状态在顺序 rename 后已足够，
 /// 这里再存一份内存集合只是防御性加固）。
+///
+/// 相对路径一律用 `/` 分隔（DB 列 `rel_path`、前端预览与逐行结果都按 POSIX 口径），
+/// 不能直接返回 `PathBuf::join` 的产物——它在 Windows 上会给出 `\`。
 fn unique_target_with<F: Fn(&Path) -> bool>(
     root: &Path,
     new_rel: &str,
@@ -171,7 +174,9 @@ fn unique_target_with<F: Fn(&Path) -> bool>(
         return (candidate, PathBuf::from(new_rel));
     }
     let path = Path::new(new_rel);
-    let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    let parent_text = parent.to_string_lossy();
+    let parent_text = parent_text.trim_end_matches(['/', '\\']);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     let ext = path.extension().and_then(|e| e.to_str());
     let mut n: u32 = 2;
@@ -181,7 +186,11 @@ fn unique_target_with<F: Fn(&Path) -> bool>(
             name.push('.');
             name.push_str(e);
         }
-        let rel = parent.join(&name);
+        let rel = if parent_text.is_empty() {
+            PathBuf::from(&name)
+        } else {
+            PathBuf::from(format!("{parent_text}/{name}"))
+        };
         let abs = root.join(&rel);
         if !exists(&abs) && !used.contains(&abs) {
             used.insert(abs.clone());

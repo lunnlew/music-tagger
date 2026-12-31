@@ -893,22 +893,38 @@ mod tests {
         }
 
         let events = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::registry().with(Capture(events.clone()));
         let conn = db_with(TITLE, KNOWN);
-        let fallback = tracing::subscriber::with_default(subscriber, || {
-            // 全局 callsite interest 缓存（tracing-core）只在「注册 callsite / 新建 Dispatch /
-            // 显式 rebuild」时重算，且当进程里只有一个存活的 Dispatch 时按**当前线程**的
-            // dispatcher 判定兴趣。并行用例若先在本线程之外的无线程订阅者线程里命中同一
-            // callsite（`mt_server::fallback` 的守卫拒绝日志），该 callsite 会被缓存成
-            // Never，`with_default` 随后一条事件都收不到（events=[]，macOS 上实测偶发）。
-            // 进入本线程订阅者后强制重算一次，让兴趣按本线程的捕获层判定，消除顺序依赖。
-            tracing::callsite::rebuild_interest_cache();
-            maybe_with(&conn, 1, "qq", |_q, _n| Ok(make_hits()))
-        });
-        assert!(
-            matches!(fallback, Fallback::NoHit),
-            "召回已通过的错配候选必须被拒绝：{fallback:?}"
-        );
+        // tracing-core 的 callsite interest 缓存有竞态（macOS / Windows 并行用例实测偶发）：
+        // 某个 callsite 若在**别的线程**上第一次命中，且进程里只有一个存活 Dispatch，
+        // 兴趣会按那个线程的 dispatcher（无订阅者 / misc 的全局 fmt WARN）算成 Never——
+        // 那个 callsite 之后在本线程就再也发不出事件（events 只剩第一条或为空）。
+        // 重试几次即可收敛：第一次尝试会把用到的 callsite 全部注册掉；之后每次先进入
+        // 本线程订阅者并 rebuild_interest_cache()，已注册 callsite 的兴趣稳定由本线程
+        // 的捕获层判定，不会再被别的线程改写。
+        for _ in 0..5 {
+            events.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            let subscriber = tracing_subscriber::registry().with(Capture(events.clone()));
+            let fallback = tracing::subscriber::with_default(subscriber, || {
+                tracing::callsite::rebuild_interest_cache();
+                maybe_with(&conn, 1, "qq", |_q, _n| Ok(make_hits()))
+            });
+            assert!(
+                matches!(fallback, Fallback::NoHit),
+                "召回已通过的错配候选必须被拒绝：{fallback:?}"
+            );
+            let got = events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|e| {
+                    e.message
+                        .as_deref()
+                        .is_some_and(|m| m.contains("候选歌手与已知歌手不符"))
+                });
+            if got {
+                break;
+            }
+        }
 
         let events = events
             .lock()
