@@ -1022,7 +1022,7 @@ export function ReviewPage() {
 
 /* ---------- 单行 ---------- */
 
-function ReviewRow({
+export function ReviewRow({
   item,
   selected,
   checked,
