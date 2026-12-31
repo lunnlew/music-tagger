@@ -189,6 +189,10 @@ PR body 只引用 JSON 路径和它的 SHA256。
 - 这是 `--experimental-wasm-modules` 的用途：24.3 需要它才能导入 `.wasm`；24.15 上它是无害的
   （两版都验证过全量绿：rebase 前 468/468、含 #711 后 474/474）。等本机只剩一个 node、且 `npm test` 也走同一个 24.15 时，
   这个 flag 才可以考虑删；在那之前删掉它 = 门禁② 在 cmd 路径上必红。
+- **`npm run build` / `check:i18n` 也需要它**：`scripts/check-i18n.mjs` 在模块顶层
+  `import { zhconv }`，node 24.3 下不带 flag 会直接 `ERR_UNKNOWN_FILE_EXTENSION: .wasm`
+  （表现为 check-desktop-nav / check-color-scheme / check-ime-enter 通过后 build 突然死掉）。
+  `package.json` 的 `build` 与 `check:i18n` 已给 `check-i18n.mjs` 加上该 flag，两个 node 都能跑。
 - 若这条红再次出现：先看 `pass + fail` 是否等于当前全量条数（2026-12-07 为 474，会随用例增加）—— 小于它就是子进程在加载阶段死了，
   不是用例失败。此时先 `node --version`（注意 **cmd 与 PowerShell 可能给出不同版本**）
   和 `node -e "import('zhconv')"`，不要改业务代码。
