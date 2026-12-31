@@ -1,0 +1,12 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "src/main.tsx",
+    "playwright.config.ts",
+    "e2e/**/*.spec.ts",
+    "audits/**/*.spec.ts",
+    "tools/*.mjs",
+    "scripts/*.mjs"
+  ],
+  "project": ["src/**", "e2e/**", "audits/**", "tools/**", "scripts/**"]
+}
