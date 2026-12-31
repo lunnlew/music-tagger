@@ -2206,4 +2206,5 @@ Object.assign(EN, {
   "应用可能刚更新，或网络暂时中断；请重试加载这一页。": "The app may have just updated, or the network dropped. Try loading this page again.",
   "看门狗线程": "Watchdog threads",
   "{label}（{age} 秒未推进）": "{label} ({age}s without progress)",
+  "任务进度": "Job progress",
 });

@@ -226,6 +226,8 @@ export function JobsPage() {
   const shown = sel ?? focus;
   const shownRep = useMemo(() => payloadReport(shown), [shown]);
   const stats = useMemo(() => jobStats(shown?.kind ?? "", shownRep), [shown, shownRep]);
+  // 结果区的进度条只画真实进度：total 为 0 时没有可画的整体，不画（不留假 0%）。
+  const shownPct = shown && shown.total > 0 ? Math.min(Math.round((shown.progress / shown.total) * 100), 100) : 0;
 
   // 分组：进行中（含暂停）/ 已完成（含取消）/ 失败
   const groups = useMemo(() => {
@@ -331,6 +333,7 @@ export function JobsPage() {
 
   return (
     <AppShell
+      mainClassName="uj-jobs"
       statusLeft={
         <>
           <span>
@@ -421,14 +424,34 @@ export function JobsPage() {
             )}
           </h1>
           <div className="jobs-lead">{lead}</div>
+          {shown && shouldShowJobProgress(shown) && shown.total > 0 && (
+            <div className="uj-progress-row">
+              <div
+                className="uj-progress"
+                role="progressbar"
+                aria-label={t("任务进度", lang)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={shownPct}
+              >
+                <i style={{ width: `${shownPct}%` }} />
+              </div>
+              <span className="uj-progress-text num">
+                {shown.progress.toLocaleString("zh-CN")} / {shown.total.toLocaleString("zh-CN")}
+              </span>
+            </div>
+          )}
           <div className="jobs-stats">
             {stats.map((s) => (
-              <div className={`jobs-stat ${statTone(s.key)}`} key={s.key}>
+              <div
+                className={`jobs-stat ${statTone(s.key)}${s.value == null ? " uj-empty" : ""}`}
+                key={s.key}
+              >
+                <div className="l">{t(s.label, lang)}</div>
                 <div className="n num" data-testid={`job-stat-${s.key}`}>
                   {/* 取不到数时 jobStatText 返回 i18n key，交给 t() 走当前语言 */}
                   {t(jobStatText(s.value), lang)}
                 </div>
-                <div className="l">{t(s.label, lang)}</div>
               </div>
             ))}
           </div>
@@ -551,7 +574,7 @@ export function JobsPage() {
                     {t("这一批")}
                     {sel.total > 0 && <> <b>{sel.total.toLocaleString("zh-CN")}</b> {t("首")}</>}：
                   </span>
-                  <Link className="btn" to="/review" style={{ textDecoration: "none" }}>
+                  <Link className="btn btn-primary" to="/review" style={{ textDecoration: "none" }}>
                     {t("全部送去复核", lang)}
                   </Link>
                   {canRetry && (
