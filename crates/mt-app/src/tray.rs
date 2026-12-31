@@ -156,23 +156,6 @@ fn get_json(port: u16, path: &str) -> Option<serde_json::Value> {
     )
 }
 
-fn get_json_with_timeout(
-    port: u16,
-    path: &str,
-    connect_timeout: Duration,
-    read_timeout: Duration,
-) -> Option<serde_json::Value> {
-    let session = std::sync::Mutex::new(None);
-    get_json_with_auth(
-        port,
-        path,
-        &TrayAuth::None,
-        &session,
-        connect_timeout,
-        read_timeout,
-    )
-}
-
 fn send_http(
     port: u16,
     request: &str,
@@ -441,7 +424,7 @@ mod tests {
                 { "id": 0, "kind": "fp", "status": "paused", "progress": 5, "total": 10 }
             ]
         });
-        let s = summarize_jobs(&v).unwrap();
+        let s = summarize_jobs(&v).expect("合法的 /api/jobs 载荷应解析出任务摘要");
         assert_eq!(s.active, 2);
         assert_eq!(
             s.first,
@@ -460,7 +443,7 @@ mod tests {
 
     #[test]
     fn idle_and_missing_fields_render_safely() {
-        let idle = summarize_jobs(&json!({ "items": [] })).unwrap();
+        let idle = summarize_jobs(&json!({ "items": [] })).expect("空 items 应解析为空闲摘要");
         assert_eq!(idle.active, 0);
         assert_eq!(status_text(&idle), "当前没有运行中的任务");
         assert_eq!(tooltip_text(&idle), "音橱 Music Shelf");
@@ -468,7 +451,7 @@ mod tests {
         let no_progress = summarize_jobs(&json!({
             "items": [{ "kind": "scan", "status": "running" }]
         }))
-        .unwrap();
+        .expect("缺 progress/total 的 running 任务也应解析");
         assert_eq!(status_text(&no_progress), "运行中：1 个任务 · 扫描");
 
         assert!(summarize_jobs(&json!({ "unexpected": 1 })).is_none());
@@ -483,10 +466,10 @@ mod tests {
     #[test]
     fn get_json_reads_jobs_from_local_http() {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("应能绑定回环测试端口");
+        let port = listener.local_addr().expect("应能读回监听端口").port();
         let server = std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().unwrap();
+            let (mut sock, _) = listener.accept().expect("测试服务应收到连接");
             let mut req = [0u8; 1024];
             let _ = sock.read(&mut req);
             let body = r#"{"items":[]}"#;
@@ -504,17 +487,17 @@ mod tests {
             Duration::from_secs(2),
         )
         .expect("应读到 JSON");
-        assert_eq!(v["items"].as_array().unwrap().len(), 0);
-        server.join().unwrap();
+        assert_eq!(v["items"].as_array().map(Vec::len), Some(0));
+        server.join().expect("测试服务线程不应 panic");
     }
 
     #[test]
     fn get_json_rejects_non_200() {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("应能绑定回环测试端口");
+        let port = listener.local_addr().expect("应能读回监听端口").port();
         let server = std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().unwrap();
+            let (mut sock, _) = listener.accept().expect("测试服务应收到连接");
             let mut req = [0u8; 1024];
             let _ = sock.read(&mut req);
             let _ = sock.write_all(
@@ -522,16 +505,16 @@ mod tests {
             );
         });
         assert!(get_fail(port));
-        server.join().unwrap();
+        server.join().expect("测试服务线程不应 panic");
     }
 
     #[test]
     fn get_json_with_timeout_returns_none_when_server_stalls() {
         use std::io::Read;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("应能绑定回环测试端口");
+        let port = listener.local_addr().expect("应能读回监听端口").port();
         let server = std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().unwrap();
+            let (mut sock, _) = listener.accept().expect("测试服务应收到连接");
             let mut req = [0u8; 1024];
             let _ = sock.read(&mut req);
             // 接受连接但不响应：短超时必须让退出路径及时返回 None。
@@ -550,7 +533,7 @@ mod tests {
             "短超时查询不应长时间阻塞退出：{:?}",
             t0.elapsed()
         );
-        server.join().unwrap();
+        server.join().expect("测试服务线程不应 panic");
     }
 
     #[test]
@@ -629,11 +612,11 @@ mod tests {
 
     #[test]
     fn tray_auth_token_sends_bearer_and_parses_jobs() {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("应能绑定回环测试端口");
+        let port = listener.local_addr().expect("应能读回监听端口").port();
         let jobs = r#"{"items":[{"kind":"scan","status":"running","progress":1,"total":2}]}"#;
         let server = std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().unwrap();
+            let (mut sock, _) = listener.accept().expect("测试服务应收到连接");
             let req = read_http_request(&mut sock);
             assert!(
                 req.to_ascii_lowercase()
@@ -652,18 +635,18 @@ mod tests {
             Duration::from_secs(2),
         )
         .expect("Bearer 鉴权应读到 JSON");
-        assert_eq!(summarize_jobs(&v).unwrap().active, 1);
-        server.join().unwrap();
+        assert_eq!(summarize_jobs(&v).map(|s| s.active), Some(1));
+        server.join().expect("测试服务线程不应 panic");
     }
 
     #[test]
     fn tray_auth_password_logs_in_and_reuses_session_cookie() {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("应能绑定回环测试端口");
+        let port = listener.local_addr().expect("应能读回监听端口").port();
         let jobs = r#"{"items":[{"kind":"fp","status":"running","progress":3,"total":9}]}"#;
         let server = std::thread::spawn(move || {
             for round in 0..2 {
-                let (mut sock, _) = listener.accept().unwrap();
+                let (mut sock, _) = listener.accept().expect("测试服务应收到连接");
                 let req = read_http_request(&mut sock);
                 if round == 0 {
                     assert!(req.starts_with("POST /api/login "), "首次应先登录：{req}");
@@ -697,23 +680,26 @@ mod tests {
             Duration::from_secs(2),
         )
         .expect("密码鉴权应登录并读到 JSON");
-        assert_eq!(summarize_jobs(&v).unwrap().active, 1);
+        assert_eq!(summarize_jobs(&v).map(|s| s.active), Some(1));
         assert_eq!(
-            session.lock().unwrap().as_deref(),
+            session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_deref(),
             Some("mt_session=abc"),
             "会话 Cookie 应缓存"
         );
-        server.join().unwrap();
+        server.join().expect("测试服务线程不应 panic");
     }
 
     #[test]
     fn tray_auth_password_renews_session_once_on_401() {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("应能绑定回环测试端口");
+        let port = listener.local_addr().expect("应能读回监听端口").port();
         let jobs = r#"{"items":[{"kind":"tags","status":"running","progress":7,"total":9}]}"#;
         let server = std::thread::spawn(move || {
             // 1) 旧 Cookie GET → 401
-            let (mut sock, _) = listener.accept().unwrap();
+            let (mut sock, _) = listener.accept().expect("测试服务应收到连接");
             let req = read_http_request(&mut sock);
             assert!(
                 req.to_ascii_lowercase().contains("cookie: mt_session=old"),
@@ -722,7 +708,7 @@ mod tests {
             write_http_response(&mut sock, 401, "", r#"{"code":401}"#);
             drop(sock);
             // 2) 重新登录 → 新 Cookie
-            let (mut sock, _) = listener.accept().unwrap();
+            let (mut sock, _) = listener.accept().expect("测试服务应收到连接");
             let req = read_http_request(&mut sock);
             assert!(req.starts_with("POST /api/login "), "401 后应重登录：{req}");
             write_http_response(
@@ -733,7 +719,7 @@ mod tests {
             );
             drop(sock);
             // 3) 新 Cookie GET → 200
-            let (mut sock, _) = listener.accept().unwrap();
+            let (mut sock, _) = listener.accept().expect("测试服务应收到连接");
             let req = read_http_request(&mut sock);
             assert!(
                 req.to_ascii_lowercase().contains("cookie: mt_session=new"),
@@ -751,13 +737,34 @@ mod tests {
             Duration::from_secs(2),
         )
         .expect("401 后刷新一次会话应成功");
-        assert_eq!(summarize_jobs(&v).unwrap().active, 1);
+        assert_eq!(summarize_jobs(&v).map(|s| s.active), Some(1));
         assert_eq!(
-            session.lock().unwrap().as_deref(),
+            session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_deref(),
             Some("mt_session=new"),
             "缓存应更新为新 Cookie"
         );
-        server.join().unwrap();
+        server.join().expect("测试服务线程不应 panic");
+    }
+
+    /// 对临时端口发一次无鉴权 GET（独立 session，不碰生产用的 SESSION 缓存）。
+    fn get_json_with_timeout(
+        port: u16,
+        path: &str,
+        connect_timeout: Duration,
+        read_timeout: Duration,
+    ) -> Option<serde_json::Value> {
+        let session = std::sync::Mutex::new(None);
+        get_json_with_auth(
+            port,
+            path,
+            &TrayAuth::None,
+            &session,
+            connect_timeout,
+            read_timeout,
+        )
     }
 
     fn get_fail(port: u16) -> bool {
