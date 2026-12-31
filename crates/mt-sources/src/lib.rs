@@ -8,6 +8,7 @@
 pub mod cache;
 pub mod coverart;
 pub mod discogs;
+pub mod fuse;
 pub mod http;
 pub mod itunes;
 pub mod musicbrainz;
@@ -24,6 +25,7 @@ use std::collections::HashMap;
 
 pub use coverart::{CAA_USER_AGENT, CoverArtArchive, CoverImage};
 pub use discogs::{DISCOGS_USER_AGENT, Discogs, DiscogsImage, DiscogsQuery, DiscogsRelease};
+pub use fuse::{Current, FusedProposal, fuse_candidates};
 pub use http::{HttpGet, UreqClient};
 pub use itunes::{AlbumHit, ITUNES_USER_AGENT, ITunes};
 pub use musicbrainz::{MusicBrainz, ReleaseQuery};
@@ -31,7 +33,8 @@ pub use netease::{NETEASE_USER_AGENT, NetEase, NetEaseHit};
 pub use nfo::{AlbumNfo, TRUST_MT_JSON, TRUST_NFO, parse_mt_json, parse_nfo};
 pub use provider::{
     DiscogsSource, Health, HealthState, ITunesSource, MetadataSource, MusicBrainzSource,
-    SearchQuery, SourceCandidate, SourceDescriptor, SourceKind, SourceRegistry,
+    NetEaseSource, QQSource, SearchQuery, SourceCandidate, SourceDescriptor, SourceKind,
+    SourceRegistry,
 };
 pub use qqmusic::{QQ_USER_AGENT, QQMusic, TrackHit as QQTrackHit};
 

@@ -712,12 +712,24 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
                     .as_ref()
                     .map(|c| matcher::local_meta(c, track_id))
                     .unwrap_or_default();
-                let text = title
-                    .as_deref()
-                    .map(|t| {
-                        matcher::search_text_against(conn.as_ref(), &local, t, artist.as_deref())
-                    })
-                    .unwrap_or_default();
+                // #1031 第 3b-2b 片：文本源候选统一走 SourceRegistry（多源派发 seam）。
+                // 开库成功时用 registry 版；开库失败时回落既有 search_text_against。
+                let text = match (conn.as_ref(), title.as_deref()) {
+                    (Some(c), Some(t)) => {
+                        matcher::registry_text_candidates(c, &local, t, artist.as_deref())
+                    }
+                    _ => title
+                        .as_deref()
+                        .map(|t| {
+                            matcher::search_text_against(
+                                conn.as_ref(),
+                                &local,
+                                t,
+                                artist.as_deref(),
+                            )
+                        })
+                        .unwrap_or_default(),
+                };
                 if text.is_empty() && fp.is_none() {
                     return other;
                 }

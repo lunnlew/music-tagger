@@ -78,6 +78,18 @@ enum Cmd {
         #[arg(long, default_value = "album")]
         engine: String,
     },
+    /// 多源融合阈值校准（#1031 第 4 片）：跑 fuse_candidates 输出 confidence 分布与 MIN_AUTO 对照
+    FusionGate {
+        /// 融合夹具目录（`tests/golden/fusion/v1`）
+        #[arg(long, default_value = "tests/golden/fusion/v1")]
+        dir: PathBuf,
+        /// JSON 报告输出路径（默认 <out>/fusion-gate.json）
+        #[arg(long)]
+        json: Option<PathBuf>,
+        /// 人读 Markdown 报告路径（默认 artifacts/mt-eval/fusion-gate.md）
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
     /// 影子比对：同一批候选上并排跑「逐曲独立」与「专辑级对齐」，只记录分歧（#15 AC2）
     Shadow {
         /// 候选夹具目录（`tests/golden/candidates/v1`）
@@ -259,6 +271,28 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Cmd::FusionGate { dir, json, report } => {
+            let albums = mt_eval::load_fusion_dir(&dir)?;
+            let rep = mt_eval::replay(&albums);
+            let dist = rep.fusion.as_ref().expect("融合夹具必须产出融合分布");
+            let verdict = mt_eval::fusion_verdict(dist);
+            let json_path = json.unwrap_or_else(|| cli.out.join("fusion-gate.json"));
+            write_json_report(&json_path, &rep)?;
+            let report_path =
+                report.unwrap_or_else(|| PathBuf::from("artifacts/mt-eval/fusion-gate.md"));
+            write_human_report(&report_path, &rep, &dir, &verdict)?;
+            print_fusion(dist);
+            println!(
+                "fusion gate: {}（json: {}，人读: {}）",
+                if verdict.passed { "通过" } else { "失败" },
+                json_path.display(),
+                report_path.display()
+            );
+            if !verdict.passed {
+                anyhow::bail!("{}", verdict.reasons.join("; "));
+            }
+            Ok(())
+        }
         Cmd::Shadow { dir, samples, json } => {
             let albums = match samples {
                 Some(sample_path) => mt_eval::shadow::load_samples(&sample_path)?,
@@ -310,6 +344,41 @@ fn write_report(out: &std::path::Path, rep: &mt_eval::GateReport) -> anyhow::Res
 }
 
 /// 打印影子比对结果：总数 + 有分歧的专辑（样例）。
+fn print_fusion(dist: &mt_eval::FusionDistribution) {
+    println!(
+        "fusion: schema={} items={} min_auto={:.2} auto={} pass={} dangerous={}",
+        dist.schema, dist.items, dist.min_auto, dist.auto, dist.pass, dist.dangerous
+    );
+    println!(
+        "  proposal_confidence_hist={:?}",
+        dist.proposal_confidence_hist
+    );
+    println!(
+        "  album_max_confidence_hist={:?}",
+        dist.album_max_confidence_hist
+    );
+    for c in &dist.comparisons {
+        println!(
+            "  min_auto={:.2}: auto={} pass={} dangerous={} missed_auto={}",
+            c.min_auto, c.auto, c.pass, c.dangerous, c.missed_auto
+        );
+    }
+    for (scenario, s) in &dist.by_scenario {
+        println!(
+            "  scenario {scenario}: total={} pass={} dangerous={} auto={} hist={:?}",
+            s.total, s.pass, s.dangerous, s.auto_count, s.max_confidence_hist
+        );
+    }
+    for item in &dist.items_out {
+        if !item.pass {
+            println!(
+                "  FAIL {} scenario={} expected={} got={} conf={:?}",
+                item.id, item.scenario, item.expected, item.got, item.max_confidence
+            );
+        }
+    }
+}
+
 fn print_shadow(rep: &mt_eval::ShadowReport) {
     println!(
         "shadow: schema={} albums={} tracks={} changed={} changed_confident={} legacy_errors={} v2_errors={} legacy_ambiguous={}",

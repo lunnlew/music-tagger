@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::http::HttpGet;
 use crate::itunes::ITunes;
 use crate::musicbrainz::MusicBrainz;
+use crate::netease::{NETEASE_USER_AGENT, NetEase};
+use crate::qqmusic::{QQ_USER_AGENT, QQMusic};
 use crate::{Candidate, SourceError};
 
 // ---------------------------------------------------------------- 类型
@@ -65,6 +67,8 @@ pub struct SourceCandidate {
     pub album: Option<String>,
     pub year: Option<i32>,
     pub track_count: Option<u32>,
+    /// 时长（秒；文本源有，MB release 候选没有）
+    pub duration_sec: Option<u32>,
     pub isrc: Option<String>,
     /// (url, 边长)，按边长降序更好用
     pub cover_urls: Vec<(String, u32)>,
@@ -141,6 +145,9 @@ pub trait MetadataSource: Send + Sync {
     fn enabled(&self) -> bool {
         self.state().is_enabled()
     }
+    /// 运行时更新启用状态（#1031 第 3b-2 片：registry 每次派发前按配置同步）。
+    /// 默认 no-op；适配器需覆盖（MB/QQ/网易云更新 self.enabled）。
+    fn set_enabled(&mut self, _enabled: bool) {}
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError>;
     /// 不可用时给出明确原因（给设置页显示）
     fn unavailable_reason(&self) -> Option<String> {
@@ -184,6 +191,24 @@ pub const COVERART_DESCRIPTOR: SourceDescriptor = SourceDescriptor {
     requires_key: false,
     rate_per_sec: 0.4,
     homepage: "https://coverartarchive.org",
+};
+
+pub const QQ_DESCRIPTOR: SourceDescriptor = SourceDescriptor {
+    id: "qq",
+    name: "QQ 音乐",
+    kind: SourceKind::Metadata,
+    requires_key: false,
+    rate_per_sec: 1.5,
+    homepage: "https://y.qq.com",
+};
+
+pub const NETEASE_DESCRIPTOR: SourceDescriptor = SourceDescriptor {
+    id: "netease",
+    name: "网易云音乐",
+    kind: SourceKind::Metadata,
+    requires_key: false,
+    rate_per_sec: 1.5,
+    homepage: "https://music.163.com",
 };
 
 /// 客户端工厂：`HttpGet` 不可克隆，所以适配器持有「能造出客户端」的闭包，
@@ -234,6 +259,10 @@ impl MetadataSource for MusicBrainzSource {
         } else {
             SourceState::Disabled
         }
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
     }
 
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
@@ -292,6 +321,7 @@ impl MetadataSource for ITunesSource {
                 album: Some(h.album.clone()),
                 year: h.year,
                 track_count: h.track_count,
+                duration_sec: None,
                 isrc: None,
                 cover_urls: cover_urls_from(h.artwork_600.as_deref(), h.artwork_100.as_deref()),
                 score_hint: 0.0,
@@ -377,6 +407,183 @@ impl MetadataSource for DiscogsSource {
     }
 }
 
+/// QQ 音乐适配器（#1031 第 2 片）：把生产文本源 `QQMusic` 接成 `MetadataSource`。
+///
+/// 保留生产语义：term = `title + " " + artist`（与 `matcher::search_text_against`
+/// 逐字一致）、每源 8 条；开关由宿主经 `with_enabled` 注入（provider 不碰 DB）。
+/// 限流/缓存由 `QQMusic` 内部的进程级共享实现，与生产同源。
+pub struct QQSource {
+    make_client: ClientFactory,
+    base: String,
+    ua: String,
+    enabled: bool,
+}
+
+impl QQSource {
+    /// 用工厂注入 HTTP 客户端（测试用假客户端，生产用 UreqClient）。
+    pub fn with_factory(f: impl Fn() -> Box<dyn HttpGet> + Send + Sync + 'static) -> Self {
+        Self {
+            make_client: Box::new(f),
+            base: "https://c.y.qq.com".to_string(),
+            ua: QQ_USER_AGENT.to_string(),
+            enabled: true,
+        }
+    }
+
+    pub fn with_base(mut self, base: String) -> Self {
+        self.base = base;
+        self
+    }
+
+    /// 注入用户在设置页保存的启用状态（默认启用）。
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+impl MetadataSource for QQSource {
+    fn descriptor(&self) -> &'static SourceDescriptor {
+        &QQ_DESCRIPTOR
+    }
+
+    fn state(&self) -> SourceState {
+        if self.enabled {
+            SourceState::Enabled
+        } else {
+            SourceState::Disabled
+        }
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
+        let qq = QQMusic::with_client((self.make_client)(), self.base.clone(), self.ua.clone());
+        let hits = qq.search_tracks(&term_from_query(q), 8)?;
+        Ok(hits.into_iter().map(qq_to_candidate).collect())
+    }
+}
+
+/// 网易云音乐适配器（#1031 第 2 片）：把生产文本源 `NetEase` 接成 `MetadataSource`。
+///
+/// 与 QQ 同构：term 同构造、每源 8 条、开关经 `with_enabled` 注入；
+/// 限流/缓存由 `NetEase` 进程级共享实现。网易云搜索不返回年份，故 `year=None`。
+pub struct NetEaseSource {
+    make_client: ClientFactory,
+    base: String,
+    ua: String,
+    enabled: bool,
+}
+
+impl NetEaseSource {
+    pub fn with_factory(f: impl Fn() -> Box<dyn HttpGet> + Send + Sync + 'static) -> Self {
+        Self {
+            make_client: Box::new(f),
+            base: "https://music.163.com".to_string(),
+            ua: NETEASE_USER_AGENT.to_string(),
+            enabled: true,
+        }
+    }
+
+    pub fn with_base(mut self, base: String) -> Self {
+        self.base = base;
+        self
+    }
+
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+impl MetadataSource for NetEaseSource {
+    fn descriptor(&self) -> &'static SourceDescriptor {
+        &NETEASE_DESCRIPTOR
+    }
+
+    fn state(&self) -> SourceState {
+        if self.enabled {
+            SourceState::Enabled
+        } else {
+            SourceState::Disabled
+        }
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
+        let ne = NetEase::with_client((self.make_client)(), self.base.clone(), self.ua.clone());
+        let hits = ne.search_tracks(&term_from_query(q), 8)?;
+        Ok(hits.into_iter().map(netease_to_candidate).collect())
+    }
+}
+
+/// 与生产 `matcher::search_text_against` 逐字一致的 term 构造：`title + " " + artist`。
+fn term_from_query(q: &SearchQuery) -> String {
+    let mut term = q.title.trim().to_string();
+    if let Some(a) = q.artist.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+        if !term.is_empty() {
+            term.push(' ');
+        }
+        term.push_str(a);
+    }
+    term
+}
+
+/// 把 QQ 命中映射成统一候选（艺术家用 ` & ` 连接，与 `matcher.rs` 一致）。
+fn qq_to_candidate(h: crate::qqmusic::TrackHit) -> SourceCandidate {
+    SourceCandidate {
+        source_id: QQ_DESCRIPTOR.id.to_string(),
+        external_id: h.song_mid.unwrap_or_default(),
+        title: Some(h.title.clone()).filter(|t| !t.is_empty()),
+        artist: joined_artists(&h.artists),
+        album: h.album.clone().filter(|a| !a.is_empty()),
+        year: h.year.filter(|y| *y >= 1900),
+        track_count: None,
+        duration_sec: h.duration_sec,
+        isrc: None,
+        cover_urls: Vec::new(),
+        score_hint: 0.0,
+        raw: serde_json::Value::Null,
+    }
+}
+
+/// 把网易云命中映射成统一候选（艺术家用 ` & ` 连接，与 `matcher.rs` 一致）。
+fn netease_to_candidate(h: crate::netease::NetEaseHit) -> SourceCandidate {
+    SourceCandidate {
+        source_id: NETEASE_DESCRIPTOR.id.to_string(),
+        external_id: h.song_id.unwrap_or_default(),
+        title: Some(h.title.clone()).filter(|t| !t.is_empty()),
+        artist: joined_artists(&h.artists),
+        album: h.album.clone().filter(|a| !a.is_empty()),
+        year: None,
+        track_count: None,
+        duration_sec: h.duration_sec,
+        isrc: None,
+        cover_urls: Vec::new(),
+        score_hint: 0.0,
+        raw: serde_json::Value::Null,
+    }
+}
+
+/// 多个艺术家用 ` & ` 连接（与 `matcher::push_hit` 的显示约定一致）。
+fn joined_artists(artists: &[String]) -> Option<String> {
+    let joined: Vec<&str> = artists
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined.join(" & "))
+    }
+}
+
 /// 把旧的 `Candidate` 映射成统一候选。
 fn candidate_from(c: &Candidate, source_id: &str) -> SourceCandidate {
     SourceCandidate {
@@ -387,6 +594,7 @@ fn candidate_from(c: &Candidate, source_id: &str) -> SourceCandidate {
         album: None,
         year: c.year,
         track_count: c.track_count,
+        duration_sec: None,
         isrc: None,
         cover_urls: c
             .extra
@@ -480,6 +688,16 @@ impl SourceRegistry {
         self.sources.push(src);
     }
 
+    /// 运行时更新某源启用状态（#1031 第 3b-2 片：派发前按配置同步）。
+    /// 找不到该 id 时静默（不 panic）。
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) {
+        for src in &mut self.sources {
+            if src.descriptor().id == id {
+                src.set_enabled(enabled);
+            }
+        }
+    }
+
     /// 按注册顺序列出描述符。
     pub fn descriptors(&self) -> Vec<&'static SourceDescriptor> {
         self.sources.iter().map(|s| s.descriptor()).collect()
@@ -543,6 +761,48 @@ impl SourceRegistry {
                 state: s.state(),
             })
             .collect()
+    }
+
+    /// 多源派发 seam（#1031 第 1 片）：按注册顺序确定性遍历，只派发
+    /// 「enabled 且未熔断」的源，调用 `search` 并记录 success/failure/health。
+    ///
+    /// 被跳过的源：`enabled()` 为 false（disabled / default_off / unconfigured），
+    /// 或 `health_of(id) == Degraded`（熔断中）。跳过者不返回、不计入结果。
+    ///
+    /// 返回每个**已派发**源的 `(source_id, Result)`，顺序 = 注册顺序，
+    /// 供调用方聚合与后续片的多源融合（`fuse_candidates`）使用。
+    ///
+    /// 借用规则：先只读遍历派发（`search(&self)`），遍历结束后再写健康
+    /// （`record_success` / `record_failure(&mut self)`），避免不可变/可变
+    /// 借用冲突；本 crate `#![forbid(unsafe_code)]`，不使用任何 unsafe。
+    pub fn search_all(
+        &mut self,
+        q: &SearchQuery,
+        only: &[&str],
+    ) -> Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> {
+        let mut outcomes: Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> = Vec::new();
+        for src in &self.sources {
+            let id = src.descriptor().id.to_string();
+            // only 非空时只派发指定源（避免重复派发其它源，如 api_match 已单独查 MB）。
+            if !only.is_empty() && !only.contains(&id.as_str()) {
+                continue;
+            }
+            if !src.enabled() {
+                continue;
+            }
+            if self.health_of(&id) == HealthState::Degraded {
+                continue;
+            }
+            let r = src.search(q);
+            outcomes.push((id, r));
+        }
+        for (id, r) in &outcomes {
+            match r {
+                Ok(_) => self.record_success(id),
+                Err(e) => self.record_failure(id, &e.to_string()),
+            }
+        }
+        outcomes
     }
 }
 
@@ -1203,5 +1463,349 @@ mod tests {
         assert_eq!(h.consecutive_failures, 0);
         assert!(h.open_until.is_none());
         assert!(h.last_error.is_none());
+    }
+
+    // ---------------------------------------------------------------- 派发 seam（#1031 第 1 片）
+
+    /// 造一个**独立 id** 的静态描述符（测试里多个 probe 需要互不相同的
+    /// registry 健康键，不能共用同一个 descriptor）。测试二进制短命，泄漏可接受。
+    fn probe_descriptor(id: &str) -> &'static SourceDescriptor {
+        Box::leak(Box::new(SourceDescriptor {
+            id: Box::leak(id.to_string().into_boxed_str()),
+            name: "Probe",
+            kind: SourceKind::Metadata,
+            requires_key: false,
+            rate_per_sec: 0.0,
+            homepage: "https://example.invalid",
+        }))
+    }
+
+    /// 可控 probe：独立 id、可开关、可返回成功/失败，`calls` 共享计数出网次数。
+    #[derive(Clone)]
+    struct ProbeSource {
+        descriptor: &'static SourceDescriptor,
+        enabled: bool,
+        calls: Arc<AtomicUsize>,
+        fail: bool,
+    }
+
+    impl ProbeSource {
+        fn new(id: &str, enabled: bool, fail: bool, calls: Arc<AtomicUsize>) -> Self {
+            Self {
+                descriptor: probe_descriptor(id),
+                enabled,
+                calls,
+                fail,
+            }
+        }
+    }
+
+    impl MetadataSource for ProbeSource {
+        fn descriptor(&self) -> &'static SourceDescriptor {
+            self.descriptor
+        }
+
+        fn state(&self) -> SourceState {
+            if self.enabled {
+                SourceState::Enabled
+            } else {
+                SourceState::DefaultOff
+            }
+        }
+
+        fn enabled(&self) -> bool {
+            self.enabled
+        }
+
+        fn search(&self, _q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail {
+                return Err(SourceError::Unavailable("probe 故意失败".to_string()));
+            }
+            Ok(vec![SourceCandidate {
+                source_id: self.descriptor.id.to_string(),
+                external_id: "probe-1".to_string(),
+                title: Some("Probe".to_string()),
+                artist: None,
+                album: None,
+                year: None,
+                track_count: None,
+                duration_sec: None,
+                isrc: None,
+                cover_urls: Vec::new(),
+                score_hint: 0.0,
+                raw: serde_json::Value::Null,
+            }])
+        }
+    }
+
+    /// a. 只派发 enabled 源：disabled/default_off 源零请求。
+    #[test]
+    fn search_all_dispatches_only_enabled_sources() {
+        let mut reg = SourceRegistry::new();
+        let enabled_calls = Arc::new(AtomicUsize::new(0));
+        let disabled_calls = Arc::new(AtomicUsize::new(0));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-enabled",
+            true,
+            false,
+            enabled_calls.clone(),
+        )));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-disabled",
+            false,
+            false,
+            disabled_calls.clone(),
+        )));
+
+        let q = SearchQuery {
+            title: "probe".into(),
+            ..Default::default()
+        };
+        let out = reg.search_all(&q, &[]);
+        assert_eq!(
+            enabled_calls.load(Ordering::SeqCst),
+            1,
+            "enabled 源必须被派发"
+        );
+        assert_eq!(
+            disabled_calls.load(Ordering::SeqCst),
+            0,
+            "disabled 源必须零请求"
+        );
+        assert_eq!(out.len(), 1, "只有已派发的源进入结果");
+        assert_eq!(out[0].0, "probe-enabled");
+        assert!(out[0].1.is_ok());
+    }
+
+    /// b. 熔断（Degraded）中的源被跳过，其余源仍派发。
+    #[test]
+    fn search_all_skips_circuit_broken_sources() {
+        let mut reg = SourceRegistry::new();
+        let broken_calls = Arc::new(AtomicUsize::new(0));
+        let healthy_calls = Arc::new(AtomicUsize::new(0));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-broken",
+            true,
+            false,
+            broken_calls.clone(),
+        )));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-healthy",
+            true,
+            false,
+            healthy_calls.clone(),
+        )));
+
+        // 连续 5 次失败把 probe-broken 打到熔断。
+        for _ in 0..FAILURE_THRESHOLD {
+            reg.record_failure("probe-broken", "boom");
+        }
+        assert_eq!(reg.health_of("probe-broken"), HealthState::Degraded);
+
+        let q = SearchQuery {
+            title: "probe".into(),
+            ..Default::default()
+        };
+        let out = reg.search_all(&q, &[]);
+        assert_eq!(
+            broken_calls.load(Ordering::SeqCst),
+            0,
+            "熔断中的源必须被跳过"
+        );
+        assert_eq!(healthy_calls.load(Ordering::SeqCst), 1, "未熔断的源仍派发");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, "probe-healthy");
+    }
+
+    /// c. 派发记录健康：成功清零失败数；失败累积到阈值熔断。
+    #[test]
+    fn search_all_records_success_and_failure() {
+        let mut reg = SourceRegistry::new();
+        let ok_calls = Arc::new(AtomicUsize::new(0));
+        let err_calls = Arc::new(AtomicUsize::new(0));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-ok",
+            true,
+            false,
+            ok_calls.clone(),
+        )));
+        reg.register(Box::new(ProbeSource::new(
+            "probe-err",
+            true,
+            true,
+            err_calls.clone(),
+        )));
+
+        // 先累积 4 次失败（还差 1 次到阈值）。
+        for _ in 0..(FAILURE_THRESHOLD - 1) {
+            reg.record_failure("probe-err", "prev");
+        }
+
+        let q = SearchQuery {
+            title: "probe".into(),
+            ..Default::default()
+        };
+        let out = reg.search_all(&q, &[]);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().any(|(id, r)| id == "probe-ok" && r.is_ok()));
+        assert!(out.iter().any(|(id, r)| id == "probe-err" && r.is_err()));
+
+        // probe-ok 成功 → 失败数清零、健康。
+        assert_eq!(reg.health_of("probe-ok"), HealthState::Healthy);
+        assert_eq!(
+            reg.health_snapshot("probe-ok")
+                .unwrap()
+                .consecutive_failures,
+            0
+        );
+        assert!(
+            reg.health_snapshot("probe-ok")
+                .unwrap()
+                .last_error
+                .is_none()
+        );
+        // probe-err 第 5 次失败 → 熔断。
+        assert_eq!(reg.health_of("probe-err"), HealthState::Degraded);
+        assert_eq!(
+            reg.health_snapshot("probe-err")
+                .unwrap()
+                .consecutive_failures,
+            FAILURE_THRESHOLD
+        );
+    }
+
+    /// d. 派发顺序 = 注册顺序（确定性）。
+    #[test]
+    fn search_all_follows_registration_order() {
+        let mut reg = SourceRegistry::new();
+        let c1 = Arc::new(AtomicUsize::new(0));
+        let c2 = Arc::new(AtomicUsize::new(0));
+        reg.register(Box::new(ProbeSource::new("probe-first", true, false, c1)));
+        reg.register(Box::new(ProbeSource::new("probe-second", true, false, c2)));
+
+        let q = SearchQuery {
+            title: "probe".into(),
+            ..Default::default()
+        };
+        let out = reg.search_all(&q, &[]);
+        let ids: Vec<&str> = out.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["probe-first", "probe-second"],
+            "必须按注册顺序确定性派发"
+        );
+    }
+
+    // ---------------------------------------------------------------- QQ / 网易云适配器（#1031 第 2 片）
+
+    /// QQ 适配器：假客户端命中后把 TrackHit 映射成统一候选。
+    #[test]
+    fn qq_adapter_maps_candidates() {
+        let body = r#"{"code":0,"data":{"song":{"list":[
+            {"songname":"Abbey Road","songmid":"qq-1","albumname":"Abbey Road",
+             "interval":223,"pubtime":1969,"singer":[{"name":"The Beatles"}]}]}}}"#;
+        // 唯一 term，避免命中进程级共享缓存。
+        let q = SearchQuery {
+            title: "QQAdapterProbe".into(),
+            artist: Some("ProbeArtist".into()),
+            ..Default::default()
+        };
+        let url = "https://qq.test/soso/fcgi-bin/client_search_cp?w=QQAdapterProbe+ProbeArtist&format=json&n=8&cr=1&t=0";
+        let url = url.to_string();
+        let body = body.to_string();
+        let src = QQSource::with_factory(move || {
+            let mut c = FakeClient::new();
+            c.responses.insert(url.clone(), body.clone());
+            Box::new(c)
+        })
+        .with_base("https://qq.test".to_string());
+
+        let cands = src.search(&q).expect("搜索失败");
+        assert_eq!(cands.len(), 1);
+        let c = &cands[0];
+        assert_eq!(c.source_id, "qq");
+        assert_eq!(c.external_id, "qq-1");
+        assert_eq!(c.title.as_deref(), Some("Abbey Road"));
+        assert_eq!(c.artist.as_deref(), Some("The Beatles"));
+        assert_eq!(c.album.as_deref(), Some("Abbey Road"));
+        assert_eq!(c.year, Some(1969));
+    }
+
+    /// 网易云适配器：假客户端命中后把 NetEaseHit 映射成统一候选。
+    #[test]
+    fn netease_adapter_maps_candidates() {
+        let body = r#"{"result":{"songs":[
+            {"name":"光辉岁月","id":1,"duration":302000,
+             "artists":[{"name":"Beyond"}],"album":{"name":"命运派对","id":11}}]}}"#;
+        let q = SearchQuery {
+            title: "NetEaseAdapterProbe".into(),
+            artist: Some("ProbeArtist".into()),
+            ..Default::default()
+        };
+        let url = "https://netease.test/api/search/get/web?s=NetEaseAdapterProbe+ProbeArtist&type=1&limit=8";
+        let url = url.to_string();
+        let body = body.to_string();
+        let src = NetEaseSource::with_factory(move || {
+            let mut c = FakeClient::new();
+            c.responses.insert(url.clone(), body.clone());
+            Box::new(c)
+        })
+        .with_base("https://netease.test".to_string());
+
+        let cands = src.search(&q).expect("搜索失败");
+        assert_eq!(cands.len(), 1);
+        let c = &cands[0];
+        assert_eq!(c.source_id, "netease");
+        assert_eq!(c.external_id, "1");
+        assert_eq!(c.title.as_deref(), Some("光辉岁月"));
+        assert_eq!(c.artist.as_deref(), Some("Beyond"));
+        assert_eq!(c.album.as_deref(), Some("命运派对"));
+        assert_eq!(c.year, None, "网易云搜索不返回年份");
+    }
+
+    /// 关闭态：适配器如实报 Disabled（供 registry 派发时跳过）。
+    #[test]
+    fn qq_adapter_disabled_reports_disabled_state() {
+        let src = QQSource::with_factory(|| Box::new(FakeClient::new())).with_enabled(false);
+        assert_eq!(src.state(), SourceState::Disabled);
+        assert!(!src.enabled());
+        let on = QQSource::with_factory(|| Box::new(FakeClient::new()));
+        assert_eq!(on.state(), SourceState::Enabled);
+        assert!(on.enabled());
+    }
+
+    /// term 构造与生产 `matcher::search_text_against` 逐字一致。
+    #[test]
+    fn term_from_query_builds_title_space_artist() {
+        let q = SearchQuery {
+            title: "稻香".into(),
+            artist: Some("周杰伦".into()),
+            ..Default::default()
+        };
+        assert_eq!(term_from_query(&q), "稻香 周杰伦");
+        let no_artist = SearchQuery {
+            title: "稻香".into(),
+            artist: None,
+            ..Default::default()
+        };
+        assert_eq!(term_from_query(&no_artist), "稻香");
+        let empty_artist = SearchQuery {
+            title: "稻香".into(),
+            artist: Some("   ".into()),
+            ..Default::default()
+        };
+        assert_eq!(term_from_query(&empty_artist), "稻香");
+    }
+
+    /// 多艺术家用 ` & ` 连接（与 `matcher::push_hit` 显示约定一致）。
+    #[test]
+    fn joined_artists_uses_ampersand() {
+        assert_eq!(
+            joined_artists(&["甲".into(), "乙".into()]),
+            Some("甲 & 乙".to_string())
+        );
+        assert_eq!(joined_artists(&[]), None);
+        assert_eq!(joined_artists(&["".into(), "   ".into()]), None);
     }
 }

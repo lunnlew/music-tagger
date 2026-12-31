@@ -174,6 +174,7 @@ pub fn recognize(
     min_score: f64,
     min_margin: f64,
 ) -> Recognition {
+    let local_has_artist = crate::score::has_artist(local);
     let mut ranked: Vec<Scored> = Vec::with_capacity(candidates.len());
     let mut rejected = 0usize;
     for (index, cand) in candidates.iter().enumerate() {
@@ -187,6 +188,12 @@ pub fn recognize(
             continue;
         }
         let (score, breakdown) = score_pair(local, cand, w);
+        // 设计 §3.3 硬规则：清单没写歌手 → 分数封顶 0.69，不自动采纳。
+        let score = if local_has_artist {
+            score
+        } else {
+            score.min(crate::score::MAX_AUTO_SCORE_WITHOUT_ARTIST)
+        };
         ranked.push(Scored {
             index,
             score,
@@ -198,7 +205,7 @@ pub fn recognize(
     let scores: Vec<f32> = ranked.iter().map(|s| s.score).collect();
     let pick = pick_by_margin(&scores, min_score, min_margin);
 
-    if rejected > 0 {
+    if rejected > 0 || !local_has_artist {
         return Recognition {
             ranked,
             best: None,
@@ -248,6 +255,34 @@ mod tests {
             album_artist: None,
             disc_no: None,
         }
+    }
+
+    /// 设计 §3.3 硬规则：本地清单没写歌手 → 逐曲 `recognize` 也不得自动采纳。
+    /// `mt-server::matcher` 与 `routes::scrape` 都走这条路径，封顶必须在 mt-core 判定层。
+    #[test]
+    fn artistless_local_manifest_never_auto_adopts_track() {
+        let l = TrackMeta {
+            artist: None,
+            album_artist: None,
+            ..local()
+        };
+        let cands = vec![cand("晴天", "周杰伦")];
+        let r = recognize(&l, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
+        assert_eq!(r.best, None, "无歌手时不得自动采纳");
+        assert!(r.ambiguous, "应转人工复核");
+        assert!(
+            r.ranked[0].score <= crate::score::MAX_AUTO_SCORE_WITHOUT_ARTIST,
+            "逐曲分必须封顶 0.69，实际 {}",
+            r.ranked[0].score
+        );
+        // album_artist 回退算「有歌手」，正常 auto。
+        let l2 = TrackMeta {
+            album_artist: Some("周杰伦".into()),
+            ..l
+        };
+        let r2 = recognize(&l2, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
+        assert_eq!(r2.best, Some(0));
+        assert!(!r2.ambiguous);
     }
 
     #[test]
@@ -369,6 +404,7 @@ mod tests {
     }
 
     /// 空串是「没有值」，不是「一个空的值」：不能按 0 分惩罚，也不能进分母。
+    /// 但清单因此没有歌手信息 ⇒ 设计 §3.3 硬规则生效：总分封顶 0.69、不自动采纳。
     #[test]
     fn empty_string_counts_as_missing() {
         let mut l = local();
@@ -379,7 +415,12 @@ mod tests {
             r.ranked[0].breakdown.artist, 0.5,
             "空串按缺值处理：中性 0.5"
         );
-        assert!(r.ranked[0].score > 0.9, "score={}", r.ranked[0].score);
+        assert_eq!(
+            r.ranked[0].score,
+            crate::score::MAX_AUTO_SCORE_WITHOUT_ARTIST,
+            "清单没写歌手 → 封顶 0.69"
+        );
+        assert_eq!(r.best, None, "清单没写歌手 → 不自动采纳");
     }
 
     /// 同名不同版不该并列判歧义：现场版应明显低于录音室版。

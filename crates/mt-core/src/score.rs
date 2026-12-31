@@ -86,6 +86,18 @@ impl Default for ScoreBreakdown {
     }
 }
 
+/// 本地清单没写歌手时的分数封顶（设计 §3.3，对齐 LenoMusic 69 分档 / 0.69）。
+///
+/// 缺歌手时 artist 维按「未知」不参与归一化，一个歌手完全不对的候选也能拿满配；
+/// 因此必须在判定层硬封顶：**不自动采纳，最高 Review**（0.69 ≥ MIN_REVIEW 0.50，
+/// 且 < MIN_AUTO 0.80，即使把 min_auto 调低也不放行）。
+pub const MAX_AUTO_SCORE_WITHOUT_ARTIST: f32 = 0.69;
+
+/// 本地清单是否写了歌手（track artist 优先，缺失时回退 album_artist；纯空白算没写）。
+pub fn has_artist(m: &TrackMeta) -> bool {
+    artist_text(m).is_some()
+}
+
 /// 艺术家维度的取值：优先 track artist，缺失时回退 album_artist。
 fn artist_text(m: &TrackMeta) -> Option<&str> {
     track_artist_text(m).or_else(|| album_artist_text(m))

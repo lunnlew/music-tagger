@@ -2,6 +2,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 pub mod eval;
+pub mod fusion_calib;
 pub mod golden;
 pub mod replay;
 pub mod report;
@@ -9,6 +10,11 @@ pub mod shadow;
 pub mod thresholds;
 
 pub use eval::{GateReport, ScanRow, candidates_for, evaluate, run_gate, scan};
+pub use fusion_calib::{
+    FusionCurrent, FusionDistribution, FusionFixture, FusionItem, ProposalSummary,
+    SCHEMA as FUSION_SCHEMA, ThresholdComparison, decision_from_confidence, fusion_verdict,
+    load_fusion_dir, summarize,
+};
 pub use golden::{GoldenAlbum, is_holdout_id, to_local_meta};
 pub use replay::{
     CandidateAlbum, CandidateScore, Confusion, Counts, FIELD_NAMES, FieldDiff, FieldF1Stats,
@@ -69,6 +75,10 @@ mod tests {
         assert_eq!(rep.thresholds.min_auto, thresholds::MIN_AUTO);
         assert_eq!(rep.thresholds.min_review, thresholds::MIN_REVIEW);
         assert_eq!(rep.thresholds.margin, thresholds::MARGIN);
+        assert!(
+            rep.fusion.is_none(),
+            "既有 61 张夹具没有 fusion 数据，报告不得新增该键（schema 向后兼容）"
+        );
     }
 
     #[test]

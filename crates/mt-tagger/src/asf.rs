@@ -71,7 +71,9 @@ fn u64le(b: &[u8], at: usize) -> Option<u64> {
 /// UTF-16LE → String（去掉结尾的 NUL，忽略非法码位）。
 fn utf16(s: &[u8]) -> String {
     let units: Vec<u16> = s
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .take_while(|u| *u != 0)
         .collect();
