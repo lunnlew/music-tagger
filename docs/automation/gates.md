@@ -1,35 +1,38 @@
-# 合并门禁（全本机，无 CI）
+# 合并门禁（CI 为主，本机只补 CI 覆盖不到的部分）
 
-> 私有库没有 Actions 额度，门禁全部在本机跑。**门禁必须快、必须可靠、必须有机械判定。**
+> 仓库已改为公有库，GitHub Actions 额度不受限。CI 在 PR 和 push to main 时自动跑快门禁
+> （`gate-fast` + `gate-full`，见 `.github/workflows/ci.yml`），是**主要验证源**。
+> 本机只跑 CI 覆盖不到的两件事：e2e 本机验证、变异证明。**门禁必须快、必须可靠、必须有机械判定。**
 
-## 0. 一条原则：同一份代码，同一项检查只验一次
+## 0. 一条原则：CI 是主要验证源，本机只跑 CI 覆盖不到的
 
 这是本文件的第一原则，其余规则都在它之下。
 
-**为什么**（2026-12-06 实测，39 个 done 轮的账本统计）：
+CI 已经覆盖的检查（fmt / workflow-lint / versions / deny / clippy / test-linux / eval-gate / web），
+**本机不再重复跑**。本机只保留：
 
-| 检查 | 平均/轮 | 最高/轮 | 单次耗时 |
-|---|---|---|---|
-| `gate.sh` | 1.2 | **3** | ~51s |
-| `ctest` | 0.4 | 2 | 2–5 min |
-| `npm test` | 0.7 | 3 | ~40s |
-| Playwright e2e | 1.8 | **16** | 1–3 min |
+| 本机要做 | 为什么 CI 不做 |
+|---|---|
+| e2e 本机验证（真实服务端 + 桌面端） | CI 的 `web-e2e` 只在 tag / 手动 full 时跑，PR 阶段不跑 |
+| 变异证明（`verify-change.ps1` / 手工变异） | CI 只验"绿"，不验"测试能不能红" |
 
-一个任务会把同一套检查跑 5 遍：写码后、每个变异各一遍、rebase 后、PR 前验证、合并后复验。
-而 **squash merge 与 rebase 都不改自己 diff 的内容** —— 重复跑的信息增量为零。
-
-**机制**：所有门禁命令一律包一层 `scripts\gate-cache.ps1`。它以
-`(commit sha, 检查名, 工作树是否干净, target 卷)` 为键缓存结果；命中就直接返回，
-不重跑。工作树有未提交改动时**拒绝缓存**（sha 相同但内容不同，缓存会骗人）。
+**缓存**：本机 e2e 与变异证明仍走 `scripts\gate-cache.ps1`，按
+`(commit sha, 检查名, 工作树是否干净, target 卷)` 缓存，命中就直接返回。
+工作树有未提交改动时**拒绝缓存**（sha 相同但内容不同，缓存会骗人）。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
-  -Action run -Name gate -Volume mt-target-<slug> -Command "<docker run 形式，见 §2①>"
+  -Action run -Name <检查名> -Volume mt-target-<slug> -Command "<命令>"
 ```
 
 要绕开缓存重跑（怀疑缓存骗人时）：`-Action clear` 清掉，或先 `git commit` 换 sha。
 
-## 1. 预检：先确认 Docker 能用
+**脚本保留备用**：`gate-cache.ps1`、`ctest.ps1`、`verify-change.ps1`、`merge-guard.ps1`
+仍然保留，CI 覆盖不到或需要本机复现时直接用。
+
+## 1. 预检：需要本机跑 Docker 时先确认 Docker 能用
+
+只在要跑本机 e2e / 变异证明时才需要：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\preflight-docker.ps1
@@ -41,54 +44,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\preflight-docker.ps1
 
 预检只在**开轮**做一次，不要每个命令前都做。
 
-## 2. 四道门禁
+## 2. 两道门禁
 
-### ① 编译与静态检查
+### a) CI 门禁（自动）
 
-`gate.sh` **必须在 rust 容器里跑** —— 本机没有 `sh`/`bash`（只有 WSL 的 `bash`，里面没装 cargo），
-所以 `sh scripts/gate.sh` 这条老写法从来就跑不通（2026-12-07 实测：`sh` 不存在 → 报错）。
-正确形式：
+PR 触发，全部由 `.github/workflows/ci.yml` 自动跑：
 
-```powershell
-# 长命令写进文件再用 -CommandFile，避开命令行引号解析
-# （未闭合引号在命令行层会被吃掉、变成合法命令；走文件则原样保留）
-Set-Content -LiteralPath .gate-cmd.txt -Encoding utf8 -Value @"
-docker run --rm -v `"$PWD:/app`" -v mt-cargo-reg:/usr/local/cargo/registry -v mt-rustup:/usr/local/rustup -v mt-target-<slug>:/target -e CARGO_TARGET_DIR=/target -w /app rust:1.96 sh scripts/gate.sh
-"@
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
-  -Action run -Name gate -Volume mt-target-<slug> -CommandFile .gate-cmd.txt
-```
+- **gate-fast**：`fmt`、`workflow-lint`、`versions`、`deny`
+- **gate-full**：`clippy`、`test-linux`、`eval-gate`、`web`（`npm test` + `npm run build`）
 
-必须输出 `FMT_APPLIED`（或 `FMT_SKIPPED`）+ `CLIPPY_OK` + `WORKSPACE_CLIPPY_OK`。
-`gate.sh` 要求挂 `-v mt-rustup:/usr/local/rustup`，否则会假红。
+**CI 全绿即可合并**，本机不再手动重跑这些检查。
 
-> **卷名必须与实际用的卷一致**。`-Volume` 与命令里的 `-v ...:/target` 是同一个卷，
-> 换卷要同时改两处，否则缓存会把 A 卷的结论复用到 B 卷（暖卷假红是已知坑）。
+### b) 变异证明（本机，仅对有新增测试的改动）
 
-### ② 测试
-
-```powershell
-# 只跑受影响的 crate，不是全量。全量留给巡检。
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
-  -Action run -Name ctest-<crate> -Volume mt-target-<slug> `
-  -Command "powershell -File scripts/ctest.ps1 <crate> -TargetVolume mt-target-<slug>"
-
-# web
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
-  -Action run -Name lint -Command "cd web; npm run lint"
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
-  -Action run -Name npm-test -Command "cd web; npm test"
-```
-
-- **受影响的 crate 怎么定**：看 `git diff --name-only` 落在哪些 `crates/*`。
-  改动只碰 `crates/mt-core` 就只跑 `mt-core`；`mt-server` 依赖 `mt-core`，改了前者就跑后者。
-- `ctest.ps1 -Proj <worktree> -TargetVolume mt-target-<slug>`，每棵 worktree 独立卷。
-  **卷名必须进缓存键**（脚本已带 `-Volume`），暖卷与冷卷的结果不可互换。
-- **暖卷会假红**：同一卷直跑曾出现 `453/3/1`，clean 后 `456/0/1`。
-  先 `cargo clean -p <crate>` 再跑；仍异常就换新卷重跑，别硬改代码。
-- `npm run lint` 是第一道结构约束（ESLint，见 `testing.md` §2），必须 0 error。
-
-### ③ 证据：测试真的能红
+只有改动**新增了测试**时，才需要证明这些测试真的能红。**不再每个 PR 必跑。**
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-change.ps1 `
@@ -118,10 +87,28 @@ Rust 测试内联在生产文件里搬不动，宿主也没装 `cargo-mutants`�
 > （编辑工具会悄悄去掉 BOM，PS 5.1 按 ANSI 读中文注释会解析失败）。
 > 校验：`[void][System.Management.Automation.Language.Parser]::ParseFile($p,[ref]$null,[ref]$err)`
 
-### ④ 独立验证
+### 独立验证子代理（可选）
 
-PR 前由 `subagent`（全新上下文）按 [`verification.md`](./verification.md) 给判决。
-`PASS` 或 `PASS_WITH_RESIDUALS` 即可开 PR。最多 3 轮。
+不再是必经步骤。只有**行为变更类改动**（改了写入闸门、安全阀、评估门禁等）才按需跑，
+见 [`verification.md`](./verification.md)。
+
+### 本机 e2e 验证（CI 不覆盖）
+
+桌面端 / e2e 改动按 `docs/verification/installed-app-e2e-nas.md` 在本机走一遍；
+需要时用 `ctest.ps1` 跑受影响 crate，命令包 `gate-cache.ps1`。
+
+```powershell
+# 只跑受影响的 crate，不是全量。全量留给巡检。
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
+  -Action run -Name ctest-<crate> -Volume mt-target-<slug> `
+  -Command "powershell -File scripts/ctest.ps1 <crate> -TargetVolume mt-target-<slug>"
+```
+
+- **受影响的 crate 怎么定**：看 `git diff --name-only` 落在哪些 `crates/*`。
+- `ctest.ps1 -Proj <worktree> -TargetVolume mt-target-<slug>`，每棵 worktree 独立卷。
+  **卷名必须进缓存键**（脚本已带 `-Volume`），暖卷与冷卷的结果不可互换。
+- **暖卷会假红**：同一卷直跑曾出现 `453/3/1`，clean 后 `456/0/1`。
+  先 `cargo clean -p <crate>` 再跑；仍异常就换新卷重跑，别硬改代码。
 
 ## 2.1 按档降级（`policy:band_degraded:*`）的覆盖面
 
@@ -201,16 +188,16 @@ PR 前由 `subagent`（全新上下文）按 [`verification.md`](./verification.
 它的 holdout auto 只有 9 条，下界 ≈ 0.70（< 0.95，全对也需 ≥ 73 条 holdout auto）。
 这是「没有正向证据就不放行」的结果，不是 bug；真要放行 v2 得先有更大的 holdout 夹具。
 
-## 3. 四道缺一不合并
+## 3. CI 全绿 + merge-guard 通过即可合并
 
 | 门禁 | 判定 | 谁跑 |
 |---|---|---|
-| ① gate.sh | 三个 OK 标记齐全 | worker / coordinator |
-| ② ctest + eslint + npm test | 全部 exit 0 | worker |
-| ③ verify-change | `parentRed=true` 且 `parentRedKind=assertion`；Rust 侧手工变异 | coordinator |
-| ④ 全新会话验证 | 判决 `PASS` 或 `PASS_WITH_RESIDUALS` | coordinator 调 subagent |
+| ① CI（gate-fast + gate-full） | 全部 job 绿 | GitHub Actions 自动 |
+| ② 变异证明（有新增测试时） | `parentRed=true` 且 `parentRedKind=assertion`；Rust 侧手工变异 | worker / coordinator |
+| ③ merge-guard | exit 0 | coordinator |
 
-任何一道不绿，就不合并、不开 PR。**不许"先合并后补"。**
+**CI 全绿 + `merge-guard.ps1` 通过即可合并。** 有新增测试的改动必须补上 ②。
+**不许"先合并后补"。**
 
 ### 3.1 合并前的机械拦截：`merge-guard.ps1`
 
@@ -247,44 +234,29 @@ GitHub 关的是对方仓库的单，本仓恰好同号也不该拒绝合并。
 - 自测：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\merge-guard.test.ps1`
   （离线夹具，不碰真实 issue）。
 
-## 4. rebase 后重验什么（不是全量重跑）
+## 4. rebase 后重验：CI 会自动重跑
 
 并行任务合并前若 `origin/main` 已推进，必须 rebase（README §12.1）。
-**rebase 只换 base，不改自己的 diff**，所以：
+rebase 后 push 到 PR 分支，**CI 会自动重新跑全套门禁**，本机不再手动重跑。
 
-| 要不要重跑 | 项 | 理由 |
-|---|---|---|
-| **不用** | `gate.sh`、`npm run lint` | 只依赖自己的源码；rebase 不改它 |
-| **不用** | 全套 `npm test` | 同上 |
-| **要** | `ctest` 受影响 crate | 代码要跟新 base 的依赖/接口一起编译 |
-| **要** | 该切片的 e2e spec（1–2 条） | 它跑的是真实服务端，base 变了行为可能变 |
+本机只在需要时补跑 CI 不覆盖的那部分（e2e spec / 变异证明）。
 
-重跑仍然走 `gate-cache.ps1`：rebase 产生新 sha，缓存自然失效，只跑该跑的那几项。
-**写报告时明确写"rebase 后重跑了 X、Y"，不要写"重跑四道门禁"** —— 后者会诱导下轮也全量重跑。
+## 5. 合并后复验：CI 在 push to main 时已自动跑
 
-## 5. 合并后复验：只验「合并有没有打架」
-
-squash merge **不改 diff 内容**，PR 前已经验过。所以合并后**不重跑测试套件**，只做：
+squash merge 后，**push to main 会自动触发 CI（gate-fast + gate-full）**，本机不再手动复验。
+只需确认合并落到了 main：
 
 ```powershell
 gh pr view <n> --json state,mergedAt,mergeCommit
 git fetch; git merge-base --is-ancestor <mergeCommit> origin/main
 ```
 
-1. 合并在 `origin/main` 上（`is-ancestor` 返回 0）；
-2. 在合并后的 `origin/main` 上跑一次 `gate.sh`（走缓存；新 sha 会真跑一次，约 51s）；
-3. 改动涉及 Rust crate 的，跑一次该 crate 的 `ctest`。
-
-**不跑**：全套 `npm test`、整套 e2e、其它无关 crate。
-失败 → 立即开 `bug` issue 并标记 blocker。
-
-> 这一档降级的理由：合并后复验的目的是发现「合并动作本身引入的冲突」，
-> 而 squash merge 的冲突会直接让 merge 失败，不会静默产生坏代码。
-> 反复全量重跑买到的是"今天也很健康"，那个由巡检负责。
+CI 在 main 上红 → 立即开 `bug` issue 并标记 blocker。
 
 ## 6. 巡检跑什么
 
-巡检（每 2 小时）跑**全量**，用来发现"局部改动带坏了别处"。这是**唯一**跑全量的地方：
+CI 已覆盖日常验证（PR 与 push to main 都自动跑）。巡检改为**低频（如每天一次）全量**，
+用来发现"局部改动带坏了别处"：
 
 ```powershell
 foreach ($c in @('mt-core','mt-db','mt-scan','mt-tagger','mt-sources','mt-server','mt-eval')) {

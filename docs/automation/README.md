@@ -14,7 +14,9 @@
 
 **未授权**：部署、触碰写入闸门、任何不可回退或可能丢数据的操作。
 
-**不使用 GitHub CI**（私有库无 Actions 额度）。门禁全部在本机，见 `gates.md`。
+**使用 GitHub CI**（公有库，Actions 额度不受限）。CI 在 PR 和 push to main 时自动跑快门禁
+（`gate-fast` + `gate-full`，见 `.github/workflows/ci.yml`），是主要验证源；本机只跑 CI 覆盖不到的
+e2e 本机验证与变异证明，见 `gates.md`。
 
 ## 2. 禁区（不读不写不提交）
 
