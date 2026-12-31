@@ -42,10 +42,6 @@ env:
   CARGO_INCREMENTAL: 0
   # 依赖必须锁在 Cargo.lock 上：CI 里不允许悄悄重解析
   CARGO_NET_RETRY: 3
-  # tag push 或手动 full：跑全量（含重活）
-  IS_FULL: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') || github.event.inputs.scope == 'full' }}
-  # 手动 dispatch 选 quick：只跑 gate-fast
-  IS_QUICK: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.scope == 'quick' }}
 
 jobs:
   # ——— gate-fast：纯检查不编译，所有触发器都跑，< 1 分钟出结论 ———
@@ -114,7 +110,7 @@ jobs:
   # ——— gate-full：需要编译/构建，PR/push/main/tag/full 跑，quick 不跑 ———
 
   clippy:
-    if: ${{ !env.IS_QUICK }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.scope == 'quick') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -128,7 +124,7 @@ jobs:
       - run: cargo clippy --locked --workspace --exclude mt-app --all-targets -- -D warnings -D clippy::unwrap_used
 
   test-linux:
-    if: ${{ !env.IS_QUICK }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.scope == 'quick') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -139,7 +135,7 @@ jobs:
       - run: cargo test --locked --workspace --exclude mt-app
 
   eval-gate:
-    if: ${{ !env.IS_QUICK }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.scope == 'quick') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -166,7 +162,7 @@ jobs:
             target/eval/replay-gate-track.md
 
   web:
-    if: ${{ !env.IS_QUICK }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.scope == 'quick') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -188,7 +184,7 @@ jobs:
 
   # 跨平台测试：ubuntu 已在 test-linux 覆盖，这里只补另外两端
   test-cross:
-    if: ${{ env.IS_FULL }}
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || github.event.inputs.scope == 'full' }}
     needs: [fmt, clippy]
     strategy:
       fail-fast: false
@@ -204,7 +200,7 @@ jobs:
       - run: cargo test --locked --workspace --exclude mt-app
 
   tauri-linux:
-    if: ${{ env.IS_FULL }}
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || github.event.inputs.scope == 'full' }}
     needs: [fmt, clippy]
     runs-on: ubuntu-latest
     steps:
@@ -227,7 +223,7 @@ jobs:
   # 统一界面测试：Playwright Test + 操作线覆盖门禁（#138）。
   # 只在发版 / 手动 full 时跑（耗时），与 docker job 并行。
   web-e2e:
-    if: ${{ env.IS_FULL }}
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || github.event.inputs.scope == 'full' }}
     needs: [web]
     runs-on: ubuntu-latest
     steps:
@@ -301,7 +297,7 @@ jobs:
           if-no-files-found: warn
 
   docker:
-    if: ${{ env.IS_FULL }}
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || github.event.inputs.scope == 'full' }}
     needs: [clippy, eval-gate]
     runs-on: ubuntu-latest
     steps:
