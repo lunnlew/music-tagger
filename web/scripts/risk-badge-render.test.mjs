@@ -40,16 +40,17 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { QueueBar } = await import("../src/features/library/QueueBar.tsx");
 const { ReviewRow } = await import("../src/features/review/ReviewPage.tsx");
 const { riskText } = await import("../src/features/review/riskText.ts");
+const { reasonLabel } = await import("../src/features/review/reasonLabel.ts");
 
-/** 一个能喂给两个组件的待复核项（risk 由测试传入）。 */
-function makeItem(risk) {
+/** 一个能喂给两个组件的待复核项（risk / reason 由测试传入）。 */
+function makeItem(risk, reason) {
   return {
     track_id: 7,
     score: 0.8,
     risk,
+    reason,
     current: { title: "某曲目", artist: "某艺术家", album: "某专辑" },
     proposals: [],
-    reason: null,
   };
 }
 
@@ -108,11 +109,30 @@ async function flush() {
   });
 }
 
+/**
+ * 轮询等待某个 testid 的元素出现（react-query 的异步 fetch 可能需要多个
+ * microtask/tick 才落地；一次性 setTimeout(0) 会偶发过早返回，造成 flaky）。
+ * 带超时，避免等待卡死。
+ */
+async function waitForTestId(container, testId, timeoutMs = 2000) {
+  const start = Date.now();
+  for (;;) {
+    const el = container.querySelector(`[data-testid="${testId}"]`);
+    if (el) return el;
+    if (Date.now() - start > timeoutMs) {
+      assert.fail(`等不到 data-testid="${testId}"（${timeoutMs}ms 超时）`);
+    }
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+  }
+}
+
 test("QueueBar 队列条徽标渲染 riskText(risk) 的文本", async () => {
   const risk = 0.42;
   mockFetch({
     "/api/scrape/proposals": {
-      items: [makeItem(risk)],
+      items: [makeItem(risk, null)],
       total: 1,
       limit: 100,
       offset: 0,
@@ -128,12 +148,41 @@ test("QueueBar 队列条徽标渲染 riskText(risk) 的文本", async () => {
     ),
   );
   await flush();
-  const badge = container.querySelector('[data-testid="queue-risk-value"]');
-  assert.ok(badge, "队列条应渲染出 queue-risk-value 徽标");
+  const badge = await waitForTestId(container, "queue-risk-value");
   assert.ok(
     badge.textContent.includes(riskText(risk)),
     `队列条徽标应包含 riskText(${risk})=${riskText(risk)}，实际渲染：${badge.textContent}`,
   );
+});
+
+test("QueueBar 队列条跳过原因徽标渲染 reasonLabel(reason) 的文本", async () => {
+  const reason = "policy:field_low_confidence:0.62<0.90";
+  mockFetch({
+    "/api/scrape/proposals": {
+      items: [makeItem(0.42, reason)],
+      total: 1,
+      limit: 100,
+      offset: 0,
+      has_more: false,
+    },
+    "/api/me": { ok: true, read_only: false, data_dir: "/tmp" },
+  });
+  const client = makeClient();
+  clients.push(client);
+  const { container } = render(
+    createElement(QueryClientProvider, { client },
+      createElement(QueueBar),
+    ),
+  );
+  await flush();
+  const badge = await waitForTestId(container, "review-queue-skip-reason");
+  const label = reasonLabel(reason, (k) => k);
+  assert.ok(
+    badge.textContent.includes(label),
+    `队列条原因徽标应包含 reasonLabel(${reason})=${label}，实际渲染：${badge.textContent}`,
+  );
+  // 内部门控码不得直接铺给用户（#727 R3）。
+  assert.ok(!badge.textContent.includes(reason), "内部门控码不得直接渲染给用户");
 });
 
 test("ReviewRow 复核页行徽标渲染 riskText(risk) 的文本", async () => {
@@ -165,7 +214,7 @@ test("ReviewRow 复核页行徽标渲染 riskText(risk) 的文本", async () => 
   const client = makeClient();
   clients.push(client);
   const props = {
-    item: makeItem(risk),
+    item: makeItem(risk, null),
     selected: false,
     checked: false,
     resolved: false,
@@ -183,11 +232,65 @@ test("ReviewRow 复核页行徽标渲染 riskText(risk) 的文本", async () => 
     ),
   );
   await flush();
-  const badge = container.querySelector('[data-testid="rv-risk-value"]');
-  assert.ok(badge, "复核行应渲染出 rv-risk-value 徽标");
+  const badge = await waitForTestId(container, "rv-risk-value");
   assert.ok(
     badge.textContent.includes(riskText(risk)),
     `复核行徽标应包含 riskText(${risk})=${riskText(risk)}，实际渲染：${badge.textContent}`,
+  );
+});
+
+test("ReviewRow 复核页行跳过原因徽标渲染 reasonLabel(reason) 的文本", async () => {
+  const reason = "policy:low_trust";
+  mockFetch({
+    "/api/tracks/7": {
+      track: {
+        id: 7,
+        library_id: 1,
+        rel_path: "dir/某曲目.flac",
+        title: "某曲目",
+        artist: "某艺术家",
+        album: "某专辑",
+        track_no: 1,
+        disc_no: 1,
+        year: 2024,
+        genre: null,
+        composer: null,
+        lyricist: null,
+        comment: null,
+        duration_sec: 200,
+        file_size: 1000,
+        status: "done",
+      },
+      tags: null,
+      versions: 0,
+    },
+  });
+  const client = makeClient();
+  clients.push(client);
+  const props = {
+    item: makeItem(0.42, reason),
+    selected: false,
+    checked: false,
+    resolved: false,
+    canAccept: true,
+    onOpen: () => {},
+    onToggle: () => {},
+    onAccept: () => {},
+    onSkip: () => {},
+    onRestore: () => {},
+    busy: false,
+  };
+  const { container } = render(
+    createElement(QueryClientProvider, { client },
+      createElement(ReviewRow, props),
+    ),
+  );
+  await flush();
+  const badge = await waitForTestId(container, "rv-skip-reason");
+  const label = reasonLabel(reason, (k) => k);
+  assert.ok(
+    badge.textContent.includes(label),
+    `复核行原因徽标应包含 reasonLabel(${reason})=${label}，实际渲染：${badge.textContent}`,
   );
 });
 
