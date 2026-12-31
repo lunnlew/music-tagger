@@ -13,7 +13,7 @@ mod discogssource;
 mod duplicates;
 mod encoding_scan;
 mod fingerprint;
-// 多源候选融合：纯函数，已写好单测，等 M1 的接线片把它接到 /api/match 上
+// 多源候选融合：纯函数实现在 mt-sources::fuse，这里只做 re-export
 mod config;
 #[allow(dead_code)]
 mod fuse;

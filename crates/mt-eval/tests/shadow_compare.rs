@@ -28,6 +28,8 @@ fn track(title: &str, dur: u32, no: u32) -> FixtureTrack {
 fn candidate(release_id: &str, tracks: Vec<FixtureTrack>) -> FixtureCandidate {
     FixtureCandidate {
         release_id: release_id.to_string(),
+        source_id: None,
+        external_id: None,
         title: Some("叶惠美".to_string()),
         artist: Some("周杰伦".to_string()),
         year: Some(2003),
@@ -61,6 +63,7 @@ fn album(
             release_id: expected_release.map(str::to_string),
             fields: None,
         },
+        fusion: None,
     }
 }
 
@@ -130,6 +133,8 @@ fn shadow_reports_divergence_between_engines() {
 fn shadow_counts_missing_pick_as_error() {
     let unrelated = FixtureCandidate {
         release_id: "r-unrelated".to_string(),
+        source_id: None,
+        external_id: None,
         title: Some("完全无关的专辑".to_string()),
         artist: Some("别人".to_string()),
         year: Some(1999),
@@ -161,6 +166,8 @@ fn shadow_counts_missing_pick_as_error() {
 fn shadow_counts_unwanted_pick_as_error() {
     let bootleg = FixtureCandidate {
         release_id: "r-bootleg".to_string(),
+        source_id: None,
+        external_id: None,
         title: Some("叶惠美 (Live)".to_string()),
         artist: Some("周杰伦".to_string()),
         year: Some(2003),

@@ -109,6 +109,7 @@ impl SampleAlbum {
                 release_id: self.expected.release_id.clone(),
                 fields: None,
             },
+            fusion: None,
         }
     }
 }

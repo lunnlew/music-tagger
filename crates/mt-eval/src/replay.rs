@@ -58,7 +58,7 @@ pub const REQUIRED_HARD_CASES: [&str; 8] = [
 ];
 
 /// 夹具里的一条曲目；缺省字段按所属层级继承。
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct FixtureTrack {
     #[serde(default)]
     pub title: Option<String>,
@@ -77,9 +77,16 @@ pub struct FixtureTrack {
 }
 
 /// 夹具里的一条候选：顶层字段与 [`mt_core::ReleaseCandidate`] 对齐。
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct FixtureCandidate {
     pub release_id: String,
+    /// 多源融合夹具用：该候选来自哪个源（如 `musicbrainz` / `netease`）。
+    /// 老夹具没有该字段，默认 None，不改变既有 61 张夹具的 schema。
+    #[serde(default)]
+    pub source_id: Option<String>,
+    /// 多源融合夹具用：源侧稳定 id（缺省时回落 `release_id`）。
+    #[serde(default)]
+    pub external_id: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -220,6 +227,9 @@ pub struct CandidateAlbum {
     pub tracks: Vec<FixtureTrack>,
     pub candidates: Vec<FixtureCandidate>,
     pub expected: CandidateExpected,
+    /// 多源融合校准（#1031 第 4 片）：老夹具没有该字段，默认 None。
+    #[serde(default)]
+    pub fusion: Option<crate::fusion_calib::FusionFixture>,
 }
 
 impl CandidateAlbum {
@@ -812,6 +822,10 @@ pub struct ReplayReport {
     pub holdout_stats: SplitStats,
     /// #1023：同一批候选走线上逐曲 `recognize` 的另一套口径。
     pub track_engine: TrackEngineReport,
+    /// #1031：多源融合建议的 confidence 分布（additive；老夹具无 fusion 字段时为 None，
+    /// 序列化时省略，保证既有 v1 报告逐字节不变）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fusion: Option<crate::fusion_calib::FusionDistribution>,
     /// 全部条目（按 id 升序），逐条含决策与候选分数。
     pub items: Vec<ItemOutcome>,
 }
@@ -1219,6 +1233,7 @@ pub fn replay(albums: &[CandidateAlbum]) -> ReplayReport {
         train_stats,
         holdout_stats,
         track_engine,
+        fusion: crate::fusion_calib::summarize(albums),
         items,
     }
 }

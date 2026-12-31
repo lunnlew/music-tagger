@@ -13,3 +13,4 @@ anyhow.workspace = true
 thiserror.workspace = true
 mt-core = { path = "../mt-core", version = "0.2.2" }
 mt-scan = { path = "../mt-scan", version = "0.2.2" }
+mt-sources = { path = "../mt-sources", version = "0.2.2" }

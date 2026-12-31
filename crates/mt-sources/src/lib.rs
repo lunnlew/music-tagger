@@ -8,6 +8,7 @@
 pub mod cache;
 pub mod coverart;
 pub mod discogs;
+pub mod fuse;
 pub mod http;
 pub mod itunes;
 pub mod musicbrainz;
@@ -24,6 +25,7 @@ use std::collections::HashMap;
 
 pub use coverart::{CAA_USER_AGENT, CoverArtArchive, CoverImage};
 pub use discogs::{DISCOGS_USER_AGENT, Discogs, DiscogsImage, DiscogsQuery, DiscogsRelease};
+pub use fuse::{Current, FusedProposal, fuse_candidates};
 pub use http::{HttpGet, UreqClient};
 pub use itunes::{AlbumHit, ITUNES_USER_AGENT, ITunes};
 pub use musicbrainz::{MusicBrainz, ReleaseQuery};

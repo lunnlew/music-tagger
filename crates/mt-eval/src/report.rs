@@ -181,6 +181,81 @@ fn render_track_engine(out: &mut String, rep: &ReplayReport) {
     writeln!(out).expect("写 String 不会失败");
 }
 
+/// #1031：多源融合建议的 confidence 分布与 MIN_AUTO 对照（非门禁，独立报告节）。
+fn render_fusion(out: &mut String, rep: &ReplayReport) {
+    let Some(dist) = &rep.fusion else {
+        return;
+    };
+    writeln!(out, "## 多源融合置信度分布（非门禁）").expect("写 String 不会失败");
+    writeln!(out).expect("写 String 不会失败");
+    writeln!(
+        out,
+        "- 夹具 {} 条 · auto {} · 符合 expected {} · 危险误配 {} · 当前 MIN_AUTO {:.2}",
+        dist.items, dist.auto, dist.pass, dist.dangerous, dist.min_auto
+    )
+    .expect("写 String 不会失败");
+    writeln!(
+        out,
+        "- 全部建议 confidence 直方图：{}",
+        dist.proposal_confidence_hist
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+    .expect("写 String 不会失败");
+    writeln!(
+        out,
+        "- 每条夹具最高 confidence 直方图：{}",
+        dist.album_max_confidence_hist
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+    .expect("写 String 不会失败");
+    writeln!(out).expect("写 String 不会失败");
+    writeln!(
+        out,
+        "| MIN_AUTO | auto | 符合 expected | 危险误配 | 漏自动 |"
+    )
+    .expect("写 String 不会失败");
+    writeln!(out, "|---|---|---|---|---|").expect("写 String 不会失败");
+    for c in &dist.comparisons {
+        writeln!(
+            out,
+            "| {:.2} | {} | {} | {} | {} |",
+            c.min_auto, c.auto, c.pass, c.dangerous, c.missed_auto
+        )
+        .expect("写 String 不会失败");
+    }
+    writeln!(out).expect("写 String 不会失败");
+    writeln!(
+        out,
+        "| scenario | 条数 | 符合 expected | 危险误配 | auto | 最高 confidence 分布 |"
+    )
+    .expect("写 String 不会失败");
+    writeln!(out, "|---|---|---|---|---|---|").expect("写 String 不会失败");
+    for (scenario, stats) in &dist.by_scenario {
+        writeln!(
+            out,
+            "| {scenario} | {} | {} | {} | {} | {} |",
+            stats.total,
+            stats.pass,
+            stats.dangerous,
+            stats.auto_count,
+            stats
+                .max_confidence_hist
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+        .expect("写 String 不会失败");
+    }
+    writeln!(out).expect("写 String 不会失败");
+}
+
 fn render_field_f1(out: &mut String, label: &str, stats: &FieldF1Stats) {
     writeln!(
         out,
@@ -409,6 +484,7 @@ pub fn render_human_report(
 
     render_overview(&mut out, rep);
     render_track_engine(&mut out, rep);
+    render_fusion(&mut out, rep);
     render_field_f1_section(&mut out, rep);
     render_failures(&mut out, rep);
     render_hard_cases(&mut out, rep);
@@ -439,6 +515,7 @@ mod tests {
             train_stats: SplitStats::default(),
             holdout_stats: SplitStats::default(),
             track_engine: Default::default(),
+            fusion: None,
             items: Vec::new(),
         }
     }

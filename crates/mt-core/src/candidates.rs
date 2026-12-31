@@ -147,9 +147,16 @@ pub fn score_album(
         _ => 0.0,
     };
 
+    // 设计 §3.3 硬规则：清单没写歌手 → 不自动采纳（封顶 0.69）。
+    // 整张专辑全无歌手信息时才封顶；个别轨没写歌手（如 VA 合辑）不误伤。
+    let cap = if local.iter().any(crate::score::has_artist) {
+        1.0
+    } else {
+        crate::score::MAX_AUTO_SCORE_WITHOUT_ARTIST
+    };
     AlbumScore {
         index,
-        total: (total - track_count_penalty).clamp(0.0, 1.0),
+        total: (total - track_count_penalty).clamp(0.0, cap),
         pairs_matched: pairs,
         track_count_penalty,
         min_pair,
@@ -520,6 +527,62 @@ mod tests {
         (1..=10u32)
             .map(|i| track(&format!("曲目{i}"), i, 100 + 60 * i))
             .collect()
+    }
+
+    /// 设计 §3.3 硬规则：本地清单没写歌手（track artist 与 album_artist 都空）→
+    /// 不自动采纳，分数封顶 0.69（LenoMusic 69 分档）。
+    ///
+    /// 缺歌手时 `score_pair` 的 artist 维按「未知」不参与归一化，于是错误歌手
+    /// 的候选也能拿 1.0；这一票必须由判定层硬挡，不能只靠调整 min_auto。
+    #[test]
+    fn artistless_local_manifest_caps_score_and_blocks_auto() {
+        let local: Vec<TrackMeta> = vec![TrackMeta {
+            artist: None,
+            album_artist: None,
+            ..track("晴天", 3, 269)
+        }];
+        let exact = cand("c", local.clone());
+        let w = Weights::default();
+        let s = score_album(0, &local, &exact, &w);
+        assert!(
+            s.total <= crate::score::MAX_AUTO_SCORE_WITHOUT_ARTIST,
+            "无歌手清单的专辑分必须封顶 0.69，实际 {}",
+            s.total
+        );
+        assert!(s.total >= 0.50, "封顶后仍应是可复核候选，实际 {}", s.total);
+        assert_eq!(
+            decide(std::slice::from_ref(&s), 0.80, 0.50, 0.05),
+            Decision::Review
+        );
+        assert_eq!(decide(&[s], 0.85, 0.50, 0.05), Decision::Review);
+        // 对照：清单写了歌手时同样候选必须能 auto。
+        let with_artist = cand("c2", vec![track("晴天", 3, 269)]);
+        let local_with_artist = vec![track("晴天", 3, 269)];
+        let s2 = score_album(0, &local_with_artist, &with_artist, &w);
+        assert_eq!(decide(&[s2], 0.80, 0.50, 0.05), Decision::Auto(0));
+    }
+
+    #[test]
+    fn blank_artist_counts_as_missing_but_album_artist_fallback_does_not() {
+        let w = Weights::default();
+        let blank = vec![TrackMeta {
+            artist: Some("   ".into()),
+            album_artist: None,
+            ..track("晴天", 3, 269)
+        }];
+        let s = score_album(0, &blank, &cand("c", blank.clone()), &w);
+        assert!(
+            s.total <= crate::score::MAX_AUTO_SCORE_WITHOUT_ARTIST,
+            "纯空白歌手等同没写歌手，实际 {}",
+            s.total
+        );
+        let fallback = vec![TrackMeta {
+            artist: None,
+            album_artist: Some("周杰伦".into()),
+            ..track("晴天", 3, 269)
+        }];
+        let s2 = score_album(0, &fallback, &cand("c2", fallback.clone()), &w);
+        assert_eq!(decide(&[s2], 0.80, 0.50, 0.05), Decision::Auto(0));
     }
 
     #[test]
