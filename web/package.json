@@ -5,19 +5,20 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/check-desktop-nav.mjs && node scripts/check-color-scheme.mjs && node scripts/check-ime-enter.mjs && node scripts/check-i18n.mjs && node scripts/check-e2e-contract.mjs && node scripts/check-font-floor.mjs && tsc --noEmit && tsc -p tsconfig.e2e.json --noEmit && vite build",
+    "build": "node scripts/check-desktop-nav.mjs && node scripts/check-color-scheme.mjs && node scripts/check-ime-enter.mjs && node --experimental-wasm-modules scripts/check-i18n.mjs && node scripts/check-e2e-contract.mjs && node scripts/check-font-floor.mjs && tsc --noEmit && tsc -p tsconfig.e2e.json --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "typecheck:e2e": "tsc -p tsconfig.e2e.json --noEmit",
     "test": "node --test --experimental-wasm-modules \"scripts/**/*.test.mjs\"",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
+    "knip": "knip --include=files --include=dependencies",
     "test:e2e": "playwright test",
     "test:coverage": "node e2e/coverage/report.mjs",
     "check:nav": "node scripts/check-desktop-nav.mjs",
     "check:color-scheme": "node scripts/check-color-scheme.mjs",
     "check:ime": "node scripts/check-ime-enter.mjs",
-    "check:i18n": "node scripts/check-i18n.mjs",
+    "check:i18n": "node --experimental-wasm-modules scripts/check-i18n.mjs",
     "check:e2e-contract": "node scripts/check-e2e-contract.mjs",
     "check:font-floor": "node scripts/check-font-floor.mjs",
     "test:audit": "playwright test -c playwright.audit.config.ts"
@@ -32,6 +33,8 @@
     "zhconv": "^0.4.2"
   },
   "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^26.6.11",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
@@ -39,7 +42,10 @@
     "@vitejs/plugin-react": "^4.3.4",
     "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
+    "jsdom": "^29.1.1",
+    "knip": "^6.59.0",
     "playwright": "^1.65.1",
+    "tsx": "^4.23.18",
     "typescript": "~5.7.2",
     "vite": "^6.0.5"
   }

@@ -125,28 +125,41 @@ PR body 只引用 JSON 路径和它的 SHA256。
 | # | 内容 | 状态 |
 |---|---|---|
 | 1 | 装 ESLint，用 `local/no-copy-then-sort` 替代 → 删 `to-sorted.test.mjs`（-126 KB） | ✅ **已完成（2026-12-02）** |
-| 2 | 「风险文案由同一变量渲染」改组件测试断言渲染输出 → 删 `risk-text.test.mjs`（-120 KB） | 待做 |
-| 3 | `group-proposals-doc` / `scrape-cachekey-doc` / `t42-doc-sync` 等**注释措辞守卫直接删**（-50 KB） | 待做 |
-| 4 | `job-resume-guard` 改 medium 集成测试（起作业 → 暂停 → 断言恢复）→ 删守卫（-33 KB） | 待做 |
-| 5 | 死 CSS 用 `knip` 检测 → 删 `browse-dead-css-guard.test.mjs`（-12 KB） | 待做 |
+| 2 | 「风险文案由同一变量渲染」改组件测试断言渲染输出 → 删 `risk-text.test.mjs`（-120 KB） | ✅ **已完成（2026-12-11）** |
+| 3 | `group-proposals-doc` / `scrape-cachekey-doc` / `t42-doc-sync` 等**注释措辞守卫直接删**（-50 KB） | ✅ **已完成（2026-12-11）** |
+| 4 | `job-resume-guard` 改 medium 集成测试（起作业 → 暂停 → 断言恢复）→ 删守卫（-33 KB） | ✅ **已完成（2026-12-11）** |
+| 5 | 死 CSS 用 `knip` 检测 → 删 `browse-dead-css-guard.test.mjs`（-12 KB） | ✅ **已完成（2026-12-11）** |
 
-### 第 1 步做了什么
+### 迁移做了什么（第 1–5 步）
 
-- 新增 `web/eslint.config.mjs`（flat config，ESLint 10）。
-- 自定义规则 `local/no-copy-then-sort`：命中 `[...数组].sort()` / `.reverse()`，
-  提示改用 `toSorted()` / `toReversed()`。**排除了迭代器**（`map.values()`、`matchAll()`、
-  `new Set()`）——那些 `[...it]` 是必要转换，紧跟的 `.sort()` 只改新数组，不是问题。
-  判定口径与旧守卫一致，实测变异探针 3 命中 / 4 不命中，符合预期。
-- 装了 `@typescript-eslint/parser`（解析 ts/tsx）与 `eslint-plugin-react-hooks`
-  （源码里原有 `eslint-disable-next-line react-hooks/exhaustive-deps` 注释需要它才有意义）。
-- 基线：全仓 **0 error**（所以是"零容忍"，不需要冻结存量）。
-- 结果：`npm test` 187 → 150（37 个测试随守卫删除），`npm run lint` 0 error，
-  `npm run typecheck` 通过。
-- `npm run lint` 已接进门禁②。
+- **第 1 步**：装 ESLint，用 `local/no-copy-then-sort` 替代 → 删 `to-sorted.test.mjs`（-126 KB）。
+  - 自定义规则命中 `[...数组].sort()` / `.reverse()`，排除迭代器（`map.values()`、`matchAll()`、
+    `new Set()`）——那些 `[...it]` 是必要转换。基线全仓 0 error（零容忍）。
+  - `npm run lint` 接进门禁②。
+- **第 2 步**：`risk-text.test.mjs`（-120 KB）→ `scripts/risk-badge-render.test.mjs`：
+  React Testing Library 渲染真实 `QueueBar` / `ReviewRow`，断言徽标 DOM 出现
+  `riskText(risk)` 的文本。渲染行为，代码坏（退回内联 Math.round / String(risk) / 常量）
+  时立即变红。`ReviewRow` 加 `export`（行为中性）。
+- **第 3 步**：`group-proposals-doc` / `scrape-cachekey-doc` 等**注释措辞守卫直接删**（-51 KB）。
+  它们只断言源码注释与文档文本，是 change-detector test，无运行时行为价值。
+- **第 4 步**：`job-resume-guard.test.mjs`（-33 KB）→ 真实行为两层覆盖：
+  后端 `mt-server/src/jobs.rs` 的 medium 集成测试 `pause_stops_progress_and_resume_continues`
+  （起作业 → 暂停 → 断言进度停 → 恢复 → 断言继续，已存在）；
+  前端 `scripts/job-resume-behavior.test.mjs`：渲染真实 `JobDrawer`，断言 cancelled scrape
+  作业出现「继续」按钮、点击后确实 POST `/api/jobs/:id/resume`，加 `canResumeJob` /
+  `shouldShowJobProgress` 真值表与恢复按钮 i18n。
+- **第 5 步**：`browse-dead-css-guard.test.mjs`（-12 KB）→ 两层覆盖：
+  `scripts/browse-view-skin.test.mjs` 渲染真实 `BrowseView`，断言 bv-* 卡片皮肤在、
+  旧 `.artist-list` 等类名不回潮（渲染行为）；`knip` 接门禁（`npm run knip`，
+  `knip.json` entry/project 配好）负责文件 / 导出 / 依赖级死代码检测。
+  knip 实测发现并删除两个真死组件：`src/components/Appbar.tsx`（路线 A 前顶栏，
+  被 `AppShell`/`Topbar` 取代，无任何 importer）与 `WorkbenchNav.tsx`（仅 Appbar 引用）。
 
-**下一步（第 2 步）注意**：`risk-text` 守的是"徽标文案必须由 `riskText(...)` 渲染"，
-这是**渲染行为**，可以写成组件测试（React Testing Library 断言 `className` 元素里的文本），
-不需要 AST。做之前先确认 UI 里这两处徽标的实际 DOM 结构。
+**组件测试基础**：`.test.mjs` 里用 `tsx` 加载器 + `jsdom` + React Testing Library 渲染真实
+组件。注意 react-query 的 `useQuery` / `useInfiniteQuery` 会留下 GC / 重试定时器，
+不清理会让 `node --test` 进程永不退出——`gcTime/staleTime=0` + 每次测试后
+`client.clear()`/`client.unmount()` 是清除定时器的标准做法（见 `risk-badge-render.test.mjs`）。
+`jsdom` 不要开 `pretendToBeVisual`（连续 rAF 循环同样挂住事件循环）。
 
 ## 8. `npm test` 与 zhconv 的 WASM 导入（#710，不要去掉 `--experimental-wasm-modules`）
 
@@ -176,6 +189,10 @@ PR body 只引用 JSON 路径和它的 SHA256。
 - 这是 `--experimental-wasm-modules` 的用途：24.3 需要它才能导入 `.wasm`；24.15 上它是无害的
   （两版都验证过全量绿：rebase 前 468/468、含 #711 后 474/474）。等本机只剩一个 node、且 `npm test` 也走同一个 24.15 时，
   这个 flag 才可以考虑删；在那之前删掉它 = 门禁② 在 cmd 路径上必红。
+- **`npm run build` / `check:i18n` 也需要它**：`scripts/check-i18n.mjs` 在模块顶层
+  `import { zhconv }`，node 24.3 下不带 flag 会直接 `ERR_UNKNOWN_FILE_EXTENSION: .wasm`
+  （表现为 check-desktop-nav / check-color-scheme / check-ime-enter 通过后 build 突然死掉）。
+  `package.json` 的 `build` 与 `check:i18n` 已给 `check-i18n.mjs` 加上该 flag，两个 node 都能跑。
 - 若这条红再次出现：先看 `pass + fail` 是否等于当前全量条数（2026-12-07 为 474，会随用例增加）—— 小于它就是子进程在加载阶段死了，
   不是用例失败。此时先 `node --version`（注意 **cmd 与 PowerShell 可能给出不同版本**）
   和 `node -e "import('zhconv')"`，不要改业务代码。

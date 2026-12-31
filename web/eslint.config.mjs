@@ -171,7 +171,7 @@ const localPlugin = {
 
 export default [
   {
-    ignores: ["dist/**", "node_modules/**", "test-results/**", "coverage/**"],
+    ignores: ["dist/**", "node_modules/**", "test-results/**", "coverage/**", ".tmp/**"],
   },
   {
     // 源码里本来就有 `eslint-disable-next-line react-hooks/exhaustive-deps` 注释，
