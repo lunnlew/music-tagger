@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 28;
+pub const LATEST: i32 = 29;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -39,6 +39,7 @@ fn migrations() -> Vec<&'static str> {
         M26_REVIEW_RISK,
         M27_RISK_AMBIGUOUS,
         M28_RISK_FIELD_CRITICALITY,
+        M29_FTS_ROWID,
     ]
 }
 
@@ -101,6 +102,52 @@ WHERE status = 'pending'
 const M25_FP_MISS_RETRY: &str = r#"
 CREATE TABLE IF NOT EXISTS scrape_proposal (track_id INTEGER PRIMARY KEY);
 ALTER TABLE scrape_proposal ADD COLUMN fp_miss_retried INTEGER NOT NULL DEFAULT 0;
+"#;
+
+/// 全文索引按 `rowid = track_id` 建，触发器用 rowid 定位。
+///
+/// M10 的触发器写的是 `DELETE FROM track_fts WHERE track_id = new.track_id`：
+/// `track_id` 是 UNINDEXED 列，这个 DELETE 每次都全表扫 7 万行 FTS（实测每首
+/// ~1.6 ms，7 万首的首次扫描仅此一项就要 110 s+）。改成 rowid 后删除/插入
+/// 都是 O(1)。列与内容不变（title/artist/album/rel_path/track_id），MATCH
+/// 查询口径不变，只是 rowid 固定为 track.id。
+const M29_FTS_ROWID: &str = r#"
+DROP TRIGGER IF EXISTS trg_tag_fts_ai;
+DROP TRIGGER IF EXISTS trg_tag_fts_au;
+DROP TRIGGER IF EXISTS trg_tag_fts_ad;
+DROP TRIGGER IF EXISTS trg_track_fts_ai;
+DROP TRIGGER IF EXISTS trg_track_fts_ad;
+DROP TABLE IF EXISTS track_fts;
+CREATE VIRTUAL TABLE track_fts USING fts5(
+  title, artist, album, rel_path,
+  track_id UNINDEXED,
+  tokenize = 'trigram'
+);
+INSERT INTO track_fts (rowid, title, artist, album, rel_path, track_id)
+SELECT t.id, COALESCE(g.title,''), COALESCE(g.artist,''), COALESCE(g.album,''), t.rel_path, t.id
+FROM track t LEFT JOIN tag g ON g.track_id = t.id;
+CREATE TRIGGER trg_tag_fts_ai AFTER INSERT ON tag BEGIN
+  DELETE FROM track_fts WHERE rowid = new.track_id;
+  INSERT INTO track_fts (rowid, title, artist, album, rel_path, track_id)
+  SELECT new.track_id, COALESCE(new.title,''), COALESCE(new.artist,''), COALESCE(new.album,''),
+         COALESCE((SELECT rel_path FROM track WHERE id = new.track_id),''), new.track_id;
+END;
+CREATE TRIGGER trg_tag_fts_au AFTER UPDATE ON tag BEGIN
+  DELETE FROM track_fts WHERE rowid = new.track_id;
+  INSERT INTO track_fts (rowid, title, artist, album, rel_path, track_id)
+  SELECT new.track_id, COALESCE(new.title,''), COALESCE(new.artist,''), COALESCE(new.album,''),
+         COALESCE((SELECT rel_path FROM track WHERE id = new.track_id),''), new.track_id;
+END;
+CREATE TRIGGER trg_tag_fts_ad AFTER DELETE ON tag BEGIN
+  DELETE FROM track_fts WHERE rowid = old.track_id;
+END;
+CREATE TRIGGER trg_track_fts_ai AFTER INSERT ON track BEGIN
+  INSERT INTO track_fts (rowid, title, artist, album, rel_path, track_id)
+  VALUES (new.id, '', '', '', new.rel_path, new.id);
+END;
+CREATE TRIGGER trg_track_fts_ad AFTER DELETE ON track BEGIN
+  DELETE FROM track_fts WHERE rowid = old.id;
+END;
 "#;
 
 /// ADR-0001（SPEC-migrate-accept-semantics）：「接受建议只写库」语义的一次性转换。
@@ -876,7 +923,7 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE library (id INTEGER PRIMARY KEY, name TEXT NOT NULL, base_dir TEXT NOT NULL);
              CREATE TABLE track (id INTEGER PRIMARY KEY, library_id INTEGER NOT NULL, path_key TEXT NOT NULL, rel_path TEXT NOT NULL);
-             CREATE TABLE tag (track_id INTEGER PRIMARY KEY);
+             CREATE TABLE tag (track_id INTEGER PRIMARY KEY, title TEXT, artist TEXT, album TEXT);
              CREATE TABLE tag_version (id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL, tags_hash TEXT, tags_json TEXT, created_at INTEGER DEFAULT 0);
              CREATE TABLE lock (id INTEGER PRIMARY KEY, kind TEXT, scope TEXT, target_key TEXT, owner TEXT, acquired_at INTEGER, expires_at INTEGER);
              CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -921,7 +968,9 @@ mod tests {
         let (path, mut conn) = temp_db("lock-unique");
         // 造一张刚过 M23 的库（v23，lock 已有 effect，但唯一约束仍是三列）
         conn.execute_batch(
-            "CREATE TABLE lock (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+            "CREATE TABLE track (id INTEGER PRIMARY KEY, library_id INTEGER NOT NULL, path_key TEXT NOT NULL, rel_path TEXT NOT NULL);
+             CREATE TABLE tag (track_id INTEGER PRIMARY KEY, title TEXT, artist TEXT, album TEXT);
+             CREATE TABLE lock (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
                effect TEXT NOT NULL DEFAULT 'readonly', scope TEXT NOT NULL, target_key TEXT,
                owner TEXT NOT NULL, acquired_at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER,
                UNIQUE(kind, scope, target_key));
@@ -1154,6 +1203,148 @@ mod tests {
         assert_eq!(risk(&conn, 3), Some(0.55), "没有建议的行不该被清");
         assert_eq!(risk(&conn, 4), Some(0.55), "坏 JSON 行不该被清");
         assert_eq!(risk(&conn, 5), Some(0.55), "空建议数组不该被清");
+
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// M29：全文索引改按 `rowid = track_id` 建，触发器用 rowid 定位（O(1) 删除/插入，
+    /// 不再每次全表扫 FTS）。搜索口径不变：标题/艺术家/专辑/路径都能 MATCH 到，
+    /// 更新后旧值搜不到、新值搜得到，删除后消失。
+    #[test]
+    fn m29_fts_rowid_keeps_search_behavior() {
+        let (path, mut conn) = temp_db("m29-fts-rowid");
+        migrate(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=2i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (?1, 1, ?2, ?2)",
+                rusqlite::params![id, format!("{id}.flac")],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist, album) VALUES (1, '晴天娃娃', '周杰伦', '叶惠美啊'),
+                   (2, '七里香啊', '周杰伦', '七里香啊')",
+            [],
+        )
+        .unwrap();
+        let hits = |c: &Connection, q: &str| -> Vec<i64> {
+            let mut st = c
+                .prepare(
+                    "SELECT track_id FROM track_fts WHERE track_fts MATCH ?1 ORDER BY track_id",
+                )
+                .unwrap();
+            st.query_map([q], |r| r.get(0))
+                .unwrap()
+                .filter_map(Result::ok)
+                .collect()
+        };
+        assert_eq!(hits(&conn, "晴天娃娃"), vec![1]);
+        assert_eq!(hits(&conn, "周杰伦"), vec![1, 2]);
+        assert_eq!(hits(&conn, "叶惠美啊"), vec![1]);
+        assert_eq!(hits(&conn, "flac"), vec![1, 2]);
+
+        // rowid 就是 track.id（触发器按 rowid 删插的前提）
+        let rowid: i64 = conn
+            .query_row("SELECT rowid FROM track_fts WHERE track_id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(rowid, 1);
+
+        // 更新：旧标题搜不到，新标题搜得到
+        conn.execute("UPDATE tag SET title = '稻香来啦' WHERE track_id = 1", [])
+            .unwrap();
+        assert!(hits(&conn, "晴天娃娃").is_empty());
+        assert_eq!(hits(&conn, "稻香来啦"), vec![1]);
+
+        // 删除 tag 行：索引里对应条目一并消失
+        conn.execute("DELETE FROM tag WHERE track_id = 2", [])
+            .unwrap();
+        assert!(hits(&conn, "七里香啊").is_empty());
+        assert_eq!(hits(&conn, "周杰伦"), vec![1]);
+
+        // 删除 track：trg_track_fts_ad 按 rowid 清掉
+        conn.execute("DELETE FROM track WHERE id = 1", []).unwrap();
+        assert!(hits(&conn, "周杰伦").is_empty());
+
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// M29 升级：旧库（v28，FTS 用 UNINDEXED 列 track_id 定位）升级后存量曲目
+    /// 仍能按标题/路径搜到，触发器换成 rowid 版本。
+    #[test]
+    fn m29_upgrades_legacy_fts_index_without_losing_rows() {
+        let (path, mut conn) = temp_db("m29-fts-upgrade");
+        migrate(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (1, 1, 'a.flac', 'a.flac')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist) VALUES (1, '旧标题', '旧艺术家')",
+            [],
+        )
+        .unwrap();
+        // 模拟 v28 的旧索引形态：无 rowid 绑定 + 旧触发器（按 UNINDEXED 列删）
+        conn.execute_batch(
+            "DROP TRIGGER trg_tag_fts_ai; DROP TRIGGER trg_tag_fts_au; DROP TRIGGER trg_tag_fts_ad;
+             DROP TRIGGER trg_track_fts_ai; DROP TRIGGER trg_track_fts_ad;
+             DROP TABLE track_fts;
+             CREATE VIRTUAL TABLE track_fts USING fts5(title, artist, album, rel_path, track_id UNINDEXED, tokenize='trigram');
+             INSERT INTO track_fts (title, artist, album, rel_path, track_id) VALUES ('旧标题', '旧艺术家', '', 'a.flac', 1);
+             CREATE TRIGGER trg_tag_fts_au AFTER UPDATE ON tag BEGIN
+               DELETE FROM track_fts WHERE track_id = new.track_id;
+               INSERT INTO track_fts (title, artist, album, rel_path, track_id)
+               SELECT COALESCE(new.title,''), COALESCE(new.artist,''), COALESCE(new.album,''),
+                      COALESCE((SELECT rel_path FROM track WHERE id = new.track_id),''), new.track_id;
+             END;
+             PRAGMA user_version = 28;",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM track_fts WHERE track_fts MATCH '旧标题'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "升级后存量全文索引行不能丢");
+        // 新触发器：写 tag 行后能按 rowid 更新到新内容
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist) VALUES (1, '新标题', '新艺术家')
+             ON CONFLICT(track_id) DO UPDATE SET title=excluded.title, artist=excluded.artist",
+            [],
+        )
+        .unwrap();
+        let old: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM track_fts WHERE track_fts MATCH '旧标题'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let new: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM track_fts WHERE track_fts MATCH '新标题'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!((old, new), (0, 1), "升级后的触发器必须按 rowid 替换旧行");
 
         drop(conn);
         let _ = std::fs::remove_file(path);
