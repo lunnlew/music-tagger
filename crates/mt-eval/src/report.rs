@@ -12,10 +12,14 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use crate::fusion_calib::FusionDistribution;
 use crate::replay::{
     FIELD_NAMES, FieldF1Stats, GateVerdict, ItemOutcome, ReplayReport, SplitStats, wilson_lower_95,
 };
-use crate::thresholds::MIN_AUTO_RECALL;
+use crate::thresholds::{
+    FUSION_MAX_CONFLICT_MISADOPT, FUSION_MIN_SUPPORT, FUSION_MIN_TIER_AGREEMENT,
+    FUSION_MIN_WINNER_TRUST, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW,
+};
 
 /// 比值渲染：三位小数；无定义用「—」（不伪造 0）。
 fn fmt_ratio(value: Option<f64>) -> String {
@@ -181,43 +185,90 @@ fn render_track_engine(out: &mut String, rep: &ReplayReport) {
     writeln!(out).expect("写 String 不会失败");
 }
 
-/// #1031：多源融合建议的 confidence 分布与 MIN_AUTO 对照（非门禁，独立报告节）。
+/// #1031：多源融合（独立报告节，仅在 `ReplayReport.fusion` 存在时渲染）。
 fn render_fusion(out: &mut String, rep: &ReplayReport) {
     let Some(dist) = &rep.fusion else {
         return;
     };
-    writeln!(out, "## 多源融合置信度分布（非门禁）").expect("写 String 不会失败");
+    writeln!(out, "## 多源融合（信任校准口径）").expect("写 String 不会失败");
     writeln!(out).expect("写 String 不会失败");
+    render_fusion_split_table(out, dist);
+    writeln!(out, "- 校准口径：`{}`", dist.caliber).expect("写 String 不会失败");
     writeln!(
         out,
-        "- 夹具 {} 条 · auto {} · 符合 expected {} · 危险误配 {} · 当前 MIN_AUTO {:.2}",
-        dist.items, dist.auto, dist.pass, dist.dangerous, dist.min_auto
+        "- 旧口径（只看 confidence，非门禁）：auto {} · 符合 expected {} · 危险误配 {} · 当前 MIN_AUTO {:.2}",
+        dist.auto, dist.pass, dist.dangerous, dist.min_auto
     )
     .expect("写 String 不会失败");
     writeln!(
         out,
         "- 全部建议 confidence 直方图：{}",
-        dist.proposal_confidence_hist
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join(", ")
+        render_hist(&dist.proposal_confidence_hist)
     )
     .expect("写 String 不会失败");
     writeln!(
         out,
         "- 每条夹具最高 confidence 直方图：{}",
-        dist.album_max_confidence_hist
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join(", ")
+        render_hist(&dist.album_max_confidence_hist)
     )
     .expect("写 String 不会失败");
+    writeln!(out, "- 融合置信度档位分布：{}", render_hist(&dist.by_tier))
+        .expect("写 String 不会失败");
     writeln!(out).expect("写 String 不会失败");
+    render_fusion_legacy_table(out, dist);
+    render_fusion_scenario_table(out, dist);
+    render_fusion_failures(out, dist);
+}
+
+fn render_hist(hist: &std::collections::BTreeMap<String, usize>) -> String {
+    hist.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// 融合门禁的 split 表（train 阻断 / holdout 只报告）。
+fn render_fusion_split_table(out: &mut String, dist: &FusionDistribution) {
     writeln!(
         out,
-        "| MIN_AUTO | auto | 符合 expected | 危险误配 | 漏自动 |"
+        "| split | 条数 | auto | auto 正确 | auto precision | auto recall | review | none | 符合 expected | 危险误配 | 漏自动 | 冲突场景 | 冲突误采纳 | 冲突误采纳率 | 高置信档 | 高置信档一致 | 一致率 |"
+    )
+    .expect("写 String 不会失败");
+    writeln!(
+        out,
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    )
+    .expect("写 String 不会失败");
+    for (label, stats) in [("train", &dist.train), ("holdout", &dist.holdout)] {
+        writeln!(
+            out,
+            "| {label} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            stats.total,
+            stats.auto,
+            stats.auto_correct,
+            fmt_ratio(stats.auto_precision),
+            fmt_ratio(stats.auto_recall),
+            stats.review,
+            stats.none,
+            stats.pass,
+            stats.dangerous,
+            stats.missed_auto,
+            stats.conflict_items,
+            stats.conflict_misadopted,
+            fmt_ratio(stats.conflict_misadopt_rate),
+            stats.high_tier_items,
+            stats.high_tier_pass,
+            fmt_ratio(stats.tier_agreement),
+        )
+        .expect("写 String 不会失败");
+    }
+    writeln!(out).expect("写 String 不会失败");
+}
+
+fn render_fusion_legacy_table(out: &mut String, dist: &FusionDistribution) {
+    writeln!(
+        out,
+        "| 旧口径 MIN_AUTO | auto | 符合 expected | 危险误配 | 漏自动 |"
     )
     .expect("写 String 不会失败");
     writeln!(out, "|---|---|---|---|---|").expect("写 String 不会失败");
@@ -230,9 +281,12 @@ fn render_fusion(out: &mut String, rep: &ReplayReport) {
         .expect("写 String 不会失败");
     }
     writeln!(out).expect("写 String 不会失败");
+}
+
+fn render_fusion_scenario_table(out: &mut String, dist: &FusionDistribution) {
     writeln!(
         out,
-        "| scenario | 条数 | 符合 expected | 危险误配 | auto | 最高 confidence 分布 |"
+        "| scenario | 条数 | 旧口径符合 expected | 旧口径危险误配 | 旧口径 auto | 最高 confidence 分布 |"
     )
     .expect("写 String 不会失败");
     writeln!(out, "|---|---|---|---|---|---|").expect("写 String 不会失败");
@@ -244,16 +298,161 @@ fn render_fusion(out: &mut String, rep: &ReplayReport) {
             stats.pass,
             stats.dangerous,
             stats.auto_count,
-            stats
-                .max_confidence_hist
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            render_hist(&stats.max_confidence_hist)
         )
         .expect("写 String 不会失败");
     }
     writeln!(out).expect("写 String 不会失败");
+}
+
+/// 校准口径失败样例：可定位到夹具 id、场景、期望 vs 实际、信任证据与逐字段建议。
+fn render_fusion_failures(out: &mut String, dist: &FusionDistribution) {
+    let failures: Vec<(&str, &crate::fusion_calib::FusionFailure)> =
+        [("train", &dist.train), ("holdout", &dist.holdout)]
+            .into_iter()
+            .flat_map(|(label, stats)| stats.failures.iter().map(move |f| (label, f)))
+            .collect();
+    writeln!(out, "### 融合校准失败样例（{}）", failures.len()).expect("写 String 不会失败");
+    writeln!(out).expect("写 String 不会失败");
+    if failures.is_empty() {
+        writeln!(out, "无失败样例。").expect("写 String 不会失败");
+        writeln!(out).expect("写 String 不会失败");
+        return;
+    }
+    for (index, (split, f)) in failures.iter().enumerate() {
+        writeln!(
+            out,
+            "#### {}. `{}`（{split} · scenario={}）",
+            index + 1,
+            f.id,
+            f.scenario
+        )
+        .expect("写 String 不会失败");
+        writeln!(out).expect("写 String 不会失败");
+        writeln!(out, "- 决策：期望 `{}` → 校准实际 `{}`", f.expected, f.got)
+            .expect("写 String 不会失败");
+        writeln!(
+            out,
+            "- 证据：最高 confidence {} · 档位 `{}` · 胜出源最高 trust {} · 反对源最高 trust {} · 信任冲突 {} · 冲突场景 {}",
+            f.max_confidence
+                .map(|c| format!("{c:.1}"))
+                .unwrap_or_else(|| "—".to_string()),
+            f.tier,
+            f.max_winner_trust
+                .map(|t| format!("{t:.2}"))
+                .unwrap_or_else(|| "—".to_string()),
+            f.max_dissent_trust
+                .map(|t| format!("{t:.2}"))
+                .unwrap_or_else(|| "—".to_string()),
+            f.trust_conflict,
+            f.conflict,
+        )
+        .expect("写 String 不会失败");
+        writeln!(out, "- 判据：auto 需 confidence ≥ {MIN_AUTO:.2} 且 support ≥ {FUSION_MIN_SUPPORT} 且 winner_trust ≥ {FUSION_MIN_WINNER_TRUST:.2} 且无信任冲突；否则 confidence ≥ {MIN_REVIEW:.2} 降级 review；整条取最保守建议。")
+            .expect("写 String 不会失败");
+        if !f.proposals.is_empty() {
+            writeln!(out, "- 逐字段建议：").expect("写 String 不会失败");
+            for p in &f.proposals {
+                writeln!(
+                    out,
+                    "  - `{}` = {}（from {} · sources [{}] · alternatives [{}] · confidence {:.1} · tier {} · support {} · winner_trust {} · dissent_trust {} · trust_conflict {} → {}）",
+                    p.field,
+                    p.value,
+                    p.from.as_deref().unwrap_or("—"),
+                    p.sources.join(", "),
+                    p.alternatives
+                        .iter()
+                        .map(|(s, v)| format!("{s}: {v}"))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                    p.confidence,
+                    p.tier,
+                    p.support,
+                    p.trust
+                        .winner_trust
+                        .map(|t| format!("{t:.2}"))
+                        .unwrap_or_else(|| "—".to_string()),
+                    p.trust
+                        .dissent_trust
+                        .map(|t| format!("{t:.2}"))
+                        .unwrap_or_else(|| "—".to_string()),
+                    p.trust.trust_conflict,
+                    p.trust.calibrated_decision,
+                )
+                .expect("写 String 不会失败");
+            }
+        }
+        writeln!(out).expect("写 String 不会失败");
+    }
+}
+
+/// 融合门禁专用人读报告（`replay-gate --engine fusion` / `fusion-gate`）。
+///
+/// 与专辑级 replay 报告分开：融合夹具的 `expected.decision` 是探针值（恒 review），
+/// 专辑级 replay 指标在融合夹具上没有意义，不能混在一份报告里误导读者。
+/// 输出确定性：不含时间戳与输出路径。
+pub fn render_fusion_report(
+    dist: &FusionDistribution,
+    fixture_dir: &Path,
+    verdict: &GateVerdict,
+) -> String {
+    let mut out = String::new();
+    writeln!(out, "# 多源融合门禁人读报告").expect("写 String 不会失败");
+    writeln!(out).expect("写 String 不会失败");
+    writeln!(out, "- 报告 schema：`{}`", dist.schema).expect("写 String 不会失败");
+    writeln!(out, "- 夹具目录：`{}`", fixture_dir.display()).expect("写 String 不会失败");
+    if verdict.passed {
+        writeln!(out, "- 门禁判定：**通过**").expect("写 String 不会失败");
+    } else {
+        writeln!(out, "- 门禁判定：**失败**").expect("写 String 不会失败");
+        writeln!(out, "- 失败原因：").expect("写 String 不会失败");
+        for reason in &verdict.reasons {
+            writeln!(out, "  - {reason}").expect("写 String 不会失败");
+        }
+    }
+    writeln!(
+        out,
+        "- 总计：{} 条（train {} / holdout {}）· 校准通过 {} · 校准失败 {}",
+        dist.items,
+        dist.train.total,
+        dist.holdout.total,
+        dist.train.pass + dist.holdout.pass,
+        dist.train.failures.len() + dist.holdout.failures.len()
+    )
+    .expect("写 String 不会失败");
+    writeln!(
+        out,
+        "- 阈值（唯一来源 `mt_eval::thresholds`）：auto 需 confidence ≥ {MIN_AUTO:.2} · support ≥ {FUSION_MIN_SUPPORT} · winner_trust ≥ {FUSION_MIN_WINNER_TRUST:.2} · 无信任冲突；review ≥ {MIN_REVIEW:.2}；门禁：train 校准失败 = 0 · 危险误配 = 0 · 冲突误采纳率 ≤ {FUSION_MAX_CONFLICT_MISADOPT:.3} · auto recall ≥ {MIN_AUTO_RECALL:.2} · 高置信档一致率 ≥ {FUSION_MIN_TIER_AGREEMENT:.2}"
+    )
+    .expect("写 String 不会失败");
+    writeln!(out, "- 校准口径：`{}`", dist.caliber).expect("写 String 不会失败");
+    writeln!(out).expect("写 String 不会失败");
+
+    writeln!(out, "## 信任校准口径（门禁）").expect("写 String 不会失败");
+    writeln!(out).expect("写 String 不会失败");
+    render_fusion_split_table(&mut out, dist);
+
+    writeln!(out, "## 旧口径对照（只看 confidence，非门禁）").expect("写 String 不会失败");
+    writeln!(out).expect("写 String 不会失败");
+    writeln!(
+        out,
+        "- 全部建议 confidence 直方图：{}",
+        render_hist(&dist.proposal_confidence_hist)
+    )
+    .expect("写 String 不会失败");
+    writeln!(
+        out,
+        "- 每条夹具最高 confidence 直方图：{}",
+        render_hist(&dist.album_max_confidence_hist)
+    )
+    .expect("写 String 不会失败");
+    writeln!(out, "- 融合置信度档位分布：{}", render_hist(&dist.by_tier))
+        .expect("写 String 不会失败");
+    writeln!(out).expect("写 String 不会失败");
+    render_fusion_legacy_table(&mut out, dist);
+    render_fusion_scenario_table(&mut out, dist);
+    render_fusion_failures(&mut out, dist);
+    out
 }
 
 fn render_field_f1(out: &mut String, label: &str, stats: &FieldF1Stats) {

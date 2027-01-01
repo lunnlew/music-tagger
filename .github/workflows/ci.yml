@@ -150,6 +150,10 @@ jobs:
       - run: cargo run --locked -p mt-eval -- replay-gate --dir tests/golden/candidates/v1 --json target/eval/replay-gate.json --report target/eval/replay-gate.md
       # 逐曲 recognize 门禁（holdout 参与），原 eval.yml 的第三个门禁，合并于此
       - run: cargo run --locked -p mt-eval -- replay-gate --engine track --dir tests/golden/candidates/v1 --json target/eval/replay-gate-track.json --report target/eval/replay-gate-track.md
+      # 多源融合门禁（#1031 第 4 片，tests/golden/fusion/v1 共 19 张：train 15 / holdout 4）：
+      # 信任校准口径（confidence + 多源支持数 + 胜出源信任下限 + 无信任冲突），只对 train 阻断。
+      # 判定不通过时 exit 1；机器可读 + 人读报告写到 target/eval/，失败样例与信任证据直接可下载。
+      - run: cargo run --locked -p mt-eval -- replay-gate --engine fusion --dir tests/golden/fusion/v1 --json target/eval/replay-gate-fusion.json --report target/eval/replay-gate-fusion.md
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -160,6 +164,8 @@ jobs:
             target/eval/replay-gate.md
             target/eval/replay-gate-track.json
             target/eval/replay-gate-track.md
+            target/eval/replay-gate-fusion.json
+            target/eval/replay-gate-fusion.md
 
   web:
     if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.scope == 'quick') }}

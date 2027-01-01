@@ -11,9 +11,10 @@ pub mod thresholds;
 
 pub use eval::{GateReport, ScanRow, candidates_for, evaluate, run_gate, scan};
 pub use fusion_calib::{
-    FusionCurrent, FusionDistribution, FusionFixture, FusionItem, ProposalSummary,
-    SCHEMA as FUSION_SCHEMA, ThresholdComparison, decision_from_confidence, fusion_verdict,
-    load_fusion_dir, summarize,
+    FusionCurrent, FusionDistribution, FusionFailure, FusionFixture, FusionItem, FusionSplitStats,
+    ProposalSummary, ProposalTrust, SCHEMA as FUSION_SCHEMA, ThresholdComparison,
+    caliber_description, calibrated_proposal_decision, conservative_item_decision,
+    decision_from_confidence, fusion_verdict, load_fusion_dir, summarize,
 };
 pub use golden::{GoldenAlbum, is_holdout_id, to_local_meta};
 pub use replay::{
@@ -23,13 +24,16 @@ pub use replay::{
     is_dangerous, load_dir, load_file, missing_hard_cases, replay, run_replay_gate, validate_album,
     validate_set, wilson_lower_95,
 };
-pub use report::render_human_report;
+pub use report::{render_fusion_report, render_human_report};
 pub use shadow::{
     REAL_LIBRARY_HARD_CASE, SampleAlbum, SampleExpected, ShadowItem, ShadowPick, ShadowReport,
     ShadowSample, compare, compare_album, compare_default, load_samples,
 };
-// 决策阈值：唯一来源（`eval` 与 `replay` 两道门禁共用，见 `thresholds` 模块）。
-pub use thresholds::{MARGIN, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW};
+// 决策阈值：唯一来源（`eval` / `replay` / `fusion_calib` 三道门禁共用，见 `thresholds` 模块）。
+pub use thresholds::{
+    FUSION_MAX_CONFLICT_MISADOPT, FUSION_MIN_SUPPORT, FUSION_MIN_TIER_AGREEMENT,
+    FUSION_MIN_WINNER_TRUST, MARGIN, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW,
+};
 
 /// cargo test 冒烟：金标必须能加载（数量与非 holdout 划分）。
 #[cfg(test)]
@@ -64,6 +68,11 @@ mod tests {
         assert_eq!(thresholds::MIN_REVIEW, 0.50);
         assert_eq!(thresholds::MARGIN, 0.05);
         assert_eq!(thresholds::MIN_AUTO_RECALL, 0.95);
+        // 多源融合门禁阈值（#1031 第 4 片后半）：改值 = 显式改口径，必须复跑融合门禁。
+        assert_eq!(thresholds::FUSION_MIN_WINNER_TRUST, 0.85);
+        assert_eq!(thresholds::FUSION_MIN_SUPPORT, 2);
+        assert_eq!(thresholds::FUSION_MAX_CONFLICT_MISADOPT, 0.0);
+        assert_eq!(thresholds::FUSION_MIN_TIER_AGREEMENT, 0.95);
         // replay 侧引用的是同一份常量（不是另立一套）。
         assert_eq!(replay::MIN_AUTO, thresholds::MIN_AUTO);
         assert_eq!(replay::MIN_REVIEW, thresholds::MIN_REVIEW);

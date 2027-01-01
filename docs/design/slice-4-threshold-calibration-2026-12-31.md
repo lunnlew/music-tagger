@@ -46,3 +46,72 @@
 
 - **数据依赖**：第 3b-2 片（api_match 走 SourceRegistry）验证后才有融合候选。
 - **运行环境**：`replay-gate` 需本地 mt-eval 运行（temp_dir 写失败问题需先修——本机环境）。
+
+## 6. 实施与重校准记录（第 4 片后半，2027-01-01）
+
+前半（首批 8 张融合夹具，`mt-eval fusion-gate`）的结论是「维持 `MIN_AUTO = 0.80`，
+残余风险在低质源 2:1 误配」，门禁只做结构校验、不因危险误配失败。第 3b 片（PR #1114，
+`25954993`）把 `/api/match` 与后台刮削统一到 `source_registry + fuse_candidates` 后，
+`fuse_candidates` 的字段证据（`sources` / `alternatives`）、`confidence_tier` 展示分档、
+以及候选的 `source_trust` 都可以进入评估口径，因此把融合门禁重定义为**信任校准口径**：
+
+1. **新口径**（`crates/mt-eval/src/fusion_calib.rs`，阈值仍只来自 `thresholds.rs`）：
+   - 每条融合建议：`winner_trust` = 胜出值支持源最高 `source_trust`（缺 `source_id`/非有限/负值按 0.0 fail-closed）；
+     `dissent_trust` = `alternatives` 反对源最高 `source_trust`；`trust_conflict = dissent_trust > winner_trust`；
+   - `auto` iff `confidence >= 0.80 && support >= 2 && winner_trust >= 0.85 && !trust_conflict`；
+     否则 `confidence >= 0.50` 判 `review`，否则 `none`；
+   - 整条专辑保守聚合（任一建议 review → 整条 review；无建议 → none）；
+   - 用 `golden::is_holdout_id` 划分 train/holdout，**门禁只看 train**，holdout 只报告。
+2. **新增阈值**（`thresholds.rs`）：
+
+   | 常量 | 值 | 依据 |
+   |---|---|---|
+   | `FUSION_MIN_SUPPORT` | 2 | 多源同值加成硬规则（单源自己说自己对不算笃定） |
+   | `FUSION_MIN_WINNER_TRUST` | 0.85 | 对齐 `source_trust_for`（discogs 0.85 / nfo 0.9 / 默认 0.9 / qq·netease 0.45）与 `TIER_HIGH_MIN` 0.85；0.80 放行中质源凑多数，0.90 卡死 Discogs 边界 |
+   | `FUSION_MAX_CONFLICT_MISADOPT` | 0.0 | 冲突场景（存在 `alternatives`）不允许任何危险 auto |
+   | `FUSION_MIN_TIER_AGREEMENT` | 0.95 | 高置信档（最高建议 confidence = 1.0）里符合 expected 的比例，拦「档位与信任脱节」 |
+
+   `MIN_AUTO`（0.80）/ `MIN_REVIEW`（0.50）/ `MIN_AUTO_RECALL`（0.95）**未改**。
+3. **夹具**：新增 `tests/golden/fusion/v1/c-calibrated-trust.jsonl` 11 张（高质源+低质源一致、
+   全低质源一致、3 源多数、中质胜出、胜出过线但反对更高、2:2 平票两种、平票单票、无建议、
+   字段级混合信任两种），合计 19 张（train 15 / holdout 4）。既有 8 张与候选级 61 张未动。
+4. **实测（改前 → 改后）**：
+
+   | 口径 | auto | 符合 expected | 危险误配 | 漏自动 | 冲突场景误采纳率 | 高置信档一致率 | 门禁 |
+   |---|---|---|---|---|---|---|---|
+   | 旧口径 0.80（19 张，对照） | 15 | 12 | 7 | 0 | 3/7 | 4/5 | 仅对照 |
+   | 旧口径 0.85（19 张，对照） | 6 | 13 | 2 | 4 | 2/7 | 4/5 | 仅对照 |
+   | **信任校准（train 15 张）** | 7 | **15/15** | **0** | **0** | **0.000** | **1.000** | **通过** |
+   | 信任校准（holdout 4 张） | 1 | 4/4 | 0 | 0 | 0.000 | 1.000 | 只报告 |
+
+   旧口径 `0.80` 下 7 条危险误配里包括 holdout 的 `fusion-unanimous-low-trust`（低质源一致 1.0 档），
+   说明**抬 `MIN_AUTO` 解决不了信任问题**；信任校准把 train 危险误配打到 0 且不漏自动。
+5. **门禁阻断项**（`fusion_verdict`）：夹具为空 / 缺 `fusion` 字段；无建议但 expected 非 none；
+   train 失败样例非空（报告点名 id）；train 危险误配 > 0；冲突场景误采纳率 > 0.0；
+   train auto recall < 0.95；高置信档一致率 < 0.95；覆盖度（train 必须含高置信档、冲突场景、
+   至少一条 review 档夹具）。失败时仍写出 JSON 与人读报告（含失败样例与信任证据）。
+6. **入口**：`mt-eval replay-gate --engine fusion [--dir tests/golden/fusion/v1]`
+   （默认目录/输出 `target/eval/replay-gate-fusion.json` 与 `artifacts/mt-eval/replay-gate-fusion.md`）；
+   `mt-eval fusion-gate` 为兼容别名，输出字节一致。人读报告 `report::render_fusion_report`
+   不含时间戳与输出路径，两次运行逐字节一致。
+7. **集成测试**：`crates/mt-eval/tests/fusion_gate.rs`（6 个：出厂夹具通过 + 统计字段、
+   两次运行字节一致、失败仍写报告并定位 id 与信任证据、别名同字节、默认路径、
+   空目录/候选目录报错不 panic）；`fusion_calib.rs` 单测覆盖校准规则各分支、平票/混合信任、
+   旧口径对照、失败判定。
+8. **验收复核**：
+   - `cargo test --locked --workspace --exclude mt-app` 全绿；
+   - `cargo clippy --locked --workspace --exclude mt-app --all-targets -- -D warnings -D clippy::unwrap_used` 无警告；
+   - `cargo fmt --all --check` 通过；
+   - `mt-eval --set tests/golden/v1 gate`、`mt-eval replay-gate --dir tests/golden/candidates/v1`、
+     `mt-eval replay-gate --engine track --dir tests/golden/candidates/v1`、
+     `mt-eval replay-gate --engine fusion --dir tests/golden/fusion/v1` 四条均通过。
+
+### 剩余项 / 边界
+
+- 生产侧：`fuse_candidates` 的 confidence 仍是纯票数，`/api/match` 的 `CandidateFusion` 仍只做展示；
+  把「信任校准」接进生产自动采纳决策（`mt-server::fuse` / 刮削路径）是 #1031 后续片，不在本片。
+- `FusedProposal::alternatives` 只记每个落选值组的首个来源，真实候选顺序下 `dissent_trust`
+  可能低估（只会更保守）。
+- 19 张为固定样本，门禁防口径漂移与回归，不构成线上 precision 统计承诺。
+- CI：`.github/workflows/ci.yml` 的 `eval-gate` job 新增融合门禁步骤并上传
+  `target/eval/replay-gate-fusion.{json,md}`。
