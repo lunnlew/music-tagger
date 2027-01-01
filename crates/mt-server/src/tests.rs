@@ -3622,6 +3622,7 @@ fn batch_propose_fetches_sources_only_for_successful_ids() {
                     second_score: None,
                     known: None,
                     field_confidence: None,
+                    fusion: Vec::new(),
                 })
             }
         },

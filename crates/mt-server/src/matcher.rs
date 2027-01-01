@@ -5,6 +5,8 @@
 use rusqlite::{Connection, params};
 
 use mt_core::score::{ScoreBreakdown, TrackMeta, Weights};
+use mt_sources::fuse::{ConfidenceTier, Current as FuseCurrent, FusedProposal, confidence_tier};
+use mt_sources::provider::SourceCandidate;
 use mt_sources::{HttpGet, MusicBrainz, ReleaseQuery, UreqClient};
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -28,6 +30,40 @@ pub struct MatchCand {
     /// 打分逐项构成：界面要能回答「为什么是它」（可解释性是硬要求）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakdown: Option<ScoreBreakdown>,
+    /// #1031 第 3b-2 片：多源融合证据/置信度分档（仅展示，不改采纳判定）。
+    /// 只有经 `SourceRegistry` 多源派发得到的文本源候选会带；MB 主链路/指纹
+    /// 候选可缺席（`None`），旧消费方无需改。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fusion: Option<CandidateFusion>,
+}
+
+/// 单个字段的多源融合证据（#1031 第 3b-2 片）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct FusedFieldView {
+    pub field: String,
+    pub value: String,
+    pub from: Option<String>,
+    pub sources: Vec<String>,
+    pub alternatives: Vec<FusionAlternative>,
+    pub confidence: f32,
+    pub tier: String,
+    pub tier_label: String,
+}
+
+/// 冲突备选（另一源给出的不同值）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct FusionAlternative {
+    pub source: String,
+    pub value: String,
+}
+
+/// 候选级融合视图：该候选命中的字段融合证据 + 最高置信度档位。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct CandidateFusion {
+    pub confidence: f32,
+    pub tier: String,
+    pub tier_label: String,
+    pub fields: Vec<FusedFieldView>,
 }
 
 const MB_BASE: &str = "https://musicbrainz.org";
@@ -360,6 +396,7 @@ where
             duration_sec: None,
             track_no: None,
             breakdown: None,
+            fusion: None,
         })
         .collect();
     Ok(rank_by_engine(&release_local(q), out, metas))
@@ -440,6 +477,7 @@ pub fn fingerprint_cand(conn: &Connection, track_id: i64) -> Option<MatchCand> {
         duration_sec: None,
         track_no: None,
         breakdown: None,
+        fusion: None,
     })
 }
 
@@ -529,6 +567,7 @@ pub fn search_text_against(
             duration_sec,
             track_no: None,
             breakdown: None,
+            fusion: None,
         });
     };
 
@@ -601,13 +640,37 @@ pub fn search_text_against(
 /// 与 `search_text_against` 的区别：不手写网易云/QQ，而是经 `source_registry::search_all`
 /// 派发所有 enabled 且未熔断的源，取**文本源**（网易云/QQ）候选，映射成 `MatchCand`，
 /// 再由 `rank_by_engine` 按本地元数据评分。`search_text_against` 保留（既有调用方仍用），
-/// 此函数供 `/api/match` 兜底分支逐步迁移。
+/// 此函数供 `/api/match` 兜底分支使用。
+///
+/// 第 3b-2 片：候选还会得到 `fusion`（多源融合置信度 + 档位 + 可解释字段），
+/// 仅作展示；排序/采纳判定仍走 `rank_by_engine` + 安全阈值（0.85 / `MIN_MARGIN`）。
 pub fn registry_text_candidates(
     conn: &Connection,
     local: &TrackMeta,
     title: &str,
     artist: Option<&str>,
 ) -> Vec<MatchCand> {
+    registry_text_candidates_with(local, title, artist, |q| {
+        // 只派发文本源（网易云/QQ）；MB 主链路在 `api_match` 已单独查，不重复。
+        crate::source_registry::search_all(conn, q, &["netease", "qq"])
+    })
+}
+
+/// 可注入搜索器的 `registry_text_candidates`（测试用受控候选，不触网）。
+pub(crate) fn registry_text_candidates_with<F>(
+    local: &TrackMeta,
+    title: &str,
+    artist: Option<&str>,
+    search: F,
+) -> Vec<MatchCand>
+where
+    F: FnOnce(
+        &mt_sources::SearchQuery,
+    ) -> Vec<(
+        String,
+        Result<Vec<SourceCandidate>, mt_sources::SourceError>,
+    )>,
+{
     let title = title.trim();
     if title.is_empty() {
         return Vec::new();
@@ -626,8 +689,7 @@ pub fn registry_text_candidates(
         },
         isrc: None,
     };
-    // 只派发文本源（网易云/QQ）；MB 主链路在 `api_match` 已单独查，不重复。
-    let outcomes = crate::source_registry::search_all(conn, &q, &["netease", "qq"]);
+    let outcomes = search(&q);
 
     let mut cands: Vec<MatchCand> = Vec::new();
     let mut metas: Vec<TrackMeta> = Vec::new();
@@ -638,7 +700,7 @@ pub fn registry_text_candidates(
             if c.source_id != "netease" && c.source_id != "qq" {
                 continue;
             }
-            let Some(t) = c.title else { continue };
+            let Some(t) = c.title.clone() else { continue };
             metas.push(TrackMeta {
                 title: Some(t.clone()),
                 artist: c.artist.clone(),
@@ -663,12 +725,25 @@ pub fn registry_text_candidates(
                 duration_sec: c.duration_sec,
                 track_no: None,
                 breakdown: None,
+                fusion: None,
             });
         }
     }
 
     let mut out = rank_by_engine(local, cands, metas);
     out.sort_by(|a, b| b.score.total_cmp(&a.score));
+
+    // 多源融合的投票单位是「源」而不是「命中」：每个源取排序最高的候选作为
+    // 该源的代表投票，避免同源多条命中互相稀释/重复计票（fuse_candidates 按
+    // source_id 去重计票，但会把同源其它候选的不同值也当成别的值组）。
+    let mut seen_sources = std::collections::HashSet::new();
+    let reps: Vec<MatchCand> = out
+        .iter()
+        .filter(|c| seen_sources.insert(c.source.clone()))
+        .cloned()
+        .collect();
+    let fused = fuse_match_candidates(&reps, &FuseCurrent::default());
+
     let mut seen = std::collections::HashSet::new();
     out.retain(|c| {
         let key = format!(
@@ -679,7 +754,193 @@ pub fn registry_text_candidates(
         seen.insert(key)
     });
     out.truncate(12);
+    for c in &mut out {
+        c.fusion = Some(candidate_fusion_for(c, &fused));
+    }
     out
+}
+
+/// 当前本地标签 → 融合同的 `Current`（只取融合关心的四个字段）。
+pub fn current_from_meta(local: &TrackMeta) -> FuseCurrent {
+    FuseCurrent {
+        title: local.title.clone(),
+        artist: local.artist.clone(),
+        album: local.album.clone(),
+        year: local.year,
+    }
+}
+
+/// 对 `MatchCand` 列表跑多源融合（#1031 第 3b-2 片）。
+///
+/// 纯展示用途：输出逐字段 `FusedProposal`（含 confidence / sources / alternatives），
+/// 不改候选分数、不参与 `pick`/采纳判定。
+pub fn fuse_match_candidates(cands: &[MatchCand], current: &FuseCurrent) -> Vec<FusedProposal> {
+    let source_cands: Vec<SourceCandidate> = cands
+        .iter()
+        .map(|c| SourceCandidate {
+            source_id: c.source.clone(),
+            external_id: c.release_id.clone(),
+            title: Some(c.title.clone()).filter(|t| !t.trim().is_empty()),
+            artist: c.artist.clone(),
+            album: c.album.clone(),
+            year: c.year,
+            track_count: c.track_count,
+            duration_sec: c.duration_sec,
+            isrc: None,
+            cover_urls: Vec::new(),
+            score_hint: 0.0,
+            raw: serde_json::Value::Null,
+        })
+        .collect();
+    fuse_source_candidates(&source_cands, current)
+}
+
+/// 对统一候选跑多源融合（供 `/api/match` 与后台刮削共用）。
+pub fn fuse_source_candidates(
+    cands: &[SourceCandidate],
+    current: &FuseCurrent,
+) -> Vec<FusedProposal> {
+    mt_sources::fuse::fuse_candidates(cands, current)
+}
+
+/// `FusedProposal` → 可序列化字段视图（含档位字符串与中文标签）。
+pub fn fused_field_views(fields: &[FusedProposal]) -> Vec<FusedFieldView> {
+    fields
+        .iter()
+        .map(|p| {
+            let tier = confidence_tier(p.confidence);
+            FusedFieldView {
+                field: p.field.clone(),
+                value: p.value.clone(),
+                from: p.from.clone(),
+                sources: p.sources.clone(),
+                alternatives: p
+                    .alternatives
+                    .iter()
+                    .map(|(source, value)| FusionAlternative {
+                        source: source.clone(),
+                        value: value.clone(),
+                    })
+                    .collect(),
+                confidence: p.confidence,
+                tier: tier.as_str().to_string(),
+                tier_label: tier.label_zh().to_string(),
+            }
+        })
+        .collect()
+}
+
+/// 融合字段的最高置信度 → 总体档位；空字段按未匹配处理。
+pub fn overall_fusion_tier(fields: &[FusedFieldView]) -> ConfidenceTier {
+    fields
+        .iter()
+        .map(|f| f.confidence)
+        .fold(None, |acc: Option<f32>, c| {
+            Some(acc.map_or(c, |a| a.max(c)))
+        })
+        .map(confidence_tier)
+        .unwrap_or(ConfidenceTier::Unmatched)
+}
+
+/// 汇总候选上的融合字段（同字段同值合并来源/备选，置信度取最高），
+/// 供 `/api/match` 顶层 `fusion` 展示。
+pub fn merge_candidate_fusion_fields(cands: &[MatchCand]) -> Vec<FusedFieldView> {
+    let mut out: Vec<FusedFieldView> = Vec::new();
+    for cand in cands {
+        let Some(fusion) = &cand.fusion else { continue };
+        for fv in &fusion.fields {
+            if let Some(existing) = out
+                .iter_mut()
+                .find(|e| e.field == fv.field && norm(&e.value) == norm(&fv.value))
+            {
+                for s in &fv.sources {
+                    if !existing.sources.contains(s) {
+                        existing.sources.push(s.clone());
+                    }
+                }
+                for a in &fv.alternatives {
+                    if !existing
+                        .alternatives
+                        .iter()
+                        .any(|x| x.source == a.source && x.value == a.value)
+                    {
+                        existing.alternatives.push(a.clone());
+                    }
+                }
+                if fv.confidence > existing.confidence {
+                    existing.confidence = fv.confidence;
+                    existing.tier = fv.tier.clone();
+                    existing.tier_label = fv.tier_label.clone();
+                    existing.from = fv.from.clone();
+                }
+            } else {
+                out.push(fv.clone());
+            }
+        }
+    }
+    out.sort_by_key(|f| match f.field.as_str() {
+        "title" => 0,
+        "artist" => 1,
+        "album" => 2,
+        "year" => 3,
+        _ => 9,
+    });
+    out
+}
+
+fn candidate_field_value<'a>(
+    cand: &'a MatchCand,
+    field: &str,
+) -> Option<std::borrow::Cow<'a, str>> {
+    match field {
+        "title" => Some(std::borrow::Cow::Borrowed(cand.title.as_str())),
+        "artist" => cand.artist.as_deref().map(std::borrow::Cow::Borrowed),
+        "album" => cand.album.as_deref().map(std::borrow::Cow::Borrowed),
+        "year" => cand.year.map(|y| std::borrow::Cow::Owned(y.to_string())),
+        _ => None,
+    }
+}
+
+/// 单个候选在融合结果里的视图：只收集该候选**与融合胜出值一致**的字段，
+/// 置信度取该候选所有有值字段的融合置信度**平均值**（与融合胜出值冲突的
+/// 字段按 0 计，缺值不参与平均）——避免「标题冲突但歌手/专辑一致」被误报成
+/// 高置信，也避免单源缺失的年份把多数一致的核心字段整体拖到低档。
+/// 候选没有任何可比较字段时置信度 0（未匹配）。
+pub fn candidate_fusion_for(cand: &MatchCand, fused: &[FusedProposal]) -> CandidateFusion {
+    let mut views = Vec::new();
+    let mut sum = 0.0_f32;
+    let mut count = 0usize;
+    for p in fused {
+        let Some(cand_value) = candidate_field_value(cand, &p.field) else {
+            continue;
+        };
+        let cand_value = cand_value.trim();
+        if cand_value.is_empty() {
+            continue;
+        }
+        let field_conf = if norm(cand_value) == norm(&p.value) {
+            if let Some(view) = fused_field_views(std::slice::from_ref(p))
+                .into_iter()
+                .next()
+            {
+                views.push(view);
+            }
+            p.confidence
+        } else {
+            // 候选给了不同的值：该字段不支持融合胜出值，按 0 计。
+            0.0
+        };
+        sum += field_conf;
+        count += 1;
+    }
+    let confidence = if count == 0 { 0.0 } else { sum / count as f32 };
+    let tier = confidence_tier(confidence);
+    CandidateFusion {
+        confidence,
+        tier: tier.as_str().to_string(),
+        tier_label: tier.label_zh().to_string(),
+        fields: views,
+    }
 }
 
 /// 多假设匹配：一次查询不行就换几种读法再查，取分最高的候选。
@@ -983,6 +1244,7 @@ mod tests {
                     duration_sec: None,
                     track_no: None,
                     breakdown: None,
+                    fusion: None,
                 }])
             } else {
                 Ok(vec![])
@@ -1029,6 +1291,7 @@ mod tests {
             duration_sec: None,
             track_no: None,
             breakdown: None,
+            fusion: None,
         }
     }
 
@@ -1466,6 +1729,7 @@ mod tests {
                 duration_sec: None,
                 track_no: None,
                 breakdown: None,
+                fusion: None,
             },
             MatchCand {
                 source: "musicbrainz".into(),
@@ -1479,6 +1743,7 @@ mod tests {
                 duration_sec: None,
                 track_no: None,
                 breakdown: None,
+                fusion: None,
             },
         ];
         let metas = cands
@@ -1514,6 +1779,7 @@ mod tests {
             duration_sec: None,
             track_no: None,
             breakdown: None,
+            fusion: None,
         }
     }
 
@@ -1664,5 +1930,208 @@ mod tests {
             cand.breakdown.is_none(),
             "指纹置信度不是七维归一化分，不能附上会对不上分的 breakdown"
         );
+    }
+
+    fn sc(
+        source: &str,
+        external_id: &str,
+        title: &str,
+        artist: &str,
+        album: Option<&str>,
+        year: Option<i32>,
+    ) -> SourceCandidate {
+        SourceCandidate {
+            source_id: source.to_string(),
+            external_id: external_id.to_string(),
+            title: Some(title.to_string()),
+            artist: Some(artist.to_string()),
+            album: album.map(str::to_string),
+            year,
+            track_count: None,
+            duration_sec: Some(269),
+            isrc: None,
+            cover_urls: Vec::new(),
+            score_hint: 0.0,
+            raw: serde_json::Value::Null,
+        }
+    }
+
+    /// #1031 第 3b-1/3b-2 片：`/api/match` 文本源兜底走 registry 派发结果，
+    /// 映射成 MatchCand 后仍由 `rank_by_engine` 排序；两源一致的候选得到
+    /// `fuse_candidates` 的高置信度（1.0 / high）。
+    #[test]
+    fn registry_text_candidates_fuse_two_agreeing_sources_to_high_confidence() {
+        let local = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            album: Some("叶惠美".into()),
+            duration_sec: 269,
+            track_no: Some(3),
+            year: Some(2003),
+            source_trust: 1.0,
+            album_artist: None,
+            disc_no: None,
+        };
+        let outcomes = vec![
+            (
+                "netease".to_string(),
+                Ok(vec![sc(
+                    "netease",
+                    "ne-1",
+                    "晴天",
+                    "周杰伦",
+                    Some("叶惠美"),
+                    Some(2003),
+                )]),
+            ),
+            (
+                "qq".to_string(),
+                Ok(vec![sc(
+                    "qq",
+                    "qq-1",
+                    "晴天",
+                    "周杰伦",
+                    Some("叶惠美"),
+                    Some(2003),
+                )]),
+            ),
+        ];
+        let cands =
+            registry_text_candidates_with(&local, " 晴天 ", Some("周杰伦"), move |q| {
+                assert_eq!(q.title, "晴天");
+                assert_eq!(q.artist.as_deref(), Some("周杰伦"));
+                assert_eq!(q.album.as_deref(), Some("叶惠美"));
+                assert_eq!(q.year, Some(2003));
+                assert_eq!(q.duration_ms, Some(269_000));
+                outcomes
+            });
+        assert_eq!(cands.len(), 1, "同标题/歌手跨源去重后只留一条：{cands:?}");
+        let fusion = cands[0].fusion.as_ref().expect("应附多源融合视图");
+        assert!(
+            (fusion.confidence - 1.0).abs() < 1e-6,
+            "两源在所有字段一致应为高置信，实际 {} ({})",
+            fusion.confidence,
+            fusion.tier
+        );
+        assert_eq!(fusion.tier, "high");
+        assert_eq!(fusion.tier_label, "高置信");
+        let title = fusion
+            .fields
+            .iter()
+            .find(|f| f.field == "title")
+            .expect("title 融合字段");
+        assert!(
+            title.sources.contains(&"netease".to_string())
+                && title.sources.contains(&"qq".to_string()),
+            "融合证据要保留两个来源：{:?}",
+            title.sources
+        );
+    }
+
+    /// 单源启用时融合置信度只能是 0.5（低置信），且不会伪造第二票。
+    #[test]
+    fn registry_text_candidates_single_source_stays_low_confidence() {
+        let local = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            album: Some("叶惠美".into()),
+            duration_sec: 269,
+            track_no: None,
+            year: Some(2003),
+            source_trust: 1.0,
+            album_artist: None,
+            disc_no: None,
+        };
+        let outcomes = vec![(
+            "netease".to_string(),
+            Ok(vec![sc(
+                "netease",
+                "ne-1",
+                "晴天",
+                "周杰伦",
+                Some("叶惠美"),
+                Some(2003),
+            )]),
+        )];
+        let cands =
+            registry_text_candidates_with(&local, "晴天", Some("周杰伦"), move |_| outcomes);
+        assert_eq!(cands.len(), 1);
+        let fusion = cands[0].fusion.as_ref().expect("单源也附融合视图");
+        assert!(
+            (fusion.confidence - 0.5).abs() < 1e-6,
+            "单源置信度只能是 0.5，实际 {}",
+            fusion.confidence
+        );
+        assert_eq!(fusion.tier, "low");
+    }
+
+    /// 两源冲突时保留 alternative，候选置信度不得被误报成高置信。
+    #[test]
+    fn fusion_candidates_keep_alternatives_and_lower_conflicting_candidate() {
+        let local = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            ..Default::default()
+        };
+        let cands = registry_text_candidates_with(&local, "晴天", Some("周杰伦"), |_| {
+            vec![
+                (
+                    "netease".to_string(),
+                    Ok(vec![sc(
+                        "netease",
+                        "ne-1",
+                        "晴天",
+                        "周杰伦",
+                        None,
+                        Some(2003),
+                    )]),
+                ),
+                (
+                    "qq".to_string(),
+                    Ok(vec![sc("qq", "qq-1", "晴天 (Live)", "周杰伦", None, None)]),
+                ),
+            ]
+        });
+        let winner = cands
+            .iter()
+            .find(|c| c.title == "晴天")
+            .expect("保留原版候选");
+        let fusion = winner.fusion.as_ref().expect("winner fusion");
+        assert!(
+            fusion.confidence < 0.85,
+            "标题 1:1 冲突时不能给高置信，实际 {}",
+            fusion.confidence
+        );
+        let title = fusion
+            .fields
+            .iter()
+            .find(|f| f.field == "title")
+            .expect("title 融合字段");
+        assert_eq!(title.confidence, 0.5, "1:1 冲突融合置信度为 0.5");
+        assert!(
+            title
+                .alternatives
+                .iter()
+                .any(|a| a.source == "qq" && a.value == "晴天 (Live)"),
+            "冲突值要进 alternatives：{:?}",
+            title.alternatives
+        );
+    }
+
+    /// `fuse_match_candidates` 映射：不改变候选自身 score，只产出可解释字段。
+    #[test]
+    fn fuse_match_candidates_emits_fields_without_touching_scores() {
+        let mut a = evidence_cand("mb", "musicbrainz", "晴天", Some("周杰伦"));
+        a.album = Some("叶惠美".into());
+        let mut b = evidence_cand("qq", "qq", "晴天", Some("周杰伦"));
+        b.album = Some("叶惠美".into());
+        let before: Vec<f64> = vec![a.score, b.score];
+        let fused = fuse_match_candidates(&[a.clone(), b.clone()], &FuseCurrent::default());
+        assert_eq!(before, vec![a.score, b.score], "融合不能改候选分数");
+        let title = fused.iter().find(|p| p.field == "title").expect("title");
+        assert_eq!(title.confidence, 1.0, "两源一致 title 满信心");
+        let views = fused_field_views(&fused);
+        assert_eq!(views.len(), 3, "title/artist/album：{views:?}");
+        assert_eq!(overall_fusion_tier(&views), ConfidenceTier::High);
     }
 }

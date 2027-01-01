@@ -1977,6 +1977,8 @@ pub(crate) struct ProposeOutcome {
     /// 用户把「缺值」误读成「一半像」的来源；`to_payload` 按 `known`
     /// 把未知维写成 null，与 `/api/match` 的 `score_breakdown` 同一口径。
     pub field_confidence: Option<[f32; 7]>,
+    /// #1031 第 3b-2 片：多源融合逐字段建议（仅展示，不参与写盘/采纳判定）。
+    pub fusion: Vec<mt_sources::FusedProposal>,
 }
 
 /// 七维 known 掩码 → 可读对象。
@@ -2034,6 +2036,8 @@ fn field_confidence_json(values: [f32; 7], known: [bool; 7]) -> serde_json::Valu
 
 impl ProposeOutcome {
     pub(crate) fn to_payload(&self) -> serde_json::Value {
+        let fusion_fields = matcher::fused_field_views(&self.fusion);
+        let fusion_tier = matcher::overall_fusion_tier(&fusion_fields);
         serde_json::json!({
             "ok": self.ok,
             "score": self.score,
@@ -2051,6 +2055,13 @@ impl ProposeOutcome {
             "field_confidence": match self.field_confidence.zip(self.known) {
                 Some((values, known)) => field_confidence_json(values, known),
                 None => serde_json::Value::Null,
+            },
+            // #1031 第 3b-2 片：多源融合逐字段证据（置信度/分档/alternatives），
+            // 只读展示；写盘口仍只认 proposals / ConfirmedPatch 闸门。
+            "fusion": {
+                "tier": fusion_tier.as_str(),
+                "tier_label": fusion_tier.label_zh(),
+                "fields": fusion_fields,
             },
         })
     }
@@ -3274,6 +3285,34 @@ fn is_local_sidecar(source: &str) -> bool {
     matches!(source, "mt.json" | "nfo")
 }
 
+/// #1031 第 3b-2 片：把多源召回的统一候选映射成 `SourceCandidate` 并跑
+/// `fuse_candidates`，输出逐字段融合建议（置信度/分档/alternatives）。
+///
+/// 仅作展示与解释；不改 `select_unified_hit` 的采纳判定，也不进写盘集合。
+fn fusion_from_hits(
+    local: &TrackMeta,
+    hits: &[textsource::UnifiedHit],
+) -> Vec<mt_sources::FusedProposal> {
+    let cands: Vec<mt_sources::provider::SourceCandidate> = hits
+        .iter()
+        .map(|h| mt_sources::provider::SourceCandidate {
+            source_id: h.source.clone(),
+            external_id: String::new(),
+            title: h.meta.title.clone().filter(|t| !t.trim().is_empty()),
+            artist: h.meta.artist.clone(),
+            album: h.meta.album.clone(),
+            year: h.meta.year,
+            track_count: None,
+            duration_sec: (h.meta.duration_sec > 0).then_some(h.meta.duration_sec),
+            isrc: None,
+            cover_urls: Vec::new(),
+            score_hint: h.score,
+            raw: serde_json::Value::Null,
+        })
+        .collect();
+    matcher::fuse_source_candidates(&cands, &matcher::current_from_meta(local))
+}
+
 fn outcome_from_hits(
     local: &TrackMeta,
     hits: Vec<textsource::UnifiedHit>,
@@ -3294,8 +3333,10 @@ fn outcome_from_hits(
             second_score: None,
             known: None,
             field_confidence: None,
+            fusion: Vec::new(),
         };
     };
+    let fusion = fusion_from_hits(local, &hits);
     let mut reason = match base_reason {
         Some(base) => format!("{base}；{}", sel.hit.reason),
         None => sel.hit.reason.clone(),
@@ -3334,6 +3375,7 @@ fn outcome_from_hits(
             second_score: sel.second_score.map(f64::from),
             known: Some(sel.known),
             field_confidence: Some(sel.field_confidence),
+            fusion,
         };
     }
     // ambiguous 时仍给建议，但 ok=false → 人工复核；信任度维度仍来自 recognizer。
@@ -3353,6 +3395,7 @@ fn outcome_from_hits(
         second_score: sel.second_score.map(f64::from),
         known: Some(sel.known),
         field_confidence: Some(sel.field_confidence),
+        fusion,
     }
 }
 

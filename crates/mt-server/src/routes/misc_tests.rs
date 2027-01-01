@@ -20,6 +20,7 @@ fn cand(source: &str, id: &str, title: &str, score: f64) -> matcher::MatchCand {
         duration_sec: None,
         track_no: None,
         breakdown: None,
+        fusion: None,
     }
 }
 
@@ -112,6 +113,74 @@ fn match_payload_keeps_absent_breakdown_null() {
     );
     assert!(item["score_breakdown"].is_null(), "不能编造构成：{item:?}");
     assert_eq!(item["score"].as_f64(), Some(0.98), "旧字段保持不变");
+}
+
+/// #1031 第 3b-2 片：两个独立源给出相同字段时，候选与顶层都带融合置信度/分档；
+/// 置信度只作展示，`pick` 与原有分数口径不变。
+#[test]
+fn match_payload_exposes_fusion_high_tier_for_agreeing_sources() {
+    let mut a = cand("netease", "ne1", "晴天", 0.92);
+    a.artist = Some("周杰伦".into());
+    a.album = Some("叶惠美".into());
+    a.year = Some(2003);
+    let mut b = cand("qq", "qq1", "晴天", 0.90);
+    b.artist = Some("周杰伦".into());
+    b.album = Some("叶惠美".into());
+    b.year = Some(2003);
+    let payload = match_payload(vec![a, b]);
+    assert_eq!(payload["fusion"]["tier"], "high");
+    assert_eq!(payload["fusion"]["tier_label"], "高置信");
+    let title = payload["fusion"]["fields"]
+        .as_array()
+        .expect("fusion.fields")
+        .iter()
+        .find(|f| f["field"] == "title")
+        .expect("title 融合字段");
+    assert_eq!(title["confidence"], 1.0);
+    assert_eq!(title["tier"], "high");
+    assert!(
+        title["sources"].as_array().is_some_and(|s| s.len() == 2),
+        "融合 field 要保留两个支持来源：{title:?}"
+    );
+    for item in payload["candidates"].as_array().expect("candidates") {
+        let fusion = &item["fusion"];
+        assert_eq!(fusion["tier"], "high", "候选级融合档位：{item:?}");
+        assert_eq!(fusion["confidence"], 1.0);
+    }
+    assert_eq!(payload["pick"]["best"], serde_json::json!(0));
+}
+
+/// 冲突值必须留在融合字段的 alternatives 里；单源只能是低置信。
+#[test]
+fn match_payload_fusion_preserves_alternatives_and_single_source_low_tier() {
+    let mut a = cand("netease", "ne1", "晴天", 0.92);
+    a.artist = Some("周杰伦".into());
+    a.album = Some("叶惠美".into());
+    a.year = Some(2003);
+    let mut b = cand("qq", "qq1", "晴天 (Live)", 0.80);
+    b.artist = Some("周杰伦".into());
+    b.album = Some("叶惠美".into());
+    b.year = Some(2003);
+    let payload = match_payload(vec![a.clone(), b]);
+    let title = payload["fusion"]["fields"]
+        .as_array()
+        .expect("fusion.fields")
+        .iter()
+        .find(|f| f["field"] == "title")
+        .expect("title 融合字段");
+    assert_eq!(title["confidence"], 0.5, "1:1 冲突标题融合置信度 0.5");
+    assert!(
+        title["alternatives"].as_array().is_some_and(|alts| alts
+            .iter()
+            .any(|a| a["source"] == "qq" && a["value"] == "晴天 (Live)")),
+        "冲突值要留在 alternatives：{title:?}"
+    );
+
+    // 单源：四个字段都只有一票 → 0.5 低置信（不是高置信）。
+    let single = match_payload(vec![a]);
+    assert_eq!(single["fusion"]["tier"], "low");
+    assert_eq!(single["candidates"][0]["fusion"]["tier"], "low");
+    assert_eq!(single["candidates"][0]["fusion"]["confidence"], 0.5);
 }
 
 /// issue #7 契约：/api/match 的每个候选都带来源证据，pick 总带 margin。
