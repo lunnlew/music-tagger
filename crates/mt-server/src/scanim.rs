@@ -709,7 +709,14 @@ pub fn fill_file_meta_from_disk(
     track_id: i64,
 ) -> bool {
     let path = std::path::Path::new(root).join(rel_path);
-    let Ok(md) = std::fs::metadata(&path) else {
+    // 用**打开的读句柄**取元数据，不用 std::fs::metadata：后者在 Windows 上走
+    // GetFileAttributesEx，SMB 服务端对大小写不敏感——同一目录下并存
+    // `Song.flac` / `song.flac` 两个真文件时，两个名字都会 stat 到同一份。
+    // `File::open` 带 GENERIC_READ，服务端按大小写精确匹配，拿到的是这一首自己的大小。
+    let Ok(file) = std::fs::File::open(&path) else {
+        return false;
+    };
+    let Ok(md) = file.metadata() else {
         return false;
     };
     let mtime = md
@@ -1715,5 +1722,80 @@ mod tests {
         assert_eq!(tracks, 40, "遍历阶段已把 40 首元数据入库");
         assert_eq!(tags, 19, "取消前回调已确认的 19 首必须落库，之后的不再处理");
         assert_eq!(tags, tracks - 21, "取消边界不吞已确认曲目");
+    }
+
+    /// 同一目录下名字只差大小写、但确是两份不同文件（大小写敏感的 NAS）：
+    /// 两首都要落成两条 track，重扫幂等，不会互相顶掉或被对账误判成 missing。
+    ///
+    /// 真实 NAS 上就有这样的文件对（如 `Song.wav` 与 `song.wav`，大小/内容不同），
+    /// 修复前每个目录只入一条。
+    /// 仅在大小写敏感文件系统上能造夹具（容器测试环境是 Linux）；
+    /// 夹具放系统临时目录（`/tmp`），不放仓库内 `target/tmp-test`——后者在 WSL 下
+    /// 挂在 drvfs（Windows 盘）上仍是大小写不敏感的。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn case_only_sibling_files_are_both_indexed_and_rescan_is_stable() {
+        let dir = std::env::temp_dir().join(format!(
+            "mt-scanim-case-sibling-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        let db = std::sync::Mutex::new(mt_db::open_migrated(dir.join("d.db")).unwrap());
+        {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO library (name, base_dir) VALUES ('主库', ?1)",
+                params![dir.join("root").to_string_lossy()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO library_root (library_id, path) VALUES (1, ?1)",
+                params![dir.join("root").to_string_lossy()],
+            )
+            .unwrap();
+        }
+        let root = dir.join("root");
+        silence_wav(&root.join("Song.wav"));
+        silence_wav(&root.join("song.wav"));
+        let rep = import_root_controlled(&db, &root, Some(1), false, |_, _| true).unwrap();
+        assert_eq!(rep.audio, 2, "两份不同的文件都要计入音频");
+        assert_eq!(rep.added, 2, "两份都要入库");
+        assert_eq!(rep.missing, 0);
+
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        let rows: Vec<(String, String, String)> = conn
+            .prepare("SELECT rel_path, path_key, status FROM track ORDER BY rel_path")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 2, "两首必须各有一条 track: {rows:?}");
+        assert_eq!(rows[0].0, "Song.wav");
+        assert_eq!(rows[1].0, "song.wav");
+        assert_ne!(rows[0].1, rows[1].1, "path_key 必须互不相同: {rows:?}");
+        assert!(rows.iter().all(|r| r.2 == "active"), "{rows:?}");
+        drop(conn);
+
+        // 重扫：两首都还在、仍是两条、不新增也不漏
+        let rep2 = import_root_controlled(&db, &root, Some(1), false, |_, _| true).unwrap();
+        assert_eq!(rep2.added, 0, "重扫不应再新增");
+        assert_eq!(rep2.missing, 0, "重扫不能把其中一首判成缺失");
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        let (total, active): (i64, i64) = conn
+            .query_row(
+                "SELECT count(*), sum(status='active') FROM track",
+                [],
+                |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
+            )
+            .unwrap();
+        assert_eq!((total, active), (2, 2), "重扫后两条都 active");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
