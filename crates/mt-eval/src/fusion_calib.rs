@@ -10,23 +10,49 @@
 //! - 0.8：≥2 源支持胜出值，但存在分歧；
 //! - 0.5：单源支持（或两源各一票按优先级决胜）。
 //!
-//! 每条夹具按「最高建议 confidence」与 `MIN_AUTO` / `MIN_REVIEW` 得到融合建议决策，
-//! 与夹具的 `fusion.expected_decision` 对照；同时把 0.80 与 0.85 两档的结果并排输出，
-//! 用实测分布回答设计 §3 的问题（而不是凭猜）。
+//! ## 校准口径（#1031 第 4 片后半）
+//!
+//! 前半（PR #1100）的实测结论是：只看 confidence 时 0.8 档分不清「高质源 2:1 真配对」
+//! 与「低质源 2:1 误配」，抬 `MIN_AUTO` 到 0.85 又会回归既有 replay-gate。因此这里
+//! 在 confidence 之上引入**信任校准**（阈值全部来自 [`crate::thresholds`]）：
+//!
+//! 一条建议「可自动采纳」当且仅当：
+//! 1. `confidence >= MIN_AUTO`（0.80）；
+//! 2. 胜出值至少被 [`FUSION_MIN_SUPPORT`]（2）个不同源支持（多源同值加成）；
+//! 3. 胜出源里最高 `source_trust` ≥ [`FUSION_MIN_WINNER_TRUST`]（0.85）；
+//! 4. 没有信任冲突：`alternatives` 里反对源的最高 `source_trust` **不大于**胜出源最高值。
+//!
+//! 不满足 auto 时：`confidence >= MIN_REVIEW` → review，否则 none。
+//! 一条夹具的决策 = 各建议里**最保守**的那个（任一建议只能 review → 整条 review；
+//! 无建议 → none）。保守聚合保证「自动采纳的字段都是可信源多源支持的」。
+//!
+//! 每条夹具按 id 走 [`crate::golden::is_holdout_id`] 划分 train / holdout；
+//! 门禁只阻断 train（与候选级 replay 同一口径），holdout 只报告。
+//!
+//! 已知边界（记入 README / PR）：
+//! - `FusedProposal::alternatives` 只记录每个落选值组的**首个来源**（按夹具候选
+//!   输入顺序），同组其它来源的 trust 看不到。夹具候选应把 trust 最高的反对源放在
+//!   该组最前；要彻底消除这个边界需要改 `mt_sources::fuse`（生产共享实现），
+//!   不在本切片范围。
+//! - 生产 `fuse_candidates` 的 confidence 仍只看票数、`/api/match` 的融合视图仅展示；
+//!   本门禁校准的是「若按融合建议自动采纳」的评估口径，不改变生产采纳判定。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use mt_sources::fuse::{Current, FusedProposal, fuse_candidates};
+use mt_sources::fuse::{ConfidenceTier, Current, FusedProposal, confidence_tier, fuse_candidates};
 use mt_sources::provider::SourceCandidate;
 
-use crate::replay::{CandidateAlbum, ReplayError, load_file};
-use crate::thresholds::{MIN_AUTO, MIN_REVIEW};
+use crate::replay::{CandidateAlbum, GateVerdict, ReplayError, load_file};
+use crate::thresholds::{
+    FUSION_MAX_CONFLICT_MISADOPT, FUSION_MIN_SUPPORT, FUSION_MIN_TIER_AGREEMENT,
+    FUSION_MIN_WINNER_TRUST, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW,
+};
 
 /// 机器可读的融合校准报告 schema。
 pub const SCHEMA: &str = "mt-eval/fusion-calibration/v1";
 
-/// 固定参与对比的候选 MIN_AUTO 档位（设计 §3.2 的问题）。
+/// 固定参与对比的候选 MIN_AUTO 档位（设计 §3.2 的问题；旧口径对照，非门禁）。
 pub const COMPARE_MIN_AUTO: [f32; 2] = [0.80, 0.85];
 
 /// 融合时拿来比对「值是否真的变了」的当前本地标签。
@@ -94,13 +120,67 @@ fn conf_key(conf: f32) -> String {
     format!("{conf:.1}")
 }
 
-/// 建议 confidence → 决策（与 `decide` 共用 MIN_AUTO / MIN_REVIEW 口径）。
+/// 源信任度归一：非有限值（NaN / Inf）与负值按 0 处理（fail-closed）。
+fn norm_trust(trust: f32) -> f32 {
+    if trust.is_finite() && trust > 0.0 {
+        trust
+    } else {
+        0.0
+    }
+}
+
+/// `source_id → source_trust` 映射（同一源多候选取最大 trust；缺 `source_id` 的候选忽略）。
+fn trust_map(album: &CandidateAlbum) -> BTreeMap<&str, f32> {
+    let mut map: BTreeMap<&str, f32> = BTreeMap::new();
+    for c in &album.candidates {
+        let Some(sid) = c.source_id.as_deref().map(str::trim) else {
+            continue;
+        };
+        if sid.is_empty() {
+            continue;
+        }
+        let trust = norm_trust(c.source_trust);
+        map.entry(sid)
+            .and_modify(|t| {
+                if trust > *t {
+                    *t = trust;
+                }
+            })
+            .or_insert(trust);
+    }
+    map
+}
+
+/// 一组 source_id 里的最高 trust（缺映射按 0；空集合返回 None）。
+fn max_trust(sources: &[String], trusts: &BTreeMap<&str, f32>) -> Option<f32> {
+    sources
+        .iter()
+        .map(|s| trusts.get(s.trim()).copied().unwrap_or(0.0))
+        .fold(None, |acc: Option<f32>, t| {
+            Some(acc.map_or(t, |a| a.max(t)))
+        })
+}
+
+/// 建议 confidence → 决策（旧口径：只看 confidence；用于 `got_at_0_80/0_85` 对照）。
 pub fn decision_from_confidence(conf: Option<f32>, min_auto: f32) -> &'static str {
     match conf {
         Some(c) if c >= min_auto => "auto",
         Some(c) if c >= MIN_REVIEW => "review",
         _ => "none",
     }
+}
+
+/// 信任校准后的单条建议证据（`ProposalSummary` 的 additive 字段）。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct ProposalTrust {
+    /// 胜出源里最高的 `source_trust`（缺映射按 0）。
+    pub winner_trust: Option<f32>,
+    /// 反对源（`alternatives`）里最高的 `source_trust`；无备选为 None。
+    pub dissent_trust: Option<f32>,
+    /// 信任冲突：存在 trust 严格高于胜出源最高值的反对源。
+    pub trust_conflict: bool,
+    /// 该建议的校准决策（auto | review | none）。
+    pub calibrated_decision: String,
 }
 
 /// 一条融合建议的机器可读摘要。
@@ -112,10 +192,32 @@ pub struct ProposalSummary {
     pub sources: Vec<String>,
     pub alternatives: Vec<(String, String)>,
     pub confidence: f32,
+    /// 融合置信度档位（`mt_sources::fuse::confidence_tier`：high / review / low / unmatched）。
+    pub tier: String,
+    /// 多源同值加成：支持该值的独立源数（`sources.len()`）。
+    pub support: usize,
+    #[serde(flatten)]
+    pub trust: ProposalTrust,
 }
 
-impl From<&FusedProposal> for ProposalSummary {
-    fn from(p: &FusedProposal) -> Self {
+impl ProposalSummary {
+    fn new(p: &FusedProposal, trusts: &BTreeMap<&str, f32>) -> Self {
+        let winner_trust = max_trust(&p.sources, trusts);
+        let dissent_trust = max_trust(
+            &p.alternatives
+                .iter()
+                .map(|(s, _)| s.clone())
+                .collect::<Vec<_>>(),
+            trusts,
+        );
+        let trust_conflict = match (winner_trust, dissent_trust) {
+            (Some(w), Some(d)) => d > w,
+            _ => false,
+        };
+        let support = p.sources.len();
+        let calibrated_decision =
+            calibrated_proposal_decision(p.confidence, support, winner_trust, trust_conflict)
+                .to_string();
         Self {
             field: p.field.clone(),
             value: p.value.clone(),
@@ -123,7 +225,51 @@ impl From<&FusedProposal> for ProposalSummary {
             sources: p.sources.clone(),
             alternatives: p.alternatives.clone(),
             confidence: p.confidence,
+            tier: confidence_tier(p.confidence).as_str().to_string(),
+            support,
+            trust: ProposalTrust {
+                winner_trust,
+                dissent_trust,
+                trust_conflict,
+                calibrated_decision,
+            },
         }
+    }
+}
+
+/// 信任校准后的单条建议决策（auto | review | none）。
+///
+/// auto 条件见模块文档；不满足时按 `confidence >= MIN_REVIEW` 降级为 review，
+/// 否则 none（无 confidence 或低于 review 下限）。
+pub fn calibrated_proposal_decision(
+    confidence: f32,
+    support: usize,
+    winner_trust: Option<f32>,
+    trust_conflict: bool,
+) -> &'static str {
+    let auto_ok = confidence >= MIN_AUTO
+        && support >= FUSION_MIN_SUPPORT
+        && winner_trust.is_some_and(|t| t >= FUSION_MIN_WINNER_TRUST)
+        && !trust_conflict;
+    if auto_ok {
+        "auto"
+    } else if confidence >= MIN_REVIEW {
+        "review"
+    } else {
+        "none"
+    }
+}
+
+/// 多条建议 → 一条夹具的决策：保守聚合（任一 review → review；全 auto → auto；空 → none）。
+pub fn conservative_item_decision(decisions: &[&str]) -> &'static str {
+    if decisions.is_empty() {
+        "none"
+    } else if decisions.iter().all(|d| *d == "auto") {
+        "auto"
+    } else if decisions.iter().any(|d| *d == "auto" || *d == "review") {
+        "review"
+    } else {
+        "none"
     }
 }
 
@@ -133,22 +279,40 @@ pub struct FusionItem {
     pub id: String,
     pub scenario: String,
     pub expected: String,
-    /// 当前 `MIN_AUTO` 下的融合建议决策。
+    /// 是否 holdout 划分（`golden::is_holdout_id`）。
+    pub holdout: bool,
+    /// 旧口径：只看最高 confidence + `MIN_AUTO` 的决策（非门禁，对照用）。
     pub got: String,
-    /// 以 0.80 / 0.85 两档分别得到的决策。
+    /// 旧口径：以 0.80 / 0.85 两档分别得到的决策。
     pub got_at_0_80: String,
     pub got_at_0_85: String,
     /// 本条所有建议里的最高 confidence（无建议时为 None）。
     pub max_confidence: Option<f32>,
+    /// 本条最高 confidence 对应的融合置信度档位。
+    pub tier: String,
+    /// 信任校准后的决策（门禁口径：auto | review | none）。
+    pub calibrated_decision: String,
+    /// 校准口径是否与 expected 一致。
+    pub calibrated_pass: bool,
+    /// 危险误配（校准口径）：期望不是 auto，却给出 auto。
+    pub calibrated_dangerous: bool,
+    /// 信任校准证据（逐建议汇总）。
+    pub max_winner_trust: Option<f32>,
+    pub max_dissent_trust: Option<f32>,
+    /// 是否存在信任冲突建议（反对源 trust 严格高于胜出源）。
+    pub trust_conflict: bool,
+    /// 冲突场景：存在带 `alternatives` 的建议。
+    pub conflict: bool,
     /// 本条逐建议 confidence 直方图。
     pub confidence_hist: BTreeMap<String, usize>,
     pub proposals: Vec<ProposalSummary>,
+    /// 旧口径（只看 confidence）是否与 expected 一致。
     pub pass: bool,
-    /// 危险误配：期望不是 auto，却给出 auto。
+    /// 旧口径危险误配：期望不是 auto，却给出 auto。
     pub dangerous: bool,
 }
 
-/// 按场景分组的统计。
+/// 按场景分组的统计（旧口径，对照用）。
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct ScenarioStats {
     pub total: usize,
@@ -158,7 +322,7 @@ pub struct ScenarioStats {
     pub max_confidence_hist: BTreeMap<String, usize>,
 }
 
-/// 一个 MIN_AUTO 档位的汇总对比。
+/// 一个 MIN_AUTO 档位的汇总对比（旧口径，非门禁）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ThresholdComparison {
     pub min_auto: f32,
@@ -168,27 +332,113 @@ pub struct ThresholdComparison {
     pub missed_auto: usize,
 }
 
-/// 整个夹具集的融合置信度分布与阈值对比。
+/// 一个 split（train / holdout）的信任校准统计。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct FusionSplitStats {
+    pub total: usize,
+    pub expected_auto: usize,
+    /// 校准决策为 auto 的条数。
+    pub auto: usize,
+    /// auto 且 expected == auto（校准口径下 auto 必然符合 expected 时等于 auto）。
+    pub auto_correct: usize,
+    pub auto_precision: Option<f64>,
+    /// auto_correct / expected_auto。
+    pub auto_recall: Option<f64>,
+    pub review: usize,
+    pub none: usize,
+    /// 校准决策与 expected 一致的条数。
+    pub pass: usize,
+    pub pass_rate: Option<f64>,
+    /// 校准口径危险误配数（expected != auto 却 auto）。
+    pub dangerous: usize,
+    /// expected == auto 但校准决策不是 auto（漏自动）。
+    pub missed_auto: usize,
+    /// 冲突场景条数（存在带 alternatives 的建议）。
+    pub conflict_items: usize,
+    /// 冲突场景里校准决策为 auto 的条数。
+    pub conflict_auto: usize,
+    /// 冲突场景误采纳数（expected != auto 却 auto）。
+    pub conflict_misadopted: usize,
+    /// 冲突场景误采纳率；无冲突场景时为 None。
+    pub conflict_misadopt_rate: Option<f64>,
+    /// 高置信档（`tier == "high"`）条数。
+    pub high_tier_items: usize,
+    /// 高置信档里校准决策与 expected 一致的条数。
+    pub high_tier_pass: usize,
+    /// 高置信档可信采纳一致率（high_tier_pass / high_tier_items）。
+    pub tier_agreement: Option<f64>,
+    /// 校准口径下不符合 expected 的条目（按 id 升序）。
+    pub failures: Vec<FusionFailure>,
+}
+
+/// 校准口径下的失败条目（可定位到夹具 id 与逐字段建议）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct FusionFailure {
+    pub id: String,
+    pub scenario: String,
+    pub expected: String,
+    pub got: String,
+    pub max_confidence: Option<f32>,
+    pub tier: String,
+    pub max_winner_trust: Option<f32>,
+    pub max_dissent_trust: Option<f32>,
+    pub trust_conflict: bool,
+    pub conflict: bool,
+    pub proposals: Vec<ProposalSummary>,
+}
+
+impl FusionSplitStats {
+    fn finish(&mut self) {
+        self.auto_precision =
+            (self.auto > 0).then_some(self.auto_correct as f64 / self.auto as f64);
+        self.auto_recall = (self.expected_auto > 0)
+            .then_some(self.auto_correct as f64 / self.expected_auto as f64);
+        self.pass_rate = (self.total > 0).then_some(self.pass as f64 / self.total as f64);
+        self.conflict_misadopt_rate = (self.conflict_items > 0)
+            .then_some(self.conflict_misadopted as f64 / self.conflict_items as f64);
+        self.tier_agreement = (self.high_tier_items > 0)
+            .then_some(self.high_tier_pass as f64 / self.high_tier_items as f64);
+    }
+}
+
+/// 整个夹具集的融合置信度分布、旧口径阈值对比与信任校准统计。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct FusionDistribution {
     pub schema: String,
+    /// 校准口径名（门禁使用的决策规则）。
+    pub caliber: String,
     pub min_auto: f32,
     pub items: usize,
     /// 全部建议的 confidence 直方图（键 "0.5" / "0.8" / "1.0"）。
     pub proposal_confidence_hist: BTreeMap<String, usize>,
     /// 全部夹具「取最高建议 confidence」后的直方图。
     pub album_max_confidence_hist: BTreeMap<String, usize>,
+    /// 按融合置信度档位（high/review/low/unmatched）的条目数。
+    pub by_tier: BTreeMap<String, usize>,
     pub by_scenario: BTreeMap<String, ScenarioStats>,
+    /// 旧口径（只看 confidence）的汇总（非门禁，对照用）。
     pub auto: usize,
     pub pass: usize,
     pub dangerous: usize,
     pub comparisons: Vec<ThresholdComparison>,
+    /// 信任校准门禁口径（train 阻断 / holdout 只报告）。
+    pub train: FusionSplitStats,
+    pub holdout: FusionSplitStats,
     /// 逐条结果（按 id 升序，与 replay 报告同一确定性口径）。
     pub items_out: Vec<FusionItem>,
 }
 
-fn eval_item(album: &CandidateAlbum, min_auto: f32) -> FusionItem {
+/// 校准口径的可读描述（写进 JSON 与人读报告）。
+pub fn caliber_description() -> String {
+    format!(
+        "auto iff confidence >= {MIN_AUTO:.2} && support >= {FUSION_MIN_SUPPORT} && winner_trust >= {FUSION_MIN_WINNER_TRUST:.2} && !trust_conflict; \
+         else review iff confidence >= {MIN_REVIEW:.2}; else none; item = conservative min over proposals; split by is_holdout_id; gate on train"
+    )
+}
+
+fn eval_item(album: &CandidateAlbum) -> FusionItem {
     let fusion = album.fusion.as_ref().expect("调用方已确认存在 fusion 字段");
+    let trusts = trust_map(album);
     let source_cands: Vec<SourceCandidate> =
         album.candidates.iter().map(to_source_candidate).collect();
     let proposals = fuse_candidates(&source_cands, &Current::from(&fusion.current));
@@ -197,24 +447,59 @@ fn eval_item(album: &CandidateAlbum, min_auto: f32) -> FusionItem {
     for p in &proposals {
         *confidence_hist.entry(conf_key(p.confidence)).or_insert(0) += 1;
     }
-    let got = decision_from_confidence(max_conf, min_auto);
+    let summaries: Vec<ProposalSummary> = proposals
+        .iter()
+        .map(|p| ProposalSummary::new(p, &trusts))
+        .collect();
+    let decisions: Vec<&str> = summaries
+        .iter()
+        .map(|s| s.trust.calibrated_decision.as_str())
+        .collect();
+    let calibrated_decision = conservative_item_decision(&decisions).to_string();
+    let got = decision_from_confidence(max_conf, MIN_AUTO);
     let expected = fusion.expected_decision.trim().to_string();
+    let tier = max_conf
+        .map(|c| confidence_tier(c).as_str().to_string())
+        .unwrap_or_else(|| ConfidenceTier::Unmatched.as_str().to_string());
+    let max_winner_trust = summaries
+        .iter()
+        .filter_map(|s| s.trust.winner_trust)
+        .fold(None, |acc: Option<f32>, t| {
+            Some(acc.map_or(t, |a| a.max(t)))
+        });
+    let max_dissent_trust = summaries
+        .iter()
+        .filter_map(|s| s.trust.dissent_trust)
+        .fold(None, |acc: Option<f32>, t| {
+            Some(acc.map_or(t, |a| a.max(t)))
+        });
     FusionItem {
         id: album.id.trim().to_string(),
         scenario: fusion.scenario.trim().to_string(),
+        holdout: crate::golden::is_holdout_id(album.id.trim()),
         pass: got == expected,
         dangerous: got == "auto" && expected != "auto",
+        calibrated_pass: calibrated_decision == expected,
+        calibrated_dangerous: calibrated_decision == "auto" && expected != "auto",
         expected,
         got: got.to_string(),
         got_at_0_80: decision_from_confidence(max_conf, COMPARE_MIN_AUTO[0]).to_string(),
         got_at_0_85: decision_from_confidence(max_conf, COMPARE_MIN_AUTO[1]).to_string(),
+        calibrated_decision,
         max_confidence: max_conf,
+        tier,
+        max_winner_trust,
+        max_dissent_trust,
+        trust_conflict: summaries.iter().any(|s| s.trust.trust_conflict),
+        conflict: summaries.iter().any(|s| !s.alternatives.is_empty()),
         confidence_hist,
-        proposals: proposals.iter().map(ProposalSummary::from).collect(),
+        proposals: summaries,
     }
 }
 
 /// 加载融合校准夹具目录：逐条校验 + id 唯一，不要求 8 类硬例齐全。
+///
+/// 空目录 / 没有任何 `*.jsonl` 时返回校验错误（不 panic）。
 pub fn load_fusion_dir(dir: &Path) -> Result<Vec<CandidateAlbum>, ReplayError> {
     let entries = std::fs::read_dir(dir).map_err(|source| ReplayError::Io {
         path: dir.display().to_string(),
@@ -232,9 +517,21 @@ pub fn load_fusion_dir(dir: &Path) -> Result<Vec<CandidateAlbum>, ReplayError> {
         }
     }
     paths.sort();
+    if paths.is_empty() {
+        return Err(ReplayError::Validate(format!(
+            "融合夹具目录下没有 *.jsonl：{}",
+            dir.display()
+        )));
+    }
     let mut albums = Vec::new();
     for path in &paths {
         albums.extend(load_file(path)?);
+    }
+    if albums.is_empty() {
+        return Err(ReplayError::Validate(format!(
+            "融合夹具集合为空：{}",
+            dir.display()
+        )));
     }
     let mut ids = BTreeSet::new();
     for album in &albums {
@@ -274,23 +571,25 @@ pub fn summarize(albums: &[CandidateAlbum]) -> Option<FusionDistribution> {
     let mut proposal_confidence_hist: BTreeMap<String, usize> = BTreeMap::new();
     let mut album_max_confidence_hist: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_scenario: BTreeMap<String, ScenarioStats> = BTreeMap::new();
+    let mut by_tier: BTreeMap<String, usize> = BTreeMap::new();
     for album in albums {
         if album.fusion.is_none() {
             continue;
         }
-        let item = eval_item(album, MIN_AUTO);
+        let item = eval_item(album);
         for p in &item.proposals {
             *proposal_confidence_hist
                 .entry(conf_key(p.confidence))
                 .or_insert(0) += 1;
         }
+        let max_key = item
+            .max_confidence
+            .map(conf_key)
+            .unwrap_or_else(|| "none".into());
         *album_max_confidence_hist
-            .entry(
-                item.max_confidence
-                    .map(conf_key)
-                    .unwrap_or_else(|| "none".into()),
-            )
+            .entry(max_key.clone())
             .or_insert(0) += 1;
+        *by_tier.entry(item.tier.clone()).or_insert(0) += 1;
         let scenario = by_scenario.entry(item.scenario.clone()).or_default();
         scenario.total += 1;
         if item.pass {
@@ -302,14 +601,7 @@ pub fn summarize(albums: &[CandidateAlbum]) -> Option<FusionDistribution> {
         if item.got == "auto" {
             scenario.auto_count += 1;
         }
-        *scenario
-            .max_confidence_hist
-            .entry(
-                item.max_confidence
-                    .map(conf_key)
-                    .unwrap_or_else(|| "none".into()),
-            )
-            .or_insert(0) += 1;
+        *scenario.max_confidence_hist.entry(max_key).or_insert(0) += 1;
         items_out.push(item);
     }
     items_out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -351,36 +643,178 @@ pub fn summarize(albums: &[CandidateAlbum]) -> Option<FusionDistribution> {
             }
         })
         .collect();
+    let (mut train, mut holdout) = (FusionSplitStats::default(), FusionSplitStats::default());
+    for item in &items_out {
+        let stats = if item.holdout {
+            &mut holdout
+        } else {
+            &mut train
+        };
+        stats.total += 1;
+        if item.expected == "auto" {
+            stats.expected_auto += 1;
+        }
+        match item.calibrated_decision.as_str() {
+            "auto" => {
+                stats.auto += 1;
+                if item.calibrated_pass {
+                    stats.auto_correct += 1;
+                }
+            }
+            "review" => stats.review += 1,
+            _ => stats.none += 1,
+        }
+        if item.calibrated_pass {
+            stats.pass += 1;
+        } else {
+            stats.failures.push(FusionFailure {
+                id: item.id.clone(),
+                scenario: item.scenario.clone(),
+                expected: item.expected.clone(),
+                got: item.calibrated_decision.clone(),
+                max_confidence: item.max_confidence,
+                tier: item.tier.clone(),
+                max_winner_trust: item.max_winner_trust,
+                max_dissent_trust: item.max_dissent_trust,
+                trust_conflict: item.trust_conflict,
+                conflict: item.conflict,
+                proposals: item.proposals.clone(),
+            });
+        }
+        if item.calibrated_dangerous {
+            stats.dangerous += 1;
+        }
+        if item.expected == "auto" && item.calibrated_decision != "auto" {
+            stats.missed_auto += 1;
+        }
+        if item.conflict {
+            stats.conflict_items += 1;
+            if item.calibrated_decision == "auto" {
+                stats.conflict_auto += 1;
+                if item.calibrated_dangerous {
+                    stats.conflict_misadopted += 1;
+                }
+            }
+        }
+        if item.tier == ConfidenceTier::High.as_str() {
+            stats.high_tier_items += 1;
+            if item.calibrated_pass {
+                stats.high_tier_pass += 1;
+            }
+        }
+    }
+    train.finish();
+    holdout.finish();
     Some(FusionDistribution {
         schema: SCHEMA.to_string(),
+        caliber: caliber_description(),
         min_auto: MIN_AUTO,
         items: items_out.len(),
         proposal_confidence_hist,
         album_max_confidence_hist,
+        by_tier,
         by_scenario,
         auto,
         pass,
         dangerous,
         comparisons,
+        train,
+        holdout,
         items_out,
     })
 }
 
-/// 融合校准报告的**结构**判定：夹具非空、每条都给出建议摘要即可通过。
+/// 融合门禁判定（**阻断**，train 口径；holdout 只报告）。
 ///
-/// 这里刻意**不**把 `dangerous`/`pass` 当作阻断条件：#1031 的实测结论是「0.80 档有
-/// 2 条低质源误配、0.85 档会回归既有 replay-gate」，二者都是需要人看见的数据，
-/// 而不是让校准 CLI 自己变红。危险误配与 expected 偏差在 JSON/人读报告与 CLI 输出里
-/// 如实展示，供阈值决策使用。
-pub fn fusion_verdict(dist: &FusionDistribution) -> crate::replay::GateVerdict {
+/// 检查顺序与原因：
+/// 1. 夹具非空；
+/// 2. 每条夹具都产出至少一条融合建议（`expected_decision == "none"` 的 noop 夹具除外）；
+/// 3. train 非空（holdout 占比过高或 id 划分异常）；
+/// 4. train 校准决策与 expected 不一致的条目为空（点名 id）；
+/// 5. train 无危险误配（expected != auto 却 auto）；
+/// 6. train 冲突场景误采纳率 ≤ [`FUSION_MAX_CONFLICT_MISADOPT`]（0.0）；
+/// 7. train auto recall ≥ [`MIN_AUTO_RECALL`]；
+/// 8. train 高置信档可信采纳一致率 ≥ [`FUSION_MIN_TIER_AGREEMENT`]；
+/// 9. 覆盖检查：高置信档、review 档、冲突场景都至少有一条 train 夹具（防止夹具退化成只剩一种形态）。
+pub fn fusion_verdict(dist: &FusionDistribution) -> GateVerdict {
     let mut reasons = Vec::new();
     if dist.items == 0 {
         reasons.push("融合校准夹具为空".to_string());
     }
-    if dist.items_out.iter().any(|i| i.max_confidence.is_none()) {
-        reasons.push("存在未产出任何融合建议的夹具（请检查 current 与候选字段）".to_string());
+    let no_proposal: Vec<&str> = dist
+        .items_out
+        .iter()
+        .filter(|i| i.max_confidence.is_none() && i.expected != "none")
+        .map(|i| i.id.as_str())
+        .collect();
+    if !no_proposal.is_empty() {
+        reasons.push(format!(
+            "存在未产出任何融合建议的夹具（请检查 current 与候选字段）: {}",
+            no_proposal.join(", ")
+        ));
     }
-    crate::replay::GateVerdict {
+    let train = &dist.train;
+    if train.total == 0 {
+        reasons.push("融合 train 为空（holdout 占比过高，或夹具 id 划分异常）".to_string());
+    }
+    if !train.failures.is_empty() {
+        let ids: Vec<&str> = train.failures.iter().map(|f| f.id.as_str()).collect();
+        reasons.push(format!(
+            "融合 train 校准失败 {} 条: {}",
+            ids.len(),
+            ids.join(", ")
+        ));
+    }
+    if train.dangerous > 0 {
+        reasons.push(format!(
+            "融合 train 危险误配 {} 条（expected != auto 却 auto）",
+            train.dangerous
+        ));
+    }
+    if train
+        .conflict_misadopt_rate
+        .is_some_and(|r| r > FUSION_MAX_CONFLICT_MISADOPT)
+    {
+        reasons.push(format!(
+            "融合 train 冲突场景误采纳率 {:.3} > {FUSION_MAX_CONFLICT_MISADOPT:.3}（{}/{}）",
+            train.conflict_misadopt_rate.unwrap_or(0.0),
+            train.conflict_misadopted,
+            train.conflict_items
+        ));
+    }
+    if train.auto_recall.unwrap_or(1.0) < MIN_AUTO_RECALL {
+        reasons.push(format!(
+            "融合 train auto recall {:.3} < {MIN_AUTO_RECALL}",
+            train.auto_recall.unwrap_or(0.0)
+        ));
+    }
+    if train
+        .tier_agreement
+        .is_some_and(|a| a < FUSION_MIN_TIER_AGREEMENT)
+    {
+        reasons.push(format!(
+            "融合 train 高置信档可信采纳一致率 {:.3} < {FUSION_MIN_TIER_AGREEMENT}（{}/{}）",
+            train.tier_agreement.unwrap_or(0.0),
+            train.high_tier_pass,
+            train.high_tier_items
+        ));
+    }
+    if train.total > 0 {
+        if train.high_tier_items == 0 {
+            reasons.push("融合 train 缺高置信档（confidence >= 0.85）夹具".to_string());
+        }
+        if train.conflict_items == 0 {
+            reasons.push("融合 train 缺冲突场景（带 alternatives 的建议）夹具".to_string());
+        }
+        if !dist
+            .items_out
+            .iter()
+            .any(|i| !i.holdout && i.tier == ConfidenceTier::Review.as_str())
+        {
+            reasons.push("融合 train 缺 review 档（0.70–0.84）夹具".to_string());
+        }
+    }
+    GateVerdict {
         passed: reasons.is_empty(),
         reasons,
     }
@@ -468,6 +902,150 @@ mod tests {
     }
 
     #[test]
+    fn calibrated_rule_separates_trusted_majority_from_low_quality_majority() {
+        // 高质源 2:1：胜出源 max trust 0.9 >= 0.85，反对源 0.6 不高于 0.9 -> auto。
+        let trusted = fusion_album(
+            "f-trusted-majority",
+            "majority_split",
+            "auto",
+            &[
+                ("musicbrainz", 0.9, "陈奕迅"),
+                ("discogs", 0.9, "陈奕迅"),
+                ("netease", 0.6, "群星"),
+            ],
+        );
+        // 低质源 2:1：胜出源 max trust 0.6 < 0.85，反对源 0.9 > 0.6 -> review。
+        let low_quality = fusion_album(
+            "f-low-quality-majority",
+            "low_quality_risk",
+            "review",
+            &[
+                ("musicbrainz", 0.9, "陈奕迅"),
+                ("netease", 0.6, "群星"),
+                ("qqmusic", 0.55, "群星"),
+            ],
+        );
+        // 单源高 trust：0.5 < MIN_AUTO -> review。
+        let single = fusion_album(
+            "f-single-nfo",
+            "single_source",
+            "review",
+            &[("nfo", 0.95, "陈奕迅")],
+        );
+        let dist = summarize(&[trusted, low_quality, single]).expect("应有融合分布");
+        let by_id: BTreeMap<_, _> = dist.items_out.iter().map(|i| (i.id.as_str(), i)).collect();
+        assert_eq!(by_id["f-trusted-majority"].calibrated_decision, "auto");
+        assert_eq!(by_id["f-trusted-majority"].max_winner_trust, Some(0.9));
+        assert_eq!(by_id["f-trusted-majority"].max_dissent_trust, Some(0.6));
+        assert!(!by_id["f-trusted-majority"].trust_conflict);
+        assert_eq!(
+            by_id["f-low-quality-majority"].calibrated_decision, "review",
+            "低质源 2:1 不得 auto"
+        );
+        assert!(by_id["f-low-quality-majority"].trust_conflict);
+        assert_eq!(
+            by_id["f-low-quality-majority"].got, "auto",
+            "旧口径会放行（对照）"
+        );
+        assert_eq!(by_id["f-single-nfo"].calibrated_decision, "review");
+        assert_eq!(dist.train.dangerous, 0);
+        assert_eq!(
+            dist.train.conflict_items, 2,
+            "两条多数夹具都有 alternatives"
+        );
+        assert_eq!(dist.train.conflict_misadopted, 0);
+        assert_eq!(dist.train.conflict_misadopt_rate, Some(0.0));
+    }
+
+    #[test]
+    fn trust_conflict_blocks_even_when_winner_trust_passes_floor() {
+        // 胜出：iTunes 0.8 + deezer 0.85（max 0.85 刚好过下限）；反对：MB 0.9（> 0.85）。
+        let conflict = fusion_album(
+            "f-conflict",
+            "low_quality_risk",
+            "review",
+            &[
+                ("itunes", 0.8, "群星"),
+                ("deezer", 0.85, "群星"),
+                ("musicbrainz", 0.9, "陈奕迅"),
+            ],
+        );
+        let dist = summarize(&[conflict]).expect("应有融合分布");
+        let item = &dist.items_out[0];
+        assert_eq!(item.max_confidence, Some(0.8));
+        assert_eq!(item.max_winner_trust, Some(0.85));
+        assert_eq!(item.max_dissent_trust, Some(0.9));
+        assert!(item.trust_conflict);
+        assert_eq!(item.calibrated_decision, "review");
+        assert!(item.calibrated_pass);
+    }
+
+    #[test]
+    fn conservative_aggregation_downgrades_whole_item_on_single_review_proposal() {
+        // 三个源对 title/artist/album 完全一致（1.0，trust 0.9/0.9/0.8 -> auto），
+        // 但只有 MusicBrainz 给出 year（单源 0.5 -> review）⇒ 整条必须 review。
+        let mixed: CandidateAlbum = serde_json::from_value(serde_json::json!({
+            "id": "f-mixed",
+            "hard_case": "script_variant",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "year": 2002,
+            "tracks": [{"title":"晴天","duration_sec":269,"track_no":1}],
+            "candidates": [
+                {"release_id":"mb-1","source_id":"musicbrainz","title":"叶惠美","artist":"周杰伦","year":2003,"track_count":1,"source_trust":0.9,"tracks":[{"title":"晴天","duration_sec":269,"track_no":1}]},
+                {"release_id":"dg-1","source_id":"discogs","title":"叶惠美","artist":"周杰伦","track_count":1,"source_trust":0.9,"tracks":[{"title":"晴天","duration_sec":269,"track_no":1}]},
+                {"release_id":"it-1","source_id":"itunes","title":"叶惠美","artist":"周杰伦","track_count":1,"source_trust":0.8,"tracks":[{"title":"晴天","duration_sec":269,"track_no":1}]}
+            ],
+            "expected": {"decision": "review"},
+            "fusion": {
+                "scenario": "single_source",
+                "expected_decision": "review",
+                "current": {"title":"叶惠美","artist":"周杰伦","album":"叶惠美","year":2002}
+            }
+        }))
+        .expect("album json");
+        let dist = summarize(&[mixed]).expect("应有融合分布");
+        let item = &dist.items_out[0];
+        assert_eq!(
+            item.proposals.len(),
+            1,
+            "只有 year 与现值不同：{:?}",
+            item.proposals
+        );
+        let year = &item.proposals[0];
+        assert_eq!(year.field, "year");
+        assert_eq!(year.value, "2003");
+        assert_eq!(year.confidence, 0.5);
+        assert_eq!(year.support, 1);
+        assert_eq!(year.tier, "low");
+        assert_eq!(year.trust.calibrated_decision, "review");
+        assert_eq!(item.calibrated_decision, "review");
+        assert!(item.calibrated_pass);
+        // 反向：同一形态但 year 由 MB+Discogs 两源一致给出 -> 1.0 且 trust 0.9 -> auto。
+        let trusted: CandidateAlbum = serde_json::from_value(serde_json::json!({
+            "id": "f-mixed-trusted",
+            "hard_case": "script_variant",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "year": 2002,
+            "tracks": [{"title":"晴天","duration_sec":269,"track_no":1}],
+            "candidates": [
+                {"release_id":"mb-1","source_id":"musicbrainz","title":"叶惠美","artist":"周杰伦","year":2003,"track_count":1,"source_trust":0.9,"tracks":[{"title":"晴天","duration_sec":269,"track_no":1}]},
+                {"release_id":"dg-1","source_id":"discogs","title":"叶惠美","artist":"周杰伦","year":2003,"track_count":1,"source_trust":0.9,"tracks":[{"title":"晴天","duration_sec":269,"track_no":1}]}
+            ],
+            "expected": {"decision": "review"},
+            "fusion": {
+                "scenario": "unanimous",
+                "expected_decision": "auto",
+                "current": {"title":"叶惠美","artist":"周杰伦","album":"叶惠美","year":2002}
+            }
+        }))
+        .expect("album json");
+        let dist = summarize(&[trusted]).expect("应有融合分布");
+        assert_eq!(dist.items_out[0].calibrated_decision, "auto");
+    }
+
+    #[test]
     fn legacy_albums_without_fusion_leave_report_field_none() {
         let album = fusion_album(
             "f-legacy",
@@ -485,12 +1063,10 @@ mod tests {
     }
 
     #[test]
-    fn shipped_fusion_fixtures_cover_four_scenarios_and_confidence_buckets() {
+    fn shipped_fusion_fixtures_pass_calibrated_gate_and_keep_legacy_contrast() {
         let albums = load_fusion_dir(&fusion_fixture_dir()).expect("融合夹具应可加载");
-        assert_eq!(albums.len(), 8, "应有 8 张融合校准夹具");
         let dist = summarize(&albums).expect("应有融合分布");
-        assert_eq!(dist.items, 8);
-        assert_eq!(dist.by_scenario.len(), 4);
+        assert!(dist.items >= 8, "融合校准夹具至少 8 张");
         assert!(
             dist.album_max_confidence_hist
                 .get("1.0")
@@ -512,7 +1088,7 @@ mod tests {
             "至少 2 张单源（0.5）夹具：{:?}",
             dist.album_max_confidence_hist
         );
-        // 0.80 档放过低质源误配，0.85 档拦住；由真实夹具钉住这一实测差异。
+        // 旧口径对照（非门禁）：0.80 档会放过低质源误配，0.85 档拦住但漏自动。
         let c80 = dist
             .comparisons
             .iter()
@@ -523,16 +1099,69 @@ mod tests {
             .iter()
             .find(|c| c.min_auto == 0.85)
             .expect("0.85 档");
-        assert!(c80.dangerous > 0, "0.80 档应测出低质源误配");
-        assert_eq!(c85.dangerous, 0, "0.85 档应拦住全部低质源误配");
-        assert_eq!(
-            dist.dangerous,
-            if dist.min_auto == 0.80 {
-                c80.dangerous
-            } else {
-                c85.dangerous
-            },
-            "当前 MIN_AUTO 的危险误配数应与对应档位一致"
+        assert!(c80.dangerous > 0, "旧 0.80 档应测出低质源误配");
+        assert!(
+            c85.dangerous > 0,
+            "旧 0.85 档仍拦不住「全低质源一致（confidence 1.0）」的误配（对照：抬阈值解决不了信任问题）"
         );
+        assert!(c85.missed_auto > 0, "旧 0.85 档应误杀高质源多数真配对");
+        assert_eq!(
+            (c80.dangerous, c80.missed_auto),
+            (7, 0),
+            "旧 0.80 档：15 auto / 7 危险误配 / 0 漏自动（19 张夹具实测）"
+        );
+        assert_eq!(
+            (c85.dangerous, c85.missed_auto),
+            (2, 4),
+            "旧 0.85 档：6 auto / 2 危险误配（全低质源一致）/ 4 漏自动（高质源多数）"
+        );
+        // 新口径（信任校准）：全绿、无危险误配。
+        let verdict = fusion_verdict(&dist);
+        assert!(
+            verdict.passed,
+            "出厂融合夹具应通过校准门禁: {:?}",
+            verdict.reasons
+        );
+        assert_eq!(dist.train.dangerous, 0);
+        assert_eq!(dist.holdout.dangerous, 0);
+        assert_eq!(dist.train.missed_auto, 0);
+        assert_eq!(dist.holdout.missed_auto, 0);
+        assert!(dist.train.total > 0);
+        assert!(dist.train.high_tier_items > 0);
+        assert!(dist.train.conflict_items > 0);
+    }
+
+    #[test]
+    fn fusion_verdict_blocks_on_train_failure_dangerous_and_names_ids() {
+        let mut albums = load_fusion_dir(&fusion_fixture_dir()).expect("融合夹具应可加载");
+        // 把一条 train 高质多数夹具的期望改成 review -> 校准 auto 变成「危险误配」。
+        let victim = albums
+            .iter_mut()
+            .find(|a| a.id == "fusion-majority-remaster-title")
+            .expect("夹具应在");
+        victim
+            .fusion
+            .as_mut()
+            .expect("有 fusion 字段")
+            .expected_decision = "review".to_string();
+        let dist = summarize(&albums).expect("应有融合分布");
+        let verdict = fusion_verdict(&dist);
+        assert!(!verdict.passed);
+        let joined = verdict.reasons.join("; ");
+        assert!(
+            joined.contains("fusion-majority-remaster-title"),
+            "{joined}"
+        );
+        assert!(joined.contains("危险误配"), "{joined}");
+    }
+
+    #[test]
+    fn empty_fusion_dir_is_an_error_not_a_panic() {
+        let dir = std::env::temp_dir().join(format!("mt-eval-empty-fusion-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("应能建临时目录");
+        let err = load_fusion_dir(&dir).expect_err("空目录必须报错");
+        assert!(err.to_string().contains("没有 *.jsonl"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

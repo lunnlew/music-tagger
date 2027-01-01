@@ -117,6 +117,22 @@ mt-eval run --set golden-v1 --fixtures recorded --out report/
 | Match latency p95 | +20% | 告警 |
 | Golden set 全量通过 | 100% | 阻断（用例本身不能删） |
 
+**多源融合门禁（#1031 第 4 片，2027-01-01，CI `eval-gate` job 已接入）**：
+`mt-eval replay-gate --engine fusion --dir tests/golden/fusion/v1`（19 张融合夹具，train 15 / holdout 4）
+按**信任校准口径**判定（阈值在 `crates/mt-eval/src/thresholds.rs`，口径说明见
+`tests/golden/fusion/v1/README.md`）：
+
+- 字段级 `auto` iff `confidence >= 0.80 && support >= 2 && winner_trust >= 0.85 && !trust_conflict`，
+  否则 `confidence >= 0.50` 判 `review`，否则 `none`；整条专辑保守聚合（任一 review → 整条 review）；
+- 门禁阻断项（train）：失败样例非空、危险误配（期望非 auto 却 auto）> 0、
+  冲突场景误采纳率 > 0.0、auto recall < 0.95、高置信档（最高 confidence = 1.0）一致率 < 0.95、
+  覆盖度不足；holdout 只报告。
+
+当前实测：train 15/15 符合 expected（auto 7/7、review 7、none 1），危险误配 0，冲突场景误采纳率 0.000，
+高置信档一致率 1.000；旧口径（只看 confidence ≥ 0.80）在同样 19 张上危险误配 7、冲突场景误采纳率 3/7，
+故不再作为门禁口径。生产 `/api/match` 的融合视图目前仍只做展示，本门禁校准的是
+「若按融合建议自动采纳」时的评估口径。
+
 **抗抖动**：连续跑 3 次取中位数；若 3 次结果不一致，说明有非确定性，先修确定性再加门禁。
 
 ### 25.6 线上精度监控
@@ -163,7 +179,7 @@ CI 只能证明"没变差"，证明不了"线上真实如何"。线上靠 §19.7
 | 版本类型 | 门槛 |
 |---|---|
 | 每次合并 | CI 门禁全绿（25.5） |
-| minor 版本 | CI `replay-gate --engine track` 全绿（当前 track holdout auto 49 / Wilson 0.927；门禁：train coverage ≥0.90、train/holdout auto precision ≥0.95、holdout auto ≥30、holdout Wilson 下界 ≥0.90）；对外不宣称 ≥99%（样本不足） |
+| minor 版本 | CI `replay-gate --engine track` 全绿（当前 track holdout auto 49 / Wilson 0.927；门禁：train coverage ≥0.90、train/holdout auto precision ≥0.95、holdout auto ≥30、holdout Wilson 下界 ≥0.90）；CI `replay-gate --engine fusion` 全绿（train 15 张全对、危险误配 0、冲突场景误采纳率 0.000、高置信档一致率 1.000）；对外不宣称 ≥99%（样本不足） |
 | major 版本 | 以上 + 影子模式评估报告 + 至少 1 个真实库的回归 |
 
 ### 25.10 不做的

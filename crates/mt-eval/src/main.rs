@@ -65,20 +65,20 @@ enum Cmd {
     },
     /// 候选级 replay 门禁：写机器可读 + 人读报告；判定不通过退出码 1
     ReplayGate {
-        /// 候选夹具目录（`tests/golden/candidates/v1`）
-        #[arg(long, default_value = "tests/golden/candidates/v1")]
-        dir: PathBuf,
-        /// JSON 报告输出路径（默认 <out>/replay-gate.json）
+        /// 候选夹具目录（`tests/golden/candidates/v1`；`--engine fusion` 时默认 `tests/golden/fusion/v1`）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// JSON 报告输出路径（默认 <out>/replay-gate.json；`--engine fusion` 时 <out>/replay-gate-fusion.json）
         #[arg(long)]
         json: Option<PathBuf>,
         /// 人读 Markdown 报告路径（默认 artifacts/mt-eval/replay-gate.md，相对当前目录）
         #[arg(long)]
         report: Option<PathBuf>,
-        /// 门禁口径：album（专辑级 score_album+decide，默认）| track（逐曲 recognize）
+        /// 门禁口径：album（专辑级 score_album+decide，默认）| track（逐曲 recognize）| fusion（多源融合信任校准）
         #[arg(long, default_value = "album")]
         engine: String,
     },
-    /// 多源融合阈值校准（#1031 第 4 片）：跑 fuse_candidates 输出 confidence 分布与 MIN_AUTO 对照
+    /// 多源融合阈值校准（#1031 第 4 片）：`replay-gate --engine fusion` 的兼容别名
     FusionGate {
         /// 融合夹具目录（`tests/golden/fusion/v1`）
         #[arg(long, default_value = "tests/golden/fusion/v1")]
@@ -235,12 +235,23 @@ fn main() -> anyhow::Result<()> {
             report,
             engine,
         } => {
+            if engine == "fusion" {
+                let dir = dir.unwrap_or_else(|| PathBuf::from("tests/golden/fusion/v1"));
+                return run_fusion_gate(
+                    &dir,
+                    json.unwrap_or_else(|| cli.out.join("replay-gate-fusion.json")),
+                    report.unwrap_or_else(|| {
+                        PathBuf::from("artifacts/mt-eval/replay-gate-fusion.md")
+                    }),
+                );
+            }
+            let dir = dir.unwrap_or_else(|| PathBuf::from("tests/golden/candidates/v1"));
             let albums = mt_eval::replay::load_dir(&dir)?;
             let rep = mt_eval::replay::replay(&albums);
             let verdict = match engine.as_str() {
                 "album" => mt_eval::replay::gate_verdict(&rep),
                 "track" => mt_eval::replay::track_gate_verdict(&rep),
-                other => anyhow::bail!("未知 --engine：{other}（album | track）"),
+                other => anyhow::bail!("未知 --engine：{other}（album | track | fusion）"),
             };
             let json_path = json.unwrap_or_else(|| cli.out.join("replay-gate.json"));
             // 先落盘再判定退出码：门禁失败时人读报告也必须能定位失败样例。
@@ -271,28 +282,11 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Cmd::FusionGate { dir, json, report } => {
-            let albums = mt_eval::load_fusion_dir(&dir)?;
-            let rep = mt_eval::replay(&albums);
-            let dist = rep.fusion.as_ref().expect("融合夹具必须产出融合分布");
-            let verdict = mt_eval::fusion_verdict(dist);
-            let json_path = json.unwrap_or_else(|| cli.out.join("fusion-gate.json"));
-            write_json_report(&json_path, &rep)?;
-            let report_path =
-                report.unwrap_or_else(|| PathBuf::from("artifacts/mt-eval/fusion-gate.md"));
-            write_human_report(&report_path, &rep, &dir, &verdict)?;
-            print_fusion(dist);
-            println!(
-                "fusion gate: {}（json: {}，人读: {}）",
-                if verdict.passed { "通过" } else { "失败" },
-                json_path.display(),
-                report_path.display()
-            );
-            if !verdict.passed {
-                anyhow::bail!("{}", verdict.reasons.join("; "));
-            }
-            Ok(())
-        }
+        Cmd::FusionGate { dir, json, report } => run_fusion_gate(
+            &dir,
+            json.unwrap_or_else(|| cli.out.join("fusion-gate.json")),
+            report.unwrap_or_else(|| PathBuf::from("artifacts/mt-eval/fusion-gate.md")),
+        ),
         Cmd::Shadow { dir, samples, json } => {
             let albums = match samples {
                 Some(sample_path) => mt_eval::shadow::load_samples(&sample_path)?,
@@ -338,16 +332,93 @@ fn write_human_report(
     Ok(())
 }
 
+/// 多源融合门禁入口（`replay-gate --engine fusion` 与 `fusion-gate` 共用）：
+/// 加载融合夹具 → replay → 信任校准判定 → 先落盘 JSON/人读报告再按判定决定退出码。
+fn run_fusion_gate(
+    dir: &std::path::Path,
+    json_path: PathBuf,
+    report_path: PathBuf,
+) -> anyhow::Result<()> {
+    let albums = mt_eval::load_fusion_dir(dir)?;
+    let rep = mt_eval::replay(&albums);
+    let Some(dist) = rep.fusion.as_ref() else {
+        anyhow::bail!("融合夹具必须产出融合分布");
+    };
+    let verdict = mt_eval::fusion_verdict(dist);
+    write_json_report(&json_path, &rep)?;
+    if let Some(parent) = report_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(
+        &report_path,
+        mt_eval::report::render_fusion_report(dist, dir, &verdict),
+    )?;
+    print_fusion(dist);
+    println!(
+        "fusion gate: {}（json: {}，人读: {}）",
+        if verdict.passed { "通过" } else { "失败" },
+        json_path.display(),
+        report_path.display()
+    );
+    if !verdict.passed {
+        anyhow::bail!("{}", verdict.reasons.join("; "));
+    }
+    Ok(())
+}
+
 fn write_report(out: &std::path::Path, rep: &mt_eval::GateReport) -> anyhow::Result<()> {
     std::fs::write(out.join("report.json"), serde_json::to_string_pretty(rep)?)?;
     Ok(())
 }
 
-/// 打印影子比对结果：总数 + 有分歧的专辑（样例）。
+/// 打印融合门禁结果：信任校准（门禁口径）+ 旧 confidence 口径对照（非门禁）。
 fn print_fusion(dist: &mt_eval::FusionDistribution) {
     println!(
-        "fusion: schema={} items={} min_auto={:.2} auto={} pass={} dangerous={}",
-        dist.schema, dist.items, dist.min_auto, dist.auto, dist.pass, dist.dangerous
+        "fusion: schema={} items={} caliber=\"{}\"",
+        dist.schema, dist.items, dist.caliber
+    );
+    for (label, stats) in [("train", &dist.train), ("holdout", &dist.holdout)] {
+        println!(
+            "  {label}: total={} expected_auto={} auto={} auto_correct={} auto_recall={:?} review={} none={} pass={} dangerous={} missed_auto={} conflict_items={} conflict_auto={} conflict_misadopted={} conflict_misadopt_rate={:?} high_tier={} high_tier_pass={} tier_agreement={:?}",
+            stats.total,
+            stats.expected_auto,
+            stats.auto,
+            stats.auto_correct,
+            stats.auto_recall,
+            stats.review,
+            stats.none,
+            stats.pass,
+            stats.dangerous,
+            stats.missed_auto,
+            stats.conflict_items,
+            stats.conflict_auto,
+            stats.conflict_misadopted,
+            stats.conflict_misadopt_rate,
+            stats.high_tier_items,
+            stats.high_tier_pass,
+            stats.tier_agreement,
+        );
+        for f in &stats.failures {
+            println!(
+                "    FAIL[{label}] {} scenario={} expected={} got={} conf={:?} tier={} winner_trust={:?} dissent_trust={:?} trust_conflict={} conflict={}",
+                f.id,
+                f.scenario,
+                f.expected,
+                f.got,
+                f.max_confidence,
+                f.tier,
+                f.max_winner_trust,
+                f.max_dissent_trust,
+                f.trust_conflict,
+                f.conflict,
+            );
+        }
+    }
+    println!(
+        "  legacy(confidence-only, non-gating): min_auto={:.2} auto={} pass={} dangerous={}",
+        dist.min_auto, dist.auto, dist.pass, dist.dangerous
     );
     println!(
         "  proposal_confidence_hist={:?}",
@@ -357,25 +428,12 @@ fn print_fusion(dist: &mt_eval::FusionDistribution) {
         "  album_max_confidence_hist={:?}",
         dist.album_max_confidence_hist
     );
+    println!("  by_tier={:?}", dist.by_tier);
     for c in &dist.comparisons {
         println!(
-            "  min_auto={:.2}: auto={} pass={} dangerous={} missed_auto={}",
+            "  legacy min_auto={:.2}: auto={} pass={} dangerous={} missed_auto={}",
             c.min_auto, c.auto, c.pass, c.dangerous, c.missed_auto
         );
-    }
-    for (scenario, s) in &dist.by_scenario {
-        println!(
-            "  scenario {scenario}: total={} pass={} dangerous={} auto={} hist={:?}",
-            s.total, s.pass, s.dangerous, s.auto_count, s.max_confidence_hist
-        );
-    }
-    for item in &dist.items_out {
-        if !item.pass {
-            println!(
-                "  FAIL {} scenario={} expected={} got={} conf={:?}",
-                item.id, item.scenario, item.expected, item.got, item.max_confidence
-            );
-        }
     }
 }
 
