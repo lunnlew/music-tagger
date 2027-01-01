@@ -127,7 +127,10 @@ Idle
 3. **原子写**：同目录 tmp + rename，与标签写入同一套工具函数。
 4. **失败隔离**：sidecar 写失败只记 `SidecarWarning`，不影响标签写入结果与版本链。
 5. **聚合去重**：同一专辑 12 首的写入会触发 12 次 `CommitOutcome`，`mt-sidecar` 按 `album_dir` 做 1 秒防抖，只生成一次 `album.nfo`。
-6. **导入**：启动扫描时若发现 `.mt.json`，可作为 `MetadataSource`（`source_trust = 1.0`）参与匹配——这是"换机恢复"路径。
+6. **导入**：启动扫描时若发现 `.mt.json`，可作为 `NfoSource` 本地文件源（`source_trust = 1.0`）参与匹配——这是"换机恢复"路径。
+   本地侧车（`album.nfo` / `.mt.json`）经 `SourceRegistry` 派发（宿主注入曲目路径上下文），
+   命中产出 `SourceCandidate` 进入多源融合与信任校准；开关仍由 `/api/sources` 的 `nfo` 行控制。
+   见 `docs/design/multi-source-integration.md` §9。
 
 ---
 

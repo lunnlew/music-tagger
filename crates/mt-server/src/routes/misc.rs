@@ -840,12 +840,14 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
                     .as_ref()
                     .map(|c| matcher::local_meta(c, track_id))
                     .unwrap_or_default();
-                // #1031 第 3b-1 片：文本源候选统一走 SourceRegistry（多源派发 seam）。
+                // #1031 第 3b-1 片（迭代 9 加本地侧车）：文本源 + 本地侧车候选统一走
+                // SourceRegistry（多源派发 seam）；track_id 供宿主构造曲目路径上下文，
+                // 本地文件源据此读同目录 album.nfo / .mt.json。
                 // 开库失败时 fail-closed 返回空候选（与 #102「无法核对开关按关闭处理」同口径），
                 // 不再回落绕过 registry 的旧 search_text_against 路径。
                 let text = match (conn.as_ref(), title.as_deref()) {
                     (Some(c), Some(t)) => {
-                        matcher::registry_text_candidates(c, &local, t, artist.as_deref())
+                        matcher::registry_text_candidates(c, track_id, &local, t, artist.as_deref())
                     }
                     _ => Vec::new(),
                 };

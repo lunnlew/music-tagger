@@ -31,11 +31,14 @@ pub use http::{HttpGet, UreqClient};
 pub use itunes::{AlbumHit, ITUNES_USER_AGENT, ITunes};
 pub use musicbrainz::{MusicBrainz, ReleaseQuery};
 pub use netease::{NETEASE_USER_AGENT, NetEase, NetEaseHit};
-pub use nfo::{AlbumNfo, TRUST_MT_JSON, TRUST_NFO, parse_mt_json, parse_nfo};
+pub use nfo::{
+    AlbumNfo, MT_JSON_SOURCE_ID, NFO_SOURCE_ID, NfoSource, TRUST_MT_JSON, TRUST_NFO, parse_mt_json,
+    parse_nfo,
+};
 pub use provider::{
     DiscogsSource, Health, HealthState, ITunesSource, MetadataSource, MusicBrainzSource,
-    NetEaseSource, QQSource, SearchQuery, SourceCandidate, SourceDescriptor, SourceKind,
-    SourceRegistry,
+    NetEaseSource, QQSource, SearchQuery, SourceCandidate, SourceContext, SourceDescriptor,
+    SourceKind, SourceRegistry,
 };
 pub use qqmusic::{QQ_USER_AGENT, QQMusic, TrackHit as QQTrackHit};
 pub use trust::{

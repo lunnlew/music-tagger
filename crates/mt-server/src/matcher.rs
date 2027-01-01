@@ -652,24 +652,42 @@ pub fn search_text_against(
     out
 }
 
-/// #1031 第 3b-2b 片：文本源候选统一走 `SourceRegistry`（多源派发 seam）。
+/// `/api/match` 兜底分支经 `SourceRegistry` 派发的源：文本源（网易云/QQ）+
+/// 本地侧车文件源（注册 id `nfo`，候选 `source_id` 为 `nfo` / `mt.json`）。
+/// MB 主链路在 `api_match` 已单独查，不重复。
+const MATCH_REGISTRY_SOURCES: &[&str] = &["netease", "qq", "nfo"];
+
+/// 候选的 `source_id` 是否属于 `/api/match` 兜底分支的源。
+fn is_registry_match_source(source_id: &str) -> bool {
+    matches!(source_id, "netease" | "qq" | "nfo" | "mt.json")
+}
+
+/// #1031 第 3b-2b 片（迭代 9 扩展本地侧车）：候选统一走 `SourceRegistry` 派发。
 ///
-/// 与 `search_text_against` 的区别：不手写网易云/QQ，而是经 `source_registry::search_all`
-/// 派发所有 enabled 且未熔断的源，取**文本源**（网易云/QQ）候选，映射成 `MatchCand`，
-/// 再由 `rank_by_engine` 按本地元数据评分。`search_text_against` 保留（既有调用方仍用），
+/// 与 `search_text_against` 的区别：不手写网易云/QQ，而是经 `source_registry` 派发
+/// enabled 且未熔断的源：文本源（网易云/QQ）+ 本地侧车文件源（`nfo`）。本地文件源
+/// 需要曲目路径上下文——这里用 `track_id` 从库里的曲目位置构造
+/// `SourceContext` 注入派发（文本源忽略它）。候选映射成 `MatchCand` 后由
+/// `rank_by_engine` 按本地元数据评分。`search_text_against` 保留（既有调用方仍用），
 /// 此函数供 `/api/match` 兜底分支使用。
 ///
 /// 第 3b-2 片：候选还会得到 `fusion`（多源融合置信度 + 档位 + 可解释字段），
 /// 仅作展示；排序/采纳判定仍走 `rank_by_engine` + 安全阈值（0.85 / `MIN_MARGIN`）。
 pub fn registry_text_candidates(
     conn: &Connection,
+    track_id: i64,
     local: &TrackMeta,
     title: &str,
     artist: Option<&str>,
 ) -> Vec<MatchCand> {
+    let ctx = crate::source_registry::context_for_track(conn, track_id);
     registry_text_candidates_with(local, title, artist, |q| {
-        // 只派发文本源（网易云/QQ）；MB 主链路在 `api_match` 已单独查，不重复。
-        crate::source_registry::search_all(conn, q, &["netease", "qq"])
+        crate::source_registry::search_all_with_context(
+            conn,
+            q,
+            MATCH_REGISTRY_SOURCES,
+            ctx.as_ref(),
+        )
     })
 }
 
@@ -713,34 +731,55 @@ where
     for (_id, result) in outcomes {
         let Ok(hits) = result else { continue };
         for c in hits {
-            // 只取文本源（网易云/QQ）；MB 候选在 `api_match` 主链路，不重复。
-            if c.source_id != "netease" && c.source_id != "qq" {
+            // 只取文本源（网易云/QQ）与本地侧车文件源（nfo/mt.json）；
+            // MB 候选在 `api_match` 主链路，不重复。
+            if !is_registry_match_source(&c.source_id) {
                 continue;
             }
-            let Some(t) = c.title.clone() else { continue };
+            // album.nfo 没有曲目标题：此时标题维度按未知处理（meta.title = None），
+            // 候选行用本地现值标题占位，避免空标题行。
+            let meta_title = c.title.clone().filter(|t| !t.trim().is_empty());
+            let display_title = meta_title
+                .clone()
+                .or_else(|| local.title.clone())
+                .unwrap_or_default();
+            if display_title.trim().is_empty() {
+                continue;
+            }
+            let track_no = c
+                .raw
+                .get("track_no")
+                .and_then(|v| v.as_u64())
+                .and_then(|v| u32::try_from(v).ok());
+            // 文本源不如指纹可信（0.8 保持不变）；本地侧车沿用既有引擎口径
+            // （album.nfo 0.9 / .mt.json 1.0）；融合信任校准另由 source_id 查共享信任表。
+            let source_trust = match c.source_id.as_str() {
+                "nfo" => mt_sources::nfo::TRUST_NFO,
+                "mt.json" => mt_sources::nfo::TRUST_MT_JSON,
+                _ => 0.8,
+            };
             metas.push(TrackMeta {
-                title: Some(t.clone()),
+                title: meta_title,
                 artist: c.artist.clone(),
                 album: c.album.clone(),
                 duration_sec: c.duration_sec.unwrap_or(0),
-                track_no: None,
+                track_no,
                 year: c.year,
-                // 文本源不如指纹可信
-                source_trust: 0.8,
+                source_trust,
                 album_artist: None,
                 disc_no: None,
             });
             cands.push(MatchCand {
                 source: c.source_id,
                 release_id: c.external_id,
-                title: t,
+                title: display_title,
                 artist: c.artist,
                 album: c.album,
                 year: c.year,
                 track_count: c.track_count,
                 score: 0.0,
                 duration_sec: c.duration_sec,
-                track_no: None,
+                track_no,
                 breakdown: None,
                 fusion: None,
             });
@@ -2122,6 +2161,123 @@ mod tests {
             fusion.confidence
         );
         assert_eq!(fusion.tier, "low");
+    }
+
+    /// #1031 迭代 9：本地侧车文件源（`nfo` 派发 id，候选 `source_id = "nfo"` /
+    /// `"mt.json"`）与文本源一起进入 `/api/match` 兜底候选映射与融合。
+    ///
+    /// `album.nfo` 没有曲目标题：候选行用本地现值标题占位，元数据维度仍是未知。
+    #[test]
+    fn registry_text_candidates_maps_and_fuses_local_sidecar_with_text_source() {
+        let local = TrackMeta {
+            title: Some("占位曲目".into()),
+            artist: Some("占位歌手".into()),
+            album: Some("占位专辑".into()),
+            duration_sec: 269,
+            track_no: None,
+            year: Some(2003),
+            source_trust: 1.0,
+            album_artist: None,
+            disc_no: None,
+        };
+        let outcomes = vec![
+            (
+                "qq".to_string(),
+                Ok(vec![sc(
+                    "qq",
+                    "qq-1",
+                    "占位曲目",
+                    "占位歌手",
+                    Some("占位专辑"),
+                    Some(2003),
+                )]),
+            ),
+            (
+                // 派发结果键是注册 id `nfo`，候选自报更细的 `source_id = "nfo"`。
+                "nfo".to_string(),
+                Ok(vec![SourceCandidate {
+                    source_id: "nfo".to_string(),
+                    external_id: "album.nfo".to_string(),
+                    title: None,
+                    artist: Some("占位歌手".to_string()),
+                    album: Some("占位专辑".to_string()),
+                    year: Some(2003),
+                    track_count: None,
+                    duration_sec: None,
+                    isrc: None,
+                    cover_urls: Vec::new(),
+                    score_hint: 0.0,
+                    raw: serde_json::Value::Null,
+                }]),
+            ),
+        ];
+        let cands =
+            registry_text_candidates_with(&local, "占位曲目", Some("占位歌手"), move |_| outcomes);
+        assert!(
+            !cands.is_empty(),
+            "本地侧车候选必须进入 /api/match 候选列表"
+        );
+        // 去重后可能只剩一条（本地侧车与文本源同标题/歌手），但融合字段保留两源证据。
+        let fusion = cands[0].fusion.as_ref().expect("应附多源融合视图");
+        let artist = fusion
+            .fields
+            .iter()
+            .find(|f| f.field == "artist")
+            .expect("artist 融合字段");
+        assert!(
+            artist.sources.contains(&"qq".to_string())
+                && artist.sources.contains(&"nfo".to_string()),
+            "融合证据须同时含本地侧车与文本源：{:?}",
+            artist.sources
+        );
+        assert_eq!(artist.confidence, 1.0, "两源同值满信心");
+        assert_eq!(
+            artist.calibrated_decision, "auto",
+            "nfo 0.95 + qq 0.55 同值、胜出信任 0.95 ≥ 0.85 → auto"
+        );
+        assert_eq!(fusion.calibrated_decision, "auto");
+    }
+
+    /// `mt.json` 候选（`source_id = "mt.json"`）带曲目标题，按共享信任表 1.0 校准。
+    #[test]
+    fn registry_text_candidates_maps_mt_json_candidate_with_title() {
+        let local = TrackMeta {
+            title: Some("占位曲目".into()),
+            ..Default::default()
+        };
+        let outcomes = vec![(
+            "nfo".to_string(),
+            Ok(vec![SourceCandidate {
+                source_id: "mt.json".to_string(),
+                external_id: "mt.json".to_string(),
+                title: Some("占位曲目".into()),
+                artist: Some("占位歌手".into()),
+                album: Some("占位专辑".into()),
+                year: Some(2003),
+                track_count: None,
+                duration_sec: None,
+                isrc: None,
+                cover_urls: Vec::new(),
+                score_hint: 0.0,
+                raw: serde_json::json!({ "track_no": 3 }),
+            }]),
+        )];
+        let cands = registry_text_candidates_with(&local, "占位曲目", None, move |_| outcomes);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].source, "mt.json");
+        assert_eq!(cands[0].title, "占位曲目");
+        assert_eq!(cands[0].track_no, Some(3));
+        let fusion = cands[0].fusion.as_ref().expect("单源也附融合视图");
+        let title = fusion
+            .fields
+            .iter()
+            .find(|f| f.field == "title")
+            .expect("title 融合字段");
+        assert_eq!(title.winner_trust, Some(1.0), "mt.json 共享信任表 1.0");
+        assert_eq!(
+            title.calibrated_decision, "review",
+            "单源 support=1 不得 auto"
+        );
     }
 
     /// 两源冲突时保留 alternative，候选置信度不得被误报成高置信。
