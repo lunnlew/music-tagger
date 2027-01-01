@@ -4,7 +4,7 @@
 //! - `GET https://music.163.com/api/search/get/web?s=<词>&type=1&limit=<条数>`
 //! - **必须带 `Referer: https://music.163.com/`**，否则返回空
 //! - 每条结果含 `name / id / artists[].name / album.name / duration(毫秒)`
-//! - 结果排序比 QQ 更乱：搜「Beyond 光辉岁月」前三条是正版专辑、
+//! - 结果排序比 QQ 更乱：搜「Echowave 星辉长夜」前三条是正版专辑、
 //!   拼盘合辑、国语版——**必须按打分择优，不能取第一条**
 //! - 搜索接口不给发行年份（要再查专辑详情），所以这里只产出
 //!   标题/艺术家/专辑，年份留给其它源
@@ -220,10 +220,10 @@ mod tests {
     const SAMPLE: &str = r#"{
       "result": {
         "songs": [
-          {"name": "光辉岁月", "id": 1, "duration": 302000,
-           "artists": [{"name": "Beyond"}], "album": {"name": "命运派对", "id": 11}},
-          {"name": "光辉岁月(国语)", "id": 2, "duration": 300000,
-           "artists": [{"name": "Beyond"}], "album": {"name": "Paradise", "id": 12}}
+          {"name": "星辉长夜", "id": 1, "duration": 302000,
+           "artists": [{"name": "Echowave"}], "album": {"name": "时光列车", "id": 11}},
+          {"name": "星辉长夜(国语)", "id": 2, "duration": 300000,
+           "artists": [{"name": "Echowave"}], "album": {"name": "Paradise", "id": 12}}
         ]
       }
     }"#;
@@ -232,16 +232,16 @@ mod tests {
     fn parses_hits_with_duration_in_seconds() {
         let hits = parse_search(SAMPLE.as_bytes()).unwrap();
         assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].title, "光辉岁月");
+        assert_eq!(hits[0].title, "星辉长夜");
         assert_eq!(hits[0].duration_sec, Some(302));
-        assert_eq!(hits[0].album.as_deref(), Some("命运派对"));
+        assert_eq!(hits[0].album.as_deref(), Some("时光列车"));
         assert_eq!(hits[0].song_id.as_deref(), Some("1"));
     }
 
     #[test]
     fn picks_exact_over_localised_version() {
         let hits = parse_search(SAMPLE.as_bytes()).unwrap();
-        let (idx, score) = pick_best("光辉岁月", Some("Beyond"), Some(302), &hits).unwrap();
+        let (idx, score) = pick_best("星辉长夜", Some("Echowave"), Some(302), &hits).unwrap();
         assert_eq!(idx, 0);
         assert!(score > 0.9);
     }

@@ -60,7 +60,7 @@ async fn lock_list_exposes_acquired_at_for_each_row() {
             [],
         )
         .unwrap();
-        conn.execute("INSERT INTO tag (track_id, title) VALUES (7, '晴天')", [])
+        conn.execute("INSERT INTO tag (track_id, title) VALUES (7, '晚风')", [])
             .unwrap();
         // 固定的加锁时间：用例自己给值，不从被测实现里读（避免把 bug 固化成契约）
         conn.execute(
@@ -90,7 +90,7 @@ async fn lock_list_exposes_acquired_at_for_each_row() {
         Some(1_760_000_000),
         "显式写入的加锁时间要原样返回（界面按它显示墙钟）：{track_lock:?}"
     );
-    assert_eq!(track_lock["track_title"], "晴天", "曲目锁要 join 出歌名");
+    assert_eq!(track_lock["track_title"], "晚风", "曲目锁要 join 出歌名");
 
     // 没有显式时间的那一行走表默认值 `unixepoch()`：仍然必须是**秒**级数字，
     // 且落在 2020 年之后——若被当成毫秒，前端会显示成 1970 年。

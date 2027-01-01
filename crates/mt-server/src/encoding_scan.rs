@@ -125,13 +125,13 @@ mod tests {
         )
         .unwrap();
         let commit = mt_db::create_commit(&conn, Some(1), "test", Some("seed")).unwrap();
-        // GBK 字节被当 Latin-1 读后的 mojibake（「晴天」→ U+00C7 U+00E7 U+00CC U+00EC）。
+        // GBK 字节被当 Latin-1 读后的 mojibake（「晚风」→ U+00C7 U+00E7 U+00CC U+00EC）。
         // 不用 UTF-8 字节构造：那串解码出来仍是合法 UTF-8，赢家会是 UTF-8，
         // 钉不住「GBK 归 GB18030」这个真实场景（#906 第一次就踩在这里）。
-        let mojibake = "ÇçÌì";
+        let mojibake = "Íí·ç";
         let tags = TagSet {
             title: Some(mojibake.into()),
-            artist: Some("周杰伦".into()),
+            artist: Some("陆云舟".into()),
             ..Default::default()
         };
         mt_db::save_version(&conn, mt_core::TrackId(1), commit, &tags).unwrap();

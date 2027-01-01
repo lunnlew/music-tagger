@@ -46,10 +46,10 @@ fn seed(st: &AppState) {
     )
     .unwrap();
     for (id, rel, size) in [
-        (1, "lossless/晴天.flac", 3_000i64),
-        (2, "mp3/晴天.mp3", 9_000),
-        (3, "other/夜曲.flac", 4_000),
-        (4, "other/夜曲 (1).flac", 4_000),
+        (1, "lossless/晚风.flac", 3_000i64),
+        (2, "mp3/晚风.mp3", 9_000),
+        (3, "other/晨歌.flac", 4_000),
+        (4, "other/晨歌 (1).flac", 4_000),
     ] {
         conn.execute(
             "INSERT INTO track (id, library_id, path_key, rel_path, file_size)
@@ -58,18 +58,18 @@ fn seed(st: &AppState) {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO tag (track_id, title, artist) VALUES (?1, ?2, '周杰伦')",
-            params![id, if id <= 2 { "晴天" } else { "夜曲" }],
+            "INSERT INTO tag (track_id, title, artist) VALUES (?1, ?2, '陆云舟')",
+            params![id, if id <= 2 { "晚风" } else { "晨歌" }],
         )
         .unwrap();
     }
-    // 晴天的两个副本：内容指纹相同（确定重复）
+    // 晚风的两个副本：内容指纹相同（确定重复）
     conn.execute(
         "INSERT INTO fingerprint (track_id, kind, fp) VALUES (1, 'content', 'c:same'), (2, 'content', 'c:same')",
         [],
     )
     .unwrap();
-    // 夜曲的两个副本：只有元数据相同（疑似重复）
+    // 晨歌的两个副本：只有元数据相同（疑似重复）
     conn.execute(
         "INSERT INTO fingerprint (track_id, kind, fp) VALUES (3, 'content', 'c:x'), (4, 'content', 'c:y')",
         [],
@@ -136,7 +136,7 @@ async fn duplicates_expose_members_and_suggested_keep() {
     let json = get_dups(&st).await;
 
     let exact = json["exact"].as_array().expect("exact 数组");
-    assert_eq!(exact.len(), 1, "晴天的两个副本指纹相同：{json:?}");
+    assert_eq!(exact.len(), 1, "晚风的两个副本指纹相同：{json:?}");
     let group = &exact[0];
     let members = group["members"].as_array().expect("组内成员");
     assert_eq!(members.len(), 2, "A/B 对照必须有两条成员");
@@ -152,7 +152,7 @@ async fn duplicates_expose_members_and_suggested_keep() {
         "成员要带大小（用户据此判断差异）"
     );
     assert_eq!(
-        flac["rel_path"], "lossless/晴天.flac",
+        flac["rel_path"], "lossless/晚风.flac",
         "成员要带可对照的相对路径"
     );
 
@@ -170,7 +170,7 @@ async fn duplicates_expose_members_and_suggested_keep() {
     assert_eq!(
         meta.len(),
         2,
-        "晴天与夜曲各是一组疑似重复（晴天同时也在 exact 里）：{meta:?}"
+        "晚风与晨歌各是一组疑似重复（晚风同时也在 exact 里）：{meta:?}"
     );
     assert!(
         meta.iter()
@@ -267,7 +267,7 @@ async fn ignore_filters_all_three_tiers() {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO tag (track_id, title, artist) VALUES (?1, '以父之名', '周杰伦')",
+                "INSERT INTO tag (track_id, title, artist) VALUES (?1, '长夜将明', '陆云舟')",
                 params![id],
             )
             .unwrap();
@@ -284,7 +284,7 @@ async fn ignore_filters_all_three_tiers() {
     }
 
     let before = get_dups(&st).await;
-    // 三档的**全部**组都要标（疑似档在夹具里有两组：晴天 + 以父之名）。
+    // 三档的**全部**组都要标（疑似档在夹具里有两组：晚风 + 长夜将明）。
     let keys: Vec<String> = ["exact", "acoustic", "groups"]
         .iter()
         .flat_map(|tier| {

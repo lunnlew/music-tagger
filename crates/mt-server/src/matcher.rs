@@ -431,8 +431,8 @@ pub fn tag_of(conn: &Connection, track_id: i64) -> (Option<String>, Option<Strin
 /// 同理不挂 `breakdown`：七维贡献加总不等于 AcoustID 置信度，界面会对不上分。
 ///
 /// 实测（真实曲目、已配 AcoustID key）：两首分别拿到 0.98 / 0.99 分，
-/// 而且文件名怎么写都不影响——「一千个伤心的理由-张学友-刻骨铭心.mp3」
-/// 这种整串文件名，文本搜索一条都查不到，指纹直接认出「一千個傷心的理由 / 張學友」。
+/// 而且文件名怎么写都不影响——「一千个开心的借口-陈景明-岁月留痕.mp3」
+/// 这种整串文件名，文本搜索一条都查不到，指纹直接认出「一千個開心的藉口 / 陳景明」。
 ///
 /// 有 `recording_id` 时再用 MusicBrainz 补专辑/年份（AcoustID 只给标题和艺术家，
 /// 且常是繁体）。MB 不可达就退回 AcoustID 自己给的那两个字段。
@@ -947,7 +947,7 @@ pub fn candidate_fusion_for(cand: &MatchCand, fused: &[FusedProposal]) -> Candid
 ///
 /// 为什么需要：本库 86% 的音频平铺在根目录、标签为空，标题是从文件名推断的。
 /// 实测 18 个「整串标题查不到」的曲目，按 `歌名-歌手-专辑` 拆开后 7 个拿到满分命中
-/// （`一千个伤心的理由-张学友-刻骨铭心` 这类下载工具的命名习惯）。
+/// （`一千个开心的借口-陈景明-岁月留痕` 这类下载工具的命名习惯）。
 ///
 /// 成本控制：只在第一次查询没有像样候选时才继续试，最多试 4 种假设；
 /// MusicBrainz 每秒 1 次的限流由 `MusicBrainz` 客户端自己保证。
@@ -1078,12 +1078,12 @@ mod tests {
         crate::config::save(&conn, "qq.fallback", Some("0")).unwrap();
         crate::config::save(&conn, "netease.fallback", Some("0")).unwrap();
         let local = TrackMeta {
-            title: Some("晴天".to_string()),
-            artist: Some("周杰伦".to_string()),
+            title: Some("晚风".to_string()),
+            artist: Some("陆云舟".to_string()),
             ..Default::default()
         };
         assert!(
-            search_text_against(Some(&conn), &local, "晴天", Some("周杰伦")).is_empty(),
+            search_text_against(Some(&conn), &local, "晚风", Some("陆云舟")).is_empty(),
             "关闭两个文本源后手动匹配不得再发请求"
         );
     }
@@ -1096,15 +1096,15 @@ mod tests {
     #[test]
     fn mb_off_skips_release_search_without_request() {
         let q = ReleaseQuery {
-            title: "晴天".into(),
-            artist: Some("周杰伦".into()),
+            title: "晚风".into(),
+            artist: Some("陆云舟".into()),
         };
         let cands = || {
             vec![mt_sources::Candidate {
                 source: Some("musicbrainz".into()),
                 release_id: "rel-off-probe".into(),
-                title: "晴天".into(),
-                artist: Some("周杰伦".into()),
+                title: "晚风".into(),
+                artist: Some("陆云舟".into()),
                 year: Some(2003),
                 track_count: Some(11),
                 extra: Default::default(),
@@ -1186,8 +1186,8 @@ mod tests {
         );
 
         let q = ReleaseQuery {
-            title: "晴天".into(),
-            artist: Some("周杰伦".into()),
+            title: "晚风".into(),
+            artist: Some("陆云舟".into()),
         };
         let out = search(&conn, &q).expect("源关闭 → 跳过，不得变成错误");
         assert!(
@@ -1224,19 +1224,19 @@ mod tests {
     #[test]
     fn search_multi_uses_shared_variants_and_stops_on_hit() {
         let q = ReleaseQuery {
-            title: "晴天-周杰伦-叶惠美".into(),
+            title: "晚风-陆云舟-晨雾岭".into(),
             artist: None,
         };
-        let rel = "周杰伦 - 晴天.flac";
+        let rel = "陆云舟 - 晚风.flac";
         let mut calls = Vec::new();
         let out = search_multi(&q, rel, &mut |qq| {
             calls.push(qq.clone());
-            if qq.title == "晴天" {
+            if qq.title == "晚风" {
                 Ok(vec![MatchCand {
                     source: "musicbrainz".into(),
                     release_id: "r1".into(),
-                    title: "晴天".into(),
-                    artist: Some("周杰伦".into()),
+                    title: "晚风".into(),
+                    artist: Some("陆云舟".into()),
                     album: None,
                     year: None,
                     track_count: None,
@@ -1256,7 +1256,7 @@ mod tests {
             2,
             "整串空结果后按文件名假设再查一次：{calls:?}"
         );
-        assert_eq!(calls[1].title, "晴天");
+        assert_eq!(calls[1].title, "晚风");
         assert_eq!(out[0].release_id, "r1");
         assert!(out[0].breakdown.is_some());
     }
@@ -1264,14 +1264,14 @@ mod tests {
     #[test]
     fn scoring_prefers_exact() {
         let q = ReleaseQuery {
-            title: "叶惠美".into(),
-            artist: Some("周杰伦".into()),
+            title: "晨雾岭".into(),
+            artist: Some("陆云舟".into()),
         };
         // 七维公式：标题 0.32 + 艺术家 0.18 + 其余中性项约 0.2，
         // 所以「都对」约 0.77，「只对标题」约 0.59，「都不对」约 0.36
-        let exact = score("叶惠美", Some("周杰伦"), &q);
-        let wrong_artist = score("叶惠美", Some("王菲"), &q);
-        let other_album = score("范特西", Some("周杰伦"), &q);
+        let exact = score("晨雾岭", Some("陆云舟"), &q);
+        let wrong_artist = score("晨雾岭", Some("白露"), &q);
+        let other_album = score("星海集", Some("陆云舟"), &q);
         assert!(exact > 0.7, "exact={exact}");
         assert!(wrong_artist < exact, "{wrong_artist} < {exact}");
         assert!(other_album < wrong_artist, "{other_album} < {wrong_artist}");
@@ -1304,8 +1304,8 @@ mod tests {
             (
                 "同名不同歌手：第一名明显领先",
                 vec![
-                    cand("a", "Hello", "Adele", 0.95),
-                    cand("b", "Hello", "Lionel Richie", 0.60),
+                    cand("a", "Glimmer", "Harlow", 0.95),
+                    cand("b", "Glimmer", "Mason Reed", 0.60),
                 ],
                 Some(0),
                 false,
@@ -1393,10 +1393,10 @@ mod tests {
             source_trust: 1.0,
             album_artist: None,
             disc_no: None,
-            ..meta("晴天", "周杰伦", "叶惠美", 269, 3, 2003)
+            ..meta("晚风", "陆云舟", "晨雾岭", 269, 3, 2003)
         };
-        let right = meta("晴天", "周杰伦", "叶惠美", 270, 3, 2003);
-        let wrong_len = meta("晴天", "周杰伦", "叶惠美", 400, 3, 2003);
+        let right = meta("晚风", "陆云舟", "晨雾岭", 270, 3, 2003);
+        let wrong_len = meta("晚风", "陆云舟", "晨雾岭", 400, 3, 2003);
         let (a, _) = score_track(&local, &right);
         let (b, _) = score_track(&local, &wrong_len);
         assert!(a > b, "时长对上的应该更高：{a} vs {b}");
@@ -1410,10 +1410,10 @@ mod tests {
             source_trust: 1.0,
             album_artist: None,
             disc_no: None,
-            ..meta("晴天", "周杰伦", "叶惠美", 269, 3, 2003)
+            ..meta("晚风", "陆云舟", "晨雾岭", 269, 3, 2003)
         };
-        let right = meta("晴天", "周杰伦", "叶惠美", 269, 3, 2003);
-        let other = meta("晴天", "周杰伦", "全部精选", 269, 3, 2003);
+        let right = meta("晚风", "陆云舟", "晨雾岭", 269, 3, 2003);
+        let other = meta("晚风", "陆云舟", "全部精选", 269, 3, 2003);
         assert!(score_track(&local, &right).0 > score_track(&local, &other).0);
     }
 
@@ -1422,8 +1422,8 @@ mod tests {
     #[test]
     fn unknown_dimensions_do_not_dilute() {
         let local = TrackMeta {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
             album: None,
             duration_sec: 0,
             track_no: None,
@@ -1433,8 +1433,8 @@ mod tests {
             disc_no: None,
         };
         let cand = TrackMeta {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
             album: None,
             duration_sec: 0,
             track_no: None,
@@ -1534,9 +1534,9 @@ mod tests {
     #[test]
     fn review_risk_prefers_overwriting_low_confidence() {
         let fill_empty =
-            vec![serde_json::json!({ "field": "album", "from": null, "to": "叶惠美" })];
+            vec![serde_json::json!({ "field": "album", "from": null, "to": "晨雾岭" })];
         let overwrite = vec![
-            serde_json::json!({ "field": "album", "from": "叶惠美", "to": "叶惠美（ remastered ）" }),
+            serde_json::json!({ "field": "album", "from": "晨雾岭", "to": "晨雾岭（ remastered ）" }),
         ];
 
         let safe = review_risk(Some(0.95), &fill_empty, false);
@@ -1570,8 +1570,8 @@ mod tests {
     /// 缺 `field` 的旧 payload 按最低档，不比「改 year」更高。
     #[test]
     fn review_risk_prefers_critical_fields() {
-        let artist = vec![serde_json::json!({ "field": "artist", "from": null, "to": "周杰伦" })];
-        let title = vec![serde_json::json!({ "field": "title", "from": null, "to": "晴天" })];
+        let artist = vec![serde_json::json!({ "field": "artist", "from": null, "to": "陆云舟" })];
+        let title = vec![serde_json::json!({ "field": "title", "from": null, "to": "晚风" })];
         let year = vec![serde_json::json!({ "field": "year", "from": null, "to": 2003 })];
         // 旧 payload：提案里没有 `field` 键
         let no_field = vec![serde_json::json!({ "from": null, "to": "x" })];
@@ -1593,8 +1593,8 @@ mod tests {
         // 取最高档、不叠加：多字段提案不该把风险刷满
         let multi = vec![
             serde_json::json!({ "field": "year", "from": null, "to": 2003 }),
-            serde_json::json!({ "field": "title", "from": null, "to": "晴天" }),
-            serde_json::json!({ "field": "artist", "from": null, "to": "周杰伦" }),
+            serde_json::json!({ "field": "title", "from": null, "to": "晚风" }),
+            serde_json::json!({ "field": "artist", "from": null, "to": "陆云舟" }),
         ];
         assert_eq!(
             review_risk(Some(0.8), &multi, false),
@@ -1620,17 +1620,17 @@ mod tests {
                 q.title,
                 q.artist.clone().unwrap_or_default()
             ));
-            if q.title == "一千个伤心的理由" && q.artist.as_deref() == Some("张学友") {
-                Ok(vec![cand("rel-1", "一千个伤心的理由", "张学友", 0.0)])
+            if q.title == "一千个开心的借口" && q.artist.as_deref() == Some("陈景明") {
+                Ok(vec![cand("rel-1", "一千个开心的借口", "陈景明", 0.0)])
             } else {
                 Ok(Vec::new())
             }
         };
         let base = ReleaseQuery {
-            title: "一千个伤心的理由-张学友-刻骨铭心".into(),
+            title: "一千个开心的借口-陈景明-岁月留痕".into(),
             artist: None,
         };
-        let out = search_multi(&base, "张学友 - 一千个伤心的理由.flac", &mut search).unwrap();
+        let out = search_multi(&base, "陈景明 - 一千个开心的借口.flac", &mut search).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].release_id, "rel-1");
         assert!(out[0].score > 0.9, "候选应按命中它那条假设评分");
@@ -1642,13 +1642,13 @@ mod tests {
         let calls = std::cell::RefCell::new(0usize);
         let mut search = |_q: &ReleaseQuery| -> Result<Vec<MatchCand>, String> {
             *calls.borrow_mut() += 1;
-            Ok(vec![cand("rel-9", "叶惠美", "周杰伦", 1.0)])
+            Ok(vec![cand("rel-9", "晨雾岭", "陆云舟", 1.0)])
         };
         let base = ReleaseQuery {
-            title: "叶惠美".into(),
-            artist: Some("周杰伦".into()),
+            title: "晨雾岭".into(),
+            artist: Some("陆云舟".into()),
         };
-        let out = search_multi(&base, "周杰伦/叶惠美/01 - 以父之名.flac", &mut search).unwrap();
+        let out = search_multi(&base, "陆云舟/晨雾岭/01 - 长夜将明.flac", &mut search).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(*calls.borrow(), 1, "第一次就够好，不该再查");
     }
@@ -1656,14 +1656,14 @@ mod tests {
     /// 简繁混用：本地简体、候选繁体，正确候选必须胜出。
     ///
     /// 这是本轮改动的主要动机：以前七维打分的归一化不做简繁转换，
-    /// 「樂與怒」和「乐与怒」是完全不同的字符串，正确候选直接被淘汰。
+    /// 「風暴夜」和「风暴夜」是完全不同的字符串，正确候选直接被淘汰。
     #[test]
     fn traditional_candidate_is_not_rejected() {
         let q = ReleaseQuery {
-            title: "乐与怒".into(),
-            artist: Some("周杰伦".into()),
+            title: "风暴夜".into(),
+            artist: Some("陆云舟".into()),
         };
-        let traditional = score("樂與怒", Some("周杰倫"), &q);
+        let traditional = score("風暴夜", Some("陸雲舟"), &q);
         let unrelated = score("完全不同的歌", Some("完全不同的歌手"), &q);
         assert!(traditional > 0.9, "简繁一致的候选应得高分：{traditional}");
         assert!(
@@ -1677,9 +1677,9 @@ mod tests {
     fn fullwidth_and_punctuation_variants_are_matched() {
         let q = ReleaseQuery {
             title: "hello world".into(),
-            artist: Some("beyond".into()),
+            artist: Some("echowave".into()),
         };
-        let s = score("ＨＥＬＬＯ，World!", Some("BEYOND"), &q);
+        let s = score("ＨＥＬＬＯ，World!", Some("ECHOWAVE"), &q);
         assert!(s > 0.95, "全角/标点/大小写差异不该失分：{s}");
     }
 
@@ -1687,10 +1687,10 @@ mod tests {
     #[test]
     fn short_cjk_title_tolerates_one_character() {
         let q = ReleaseQuery {
-            title: "晴天".into(),
-            artist: Some("周杰伦".into()),
+            title: "晚风".into(),
+            artist: Some("陆云舟".into()),
         };
-        let one_off = score("雨天", Some("周杰伦"), &q);
+        let one_off = score("晚雨", Some("陆云舟"), &q);
         let unrelated = score("完全无关的歌", Some("完全无关的歌手"), &q);
         assert!(
             one_off > unrelated,
@@ -1702,10 +1702,10 @@ mod tests {
     #[test]
     fn empty_local_artist_is_treated_as_missing() {
         let q = ReleaseQuery {
-            title: "叶惠美".into(),
+            title: "晨雾岭".into(),
             artist: Some(String::new()),
         };
-        let s = score("叶惠美", Some("周杰伦"), &q);
+        let s = score("晨雾岭", Some("陆云舟"), &q);
         assert!(s > 0.9, "空串按缺值处理时应得高分：{s}");
     }
 
@@ -1713,8 +1713,8 @@ mod tests {
     #[test]
     fn rank_by_engine_attaches_breakdown_and_orders_traditional_first() {
         let q = ReleaseQuery {
-            title: "乐与怒".into(),
-            artist: Some("周杰伦".into()),
+            title: "风暴夜".into(),
+            artist: Some("陆云舟".into()),
         };
         let cands = vec![
             MatchCand {
@@ -1734,8 +1734,8 @@ mod tests {
             MatchCand {
                 source: "musicbrainz".into(),
                 release_id: "traditional".into(),
-                title: "樂與怒".into(),
-                artist: Some("周杰倫".into()),
+                title: "風暴夜".into(),
+                artist: Some("陸雲舟".into()),
                 album: None,
                 year: None,
                 track_count: None,
@@ -1787,9 +1787,9 @@ mod tests {
     /// 「只有一家说」的高分当成已被证实。
     #[test]
     fn evidence_counts_agreement_from_independent_sources() {
-        let mb = evidence_cand("mb", "musicbrainz", "晴天", Some("周杰伦"));
-        let qq = evidence_cand("qq", "qq", "晴天", Some("周杰伦"));
-        let netease = evidence_cand("ne", "netease", "晴天", Some("周杰伦"));
+        let mb = evidence_cand("mb", "musicbrainz", "晚风", Some("陆云舟"));
+        let qq = evidence_cand("qq", "qq", "晚风", Some("陆云舟"));
+        let netease = evidence_cand("ne", "netease", "晚风", Some("陆云舟"));
         let all = vec![mb.clone(), qq, netease];
         let ev = field_evidence(&mb, &all);
         let title = ev.iter().find(|e| e.field == "title").expect("标题证据");
@@ -1803,9 +1803,9 @@ mod tests {
     /// 冲突值不能被平均分掩盖：一个源说是 Live，界面必须看得到分歧。
     #[test]
     fn evidence_reports_conflicting_values() {
-        let mb = evidence_cand("mb", "musicbrainz", "晴天", Some("周杰伦"));
-        let qq = evidence_cand("qq", "qq", "晴天 Live", Some("周杰伦"));
-        let netease = evidence_cand("ne", "netease", "晴天", Some("周杰伦"));
+        let mb = evidence_cand("mb", "musicbrainz", "晚风", Some("陆云舟"));
+        let qq = evidence_cand("qq", "qq", "晚风 Live", Some("陆云舟"));
+        let netease = evidence_cand("ne", "netease", "晚风", Some("陆云舟"));
         let all = vec![mb.clone(), qq, netease];
         let ev = field_evidence(&mb, &all);
         let title = ev.iter().find(|e| e.field == "title").expect("标题证据");
@@ -1816,8 +1816,8 @@ mod tests {
     /// 同一源的多个候选不算独立佐证；缺值也不算冲突。
     #[test]
     fn evidence_ignores_same_source_and_missing_values() {
-        let mb = evidence_cand("mb", "musicbrainz", "晴天", Some("周杰伦"));
-        let same_source = evidence_cand("mb2", "musicbrainz", "晴天 Live", Some("别人"));
+        let mb = evidence_cand("mb", "musicbrainz", "晚风", Some("陆云舟"));
+        let same_source = evidence_cand("mb2", "musicbrainz", "晚风 Live", Some("别人"));
         let other_empty = evidence_cand("qq", "qq", "", Some(""));
         let all = vec![mb.clone(), same_source, other_empty];
         let ev = field_evidence(&mb, &all);
@@ -1827,12 +1827,12 @@ mod tests {
         );
     }
 
-    /// 同一家返回了「晴天」和「晴天 Live」时只算这一家冲突，不能一票两用。
+    /// 同一家返回了「晚风」和「晚风 Live」时只算这一家冲突，不能一票两用。
     #[test]
     fn evidence_counts_each_source_once_even_when_it_disagrees_with_itself() {
-        let mb = evidence_cand("mb", "musicbrainz", "晴天", Some("周杰伦"));
-        let same_source_hit = evidence_cand("qq1", "qq", "晴天", Some("周杰伦"));
-        let same_source_live = evidence_cand("qq2", "qq", "晴天 Live", Some("周杰伦"));
+        let mb = evidence_cand("mb", "musicbrainz", "晚风", Some("陆云舟"));
+        let same_source_hit = evidence_cand("qq1", "qq", "晚风", Some("陆云舟"));
+        let same_source_live = evidence_cand("qq2", "qq", "晚风 Live", Some("陆云舟"));
         let all = vec![mb.clone(), same_source_hit, same_source_live];
         let ev = field_evidence(&mb, &all);
         let title = ev.iter().find(|e| e.field == "title").expect("标题证据");
@@ -1843,8 +1843,8 @@ mod tests {
     /// 繁简写法不制造假冲突（复用统一归一化）。
     #[test]
     fn evidence_uses_shared_normalization() {
-        let mb = evidence_cand("mb", "musicbrainz", "晴天", Some("周杰伦"));
-        let traditional = evidence_cand("dg", "discogs", "晴天", Some("周杰倫"));
+        let mb = evidence_cand("mb", "musicbrainz", "晚风", Some("陆云舟"));
+        let traditional = evidence_cand("dg", "discogs", "晚风", Some("陸雲舟"));
         let all = vec![mb.clone(), traditional];
         let ev = field_evidence(&mb, &all);
         let artist = ev.iter().find(|e| e.field == "artist").expect("艺术家证据");
@@ -1886,8 +1886,8 @@ mod tests {
             acoustid_id: "aid".into(),
             score,
             recording_id: None,
-            title: Some("Rolling in the Deep".into()),
-            artist: Some("Adele".into()),
+            title: Some("Drifting in the Blue".into()),
+            artist: Some("Harlow".into()),
             album: Some("21".into()),
             year: Some(2011),
         };
@@ -1962,9 +1962,9 @@ mod tests {
     #[test]
     fn registry_text_candidates_fuse_two_agreeing_sources_to_high_confidence() {
         let local = TrackMeta {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
-            album: Some("叶惠美".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
+            album: Some("晨雾岭".into()),
             duration_sec: 269,
             track_no: Some(3),
             year: Some(2003),
@@ -1978,9 +1978,9 @@ mod tests {
                 Ok(vec![sc(
                     "netease",
                     "ne-1",
-                    "晴天",
-                    "周杰伦",
-                    Some("叶惠美"),
+                    "晚风",
+                    "陆云舟",
+                    Some("晨雾岭"),
                     Some(2003),
                 )]),
             ),
@@ -1989,18 +1989,18 @@ mod tests {
                 Ok(vec![sc(
                     "qq",
                     "qq-1",
-                    "晴天",
-                    "周杰伦",
-                    Some("叶惠美"),
+                    "晚风",
+                    "陆云舟",
+                    Some("晨雾岭"),
                     Some(2003),
                 )]),
             ),
         ];
         let cands =
-            registry_text_candidates_with(&local, " 晴天 ", Some("周杰伦"), move |q| {
-                assert_eq!(q.title, "晴天");
-                assert_eq!(q.artist.as_deref(), Some("周杰伦"));
-                assert_eq!(q.album.as_deref(), Some("叶惠美"));
+            registry_text_candidates_with(&local, " 晚风 ", Some("陆云舟"), move |q| {
+                assert_eq!(q.title, "晚风");
+                assert_eq!(q.artist.as_deref(), Some("陆云舟"));
+                assert_eq!(q.album.as_deref(), Some("晨雾岭"));
                 assert_eq!(q.year, Some(2003));
                 assert_eq!(q.duration_ms, Some(269_000));
                 outcomes
@@ -2032,9 +2032,9 @@ mod tests {
     #[test]
     fn registry_text_candidates_single_source_stays_low_confidence() {
         let local = TrackMeta {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
-            album: Some("叶惠美".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
+            album: Some("晨雾岭".into()),
             duration_sec: 269,
             track_no: None,
             year: Some(2003),
@@ -2047,14 +2047,14 @@ mod tests {
             Ok(vec![sc(
                 "netease",
                 "ne-1",
-                "晴天",
-                "周杰伦",
-                Some("叶惠美"),
+                "晚风",
+                "陆云舟",
+                Some("晨雾岭"),
                 Some(2003),
             )]),
         )];
         let cands =
-            registry_text_candidates_with(&local, "晴天", Some("周杰伦"), move |_| outcomes);
+            registry_text_candidates_with(&local, "晚风", Some("陆云舟"), move |_| outcomes);
         assert_eq!(cands.len(), 1);
         let fusion = cands[0].fusion.as_ref().expect("单源也附融合视图");
         assert!(
@@ -2069,32 +2069,32 @@ mod tests {
     #[test]
     fn fusion_candidates_keep_alternatives_and_lower_conflicting_candidate() {
         let local = TrackMeta {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
             ..Default::default()
         };
-        let cands = registry_text_candidates_with(&local, "晴天", Some("周杰伦"), |_| {
+        let cands = registry_text_candidates_with(&local, "晚风", Some("陆云舟"), |_| {
             vec![
                 (
                     "netease".to_string(),
                     Ok(vec![sc(
                         "netease",
                         "ne-1",
-                        "晴天",
-                        "周杰伦",
+                        "晚风",
+                        "陆云舟",
                         None,
                         Some(2003),
                     )]),
                 ),
                 (
                     "qq".to_string(),
-                    Ok(vec![sc("qq", "qq-1", "晴天 (Live)", "周杰伦", None, None)]),
+                    Ok(vec![sc("qq", "qq-1", "晚风 (Live)", "陆云舟", None, None)]),
                 ),
             ]
         });
         let winner = cands
             .iter()
-            .find(|c| c.title == "晴天")
+            .find(|c| c.title == "晚风")
             .expect("保留原版候选");
         let fusion = winner.fusion.as_ref().expect("winner fusion");
         assert!(
@@ -2112,7 +2112,7 @@ mod tests {
             title
                 .alternatives
                 .iter()
-                .any(|a| a.source == "qq" && a.value == "晴天 (Live)"),
+                .any(|a| a.source == "qq" && a.value == "晚风 (Live)"),
             "冲突值要进 alternatives：{:?}",
             title.alternatives
         );
@@ -2121,10 +2121,10 @@ mod tests {
     /// `fuse_match_candidates` 映射：不改变候选自身 score，只产出可解释字段。
     #[test]
     fn fuse_match_candidates_emits_fields_without_touching_scores() {
-        let mut a = evidence_cand("mb", "musicbrainz", "晴天", Some("周杰伦"));
-        a.album = Some("叶惠美".into());
-        let mut b = evidence_cand("qq", "qq", "晴天", Some("周杰伦"));
-        b.album = Some("叶惠美".into());
+        let mut a = evidence_cand("mb", "musicbrainz", "晚风", Some("陆云舟"));
+        a.album = Some("晨雾岭".into());
+        let mut b = evidence_cand("qq", "qq", "晚风", Some("陆云舟"));
+        b.album = Some("晨雾岭".into());
         let before: Vec<f64> = vec![a.score, b.score];
         let fused = fuse_match_candidates(&[a.clone(), b.clone()], &FuseCurrent::default());
         assert_eq!(before, vec![a.score, b.score], "融合不能改候选分数");

@@ -427,7 +427,7 @@ mod tests {
         let mut t = Vec::new();
         t.push(1); // UTF-16 + BOM
         t.extend_from_slice(&[0xFF, 0xFE]);
-        for ch in "夜曲".encode_utf16() {
+        for ch in "晨歌".encode_utf16() {
             t.extend_from_slice(&ch.to_le_bytes());
         }
         let buf = tag(
@@ -435,12 +435,12 @@ mod tests {
             0,
             &[
                 frame(b"TIT2", &t),
-                frame(b"TPE1", b"\x00Queen\x00".as_ref()),
+                frame(b"TPE1", b"\x00Aurora\x00".as_ref()),
             ],
         );
         let tags = parse(&buf).unwrap();
-        assert_eq!(tags.title.as_deref(), Some("夜曲"));
-        assert_eq!(tags.artist.as_deref(), Some("Queen"));
+        assert_eq!(tags.title.as_deref(), Some("晨歌"));
+        assert_eq!(tags.artist.as_deref(), Some("Aurora"));
     }
 
     #[test]

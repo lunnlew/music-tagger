@@ -175,7 +175,7 @@ pub fn import_root_controlled(
     );
     rep.indexed = indexed.max(0) as u64;
     rep.tags_deferred = stats.tags_deferred;
-    // 同名但大小写不同的目录（如 BEYOND / Beyond）：遍历只走了一份、跳过了重复那份，
+    // 同名但大小写不同的目录（如 ECHOWAVE / Echowave）：遍历只走了一份、跳过了重复那份，
     // 计数带出去让界面能提示「库里有重复目录」，而不是静默少算。
     rep.case_aliases = stats.case_aliases;
     if walk_cancelled {
@@ -839,7 +839,7 @@ mod tests {
             .join("target/tmp-test")
             .join(format!("mt-scanim-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("root/周杰伦/叶惠美")).unwrap();
+        std::fs::create_dir_all(dir.join("root/陆云舟/晨雾岭")).unwrap();
         let conn = std::sync::Mutex::new(mt_db::open_migrated(dir.join("d.db")).unwrap());
         conn.lock()
             .unwrap()
@@ -863,7 +863,7 @@ mod tests {
     fn library_excludes_are_applied_while_scanning() {
         let (dir, conn) = env("excludes");
         std::fs::create_dir_all(dir.join("root/临时备份")).unwrap();
-        silence_wav(&dir.join("root/周杰伦/叶惠美/01.wav"));
+        silence_wav(&dir.join("root/陆云舟/晨雾岭/01.wav"));
         silence_wav(&dir.join("root/临时备份/02.wav"));
         // 库里给这个库设一条排除路径
         crate::libraries::set_excludes(&conn.lock().unwrap(), 1, &["临时备份".to_string()])
@@ -881,7 +881,7 @@ mod tests {
             .filter_map(Result::ok)
             .collect();
         assert!(
-            rels.iter().any(|r| r.contains("周杰伦")),
+            rels.iter().any(|r| r.contains("陆云舟")),
             "未排除的目录应入库: {rels:?}"
         );
         assert!(
@@ -898,7 +898,7 @@ mod tests {
     fn scan_can_defer_tags_to_background() {
         let (dir, conn) = env("defer");
         for i in 0..3 {
-            silence_wav(&dir.join(format!("root/周杰伦/叶惠美/{i:02} 曲目.wav")));
+            silence_wav(&dir.join(format!("root/陆云舟/晨雾岭/{i:02} 曲目.wav")));
         }
         let rep =
             import_root_controlled(&conn, &dir.join("root"), None, false, |_, _| true).unwrap();
@@ -938,7 +938,7 @@ mod tests {
     fn rows_are_visible_before_tags_are_read() {
         let (dir, conn) = env("streaming");
         for i in 0..6 {
-            silence_wav(&dir.join(format!("root/周杰伦/叶惠美/{i:02} 曲目.wav")));
+            silence_wav(&dir.join(format!("root/陆云舟/晨雾岭/{i:02} 曲目.wav")));
         }
         let reader = mt_db::open_migrated(dir.join("d.db")).unwrap();
         let obs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(usize, usize, i64)>::new()));
@@ -1016,7 +1016,7 @@ mod tests {
     fn fill_file_meta_from_disk_reads_real_size() {
         let (dir, db) = env("fill-meta-disk");
         let root = dir.join("root");
-        let rel = "周杰伦/叶惠美/01 以父之名.wav";
+        let rel = "陆云舟/晨雾岭/01 长夜将明.wav";
         let file = root.join(rel);
         silence_wav(&file);
         let on_disk = std::fs::metadata(&file).unwrap().len();
@@ -1068,7 +1068,7 @@ mod tests {
     fn rescan_does_not_zero_out_known_file_size() {
         let (dir, db) = env("rescan-keeps-size");
         let root = dir.join("root");
-        let rel = "周杰伦/叶惠美/01 以父之名.wav";
+        let rel = "陆云舟/晨雾岭/01 长夜将明.wav";
         silence_wav(&root.join(rel));
         let on_disk = std::fs::metadata(root.join(rel)).unwrap().len();
 
@@ -1115,7 +1115,7 @@ mod tests {
     fn backfill_file_meta_is_wired() {
         let (dir, db) = env("backfill-wired");
         let root = dir.join("root");
-        let rel = "周杰伦/叶惠美/02 晴天.wav";
+        let rel = "陆云舟/晨雾岭/02 晚风.wav";
         silence_wav(&root.join(rel));
         let on_disk = std::fs::metadata(root.join(rel)).unwrap().len();
 
@@ -1148,7 +1148,7 @@ mod tests {
     #[test]
     fn import_creates_tracks_tags_and_versions() {
         let (dir, conn) = env("import");
-        let wav = dir.join("root/周杰伦/叶惠美/01 以父之名.wav");
+        let wav = dir.join("root/陆云舟/晨雾岭/01 长夜将明.wav");
         silence_wav(&wav);
         // 文件先有标签，扫描才能读到并建版本
         {
@@ -1158,12 +1158,12 @@ mod tests {
                     FieldChange {
                         field: Field::Title,
                         from: None,
-                        to: Some("以父之名".into()),
+                        to: Some("长夜将明".into()),
                     },
                     FieldChange {
                         field: Field::Artist,
                         from: None,
-                        to: Some("周杰伦".into()),
+                        to: Some("陆云舟".into()),
                     },
                 ],
             };
@@ -1183,8 +1183,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(lib, 1);
-        assert_eq!(title.as_deref(), Some("以父之名"));
-        assert_eq!(artist.as_deref(), Some("周杰伦"));
+        assert_eq!(title.as_deref(), Some("长夜将明"));
+        assert_eq!(artist.as_deref(), Some("陆云舟"));
 
         // 重扫无变化：unchanged 1，不新增版本
         let rep2 = import_root(&conn, &dir.join("root"), None).unwrap();
@@ -1202,8 +1202,8 @@ mod tests {
     #[test]
     fn scan_report_partitions_audio_into_added_updated_unchanged() {
         let (dir, conn) = env("partition");
-        silence_wav(&dir.join("root/周杰伦/叶惠美/01.wav"));
-        silence_wav(&dir.join("root/周杰伦/叶惠美/02.wav"));
+        silence_wav(&dir.join("root/陆云舟/晨雾岭/01.wav"));
+        silence_wav(&dir.join("root/陆云舟/晨雾岭/02.wav"));
 
         let first = import_root(&conn, &dir.join("root"), Some(1)).unwrap();
         assert_eq!(first.audio, 2);
@@ -1213,7 +1213,7 @@ mod tests {
         assert_eq!(first.indexed, 2, "遍历阶段已入库 2 首");
 
         // 再放一首进来重扫：1 新增 + 2 未变，仍然恰好等于音频 3
-        silence_wav(&dir.join("root/周杰伦/叶惠美/03.wav"));
+        silence_wav(&dir.join("root/陆云舟/晨雾岭/03.wav"));
         let second = import_root(&conn, &dir.join("root"), Some(1)).unwrap();
         assert_eq!(second.audio, 3);
         assert_eq!(second.added, 1);
@@ -1237,18 +1237,18 @@ mod tests {
 
     #[test]
     fn inferred_from_filename() {
-        let a = inferred_tags("周杰伦 - 01.可爱女人.wma");
-        assert_eq!(a.artist.as_deref(), Some("周杰伦"));
-        assert_eq!(a.title.as_deref(), Some("可爱女人"));
+        let a = inferred_tags("陆云舟 - 01.深夜来客.wma");
+        assert_eq!(a.artist.as_deref(), Some("陆云舟"));
+        assert_eq!(a.title.as_deref(), Some("深夜来客"));
         assert_eq!(a.track_no, Some(1));
         assert_eq!(
             a.extras.get("InferredFrom").map(String::as_str),
             Some("filename")
         );
 
-        let b = inferred_tags("album/01 - 冲开一切.flac");
+        let b = inferred_tags("album/01 - 划破长夜.flac");
         assert_eq!(b.artist, None);
-        assert_eq!(b.title.as_deref(), Some("冲开一切"));
+        assert_eq!(b.title.as_deref(), Some("划破长夜"));
         assert_eq!(b.album.as_deref(), Some("album"));
         assert_eq!(b.track_no, Some(1));
 
@@ -1271,12 +1271,12 @@ mod tests {
         )
         .unwrap();
         let tags = TagSet {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
-            album: Some("叶惠美".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
+            album: Some("晨雾岭".into()),
             year: Some(2003),
             genre: None, // 空值不该产生来源
-            label: Some("阿尔发".into()),
+            label: Some("星澜唱片".into()),
             ..Default::default()
         };
         record_file_sources(&conn, 1, &tags, "file").unwrap();
@@ -1331,7 +1331,7 @@ mod tests {
     #[test]
     fn pending_write_track_is_not_overwritten_by_scan() {
         let (dir, conn) = env("pending-keep");
-        let wav = dir.join("root/周杰伦/叶惠美/01 曲目.wav");
+        let wav = dir.join("root/陆云舟/晨雾岭/01 曲目.wav");
         silence_wav(&wav);
         // 文件先有标签，扫描入库
         {
@@ -1351,7 +1351,7 @@ mod tests {
         // 模拟「接受建议只写库」：改库值 + 置待写盘（tags_hash 同步成库真值的哈希）
         let accepted = TagSet {
             title: Some("新标题（只写库）".into()),
-            artist: Some("周杰伦".into()),
+            artist: Some("陆云舟".into()),
             ..Default::default()
         };
         let db_json = mt_db::tags_json(&accepted).unwrap();
@@ -1456,7 +1456,7 @@ mod tests {
 
         let real = TagSet {
             title: Some("文件里的真实标题".into()),
-            artist: Some("周杰伦".into()),
+            artist: Some("陆云舟".into()),
             ..Default::default()
         };
         assert!(should_backfill_tag(&c, 1, &real).unwrap());
@@ -1502,7 +1502,7 @@ mod tests {
                     id,
                     TagSet {
                         title: Some(format!("标题{id}")),
-                        artist: Some("周杰伦".into()),
+                        artist: Some("陆云舟".into()),
                         ..Default::default()
                     },
                 )
@@ -1638,7 +1638,7 @@ mod tests {
         let (dir, db) = env("batch-600");
         let root = dir.join("root");
         for i in 0..600 {
-            silence_wav(&root.join(format!("周杰伦/叶惠美/周杰伦 - {i:03}.晴天{i}.wav")));
+            silence_wav(&root.join(format!("陆云舟/晨雾岭/陆云舟 - {i:03}.晚风{i}.wav")));
         }
         let rep = import_root_controlled(&db, &root, Some(1), false, |_, _| true).unwrap();
         assert_eq!(rep.audio, 600);
@@ -1673,7 +1673,7 @@ mod tests {
         );
         // FTS 行按 rowid=track_id 建，MATCH 能命中推断出来的标题
         assert!(
-            count("SELECT count(*) FROM track_fts WHERE track_fts MATCH '晴天123'") >= 1,
+            count("SELECT count(*) FROM track_fts WHERE track_fts MATCH '晚风123'") >= 1,
             "全文索引必须能搜到刚扫进来的推断标题"
         );
 
@@ -1705,7 +1705,7 @@ mod tests {
         let (dir, db) = env("cancel-batch");
         let root = dir.join("root");
         for i in 0..40 {
-            silence_wav(&root.join(format!("周杰伦/叶惠美/{i:03}.wav")));
+            silence_wav(&root.join(format!("陆云舟/晨雾岭/{i:03}.wav")));
         }
         let rep = import_root_controlled(&db, &root, Some(1), false, |done, total| {
             total == 0 || done < 20

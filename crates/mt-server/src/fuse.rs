@@ -15,9 +15,9 @@ mod tests {
         let cand = SourceCandidate {
             source_id: "musicbrainz".to_string(),
             external_id: "mb-1".to_string(),
-            title: Some("Abbey Road".to_string()),
-            artist: Some("The Beatles".to_string()),
-            album: Some("Abbey Road".to_string()),
+            title: Some("Willow Lane".to_string()),
+            artist: Some("The Lanterns".to_string()),
+            album: Some("Willow Lane".to_string()),
             year: Some(1969),
             track_count: None,
             duration_sec: None,
@@ -31,7 +31,7 @@ mod tests {
             .iter()
             .find(|p| p.field == "title")
             .expect("应有 title 建议");
-        assert_eq!(title.value, "Abbey Road");
+        assert_eq!(title.value, "Willow Lane");
         assert_eq!(title.confidence, 0.5);
     }
 }

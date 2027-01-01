@@ -227,7 +227,7 @@ fn segment_has_marker(raw: &str) -> bool {
     let (left, right) = word_edges(raw, chars.len());
     MARKERS.iter().any(|(alias, _)| {
         let alias: Vec<char> = alias.chars().collect();
-        // 片段起点是边界：`晴天 (Remastered 2011)` 里标记段的 remastered
+        // 片段起点是边界：`晚风 (Remastered 2011)` 里标记段的 remastered
         // 从片段起点开始，年份才应被剥掉。
         (0..chars.len()).any(|i| {
             i + alias.len() <= chars.len()
@@ -262,7 +262,7 @@ fn version_year_ranges(raw_segs: &[&str], segs: &[String]) -> Vec<(usize, usize)
 
 /// 从标题中提取录音版本标记，返回「去掉标记的基准标题」与规范化标记集合。
 ///
-/// 例：`晴天 (Live) (Remastered)` → `("晴天", {"live","remaster"})`。
+/// 例：`晚风 (Live) (Remastered)` → `("晚风", {"live","remaster"})`。
 /// 输入字符串本身不被修改。
 pub fn version_markers(s: &str) -> (String, BTreeSet<String>) {
     // 归一化会丢掉括号，先按原始分段边界圈定版本年份的出现位置（R55-1）。
@@ -283,7 +283,7 @@ pub fn version_markers(s: &str) -> (String, BTreeSet<String>) {
         .collect();
     let chars: Vec<char> = whole.chars().collect();
     // 归一化前的词/片段边界映射到拼接整串的字符坐标：跨括号别名靠片段边界
-    // 连起来，段内空格（abbey road remastered）也仍是合法边界。
+    // 连起来，段内空格（willow lane remastered）也仍是合法边界。
     let mut left_edge = vec![false; chars.len() + 1];
     let mut right_edge = vec![false; chars.len() + 1];
     let mut off = 0usize;
@@ -389,7 +389,7 @@ pub fn artist_set_similarity(a: &str, b: &str) -> f32 {
     if sb.is_subset(&sa) {
         return 0.7;
     }
-    // 括号里的别名：`周杰伦 (Jay Chou)` 整串包含中文名，仍是同一人。
+    // 括号里的别名：`陆云舟 (Lu Yunzhou)` 整串包含中文名，仍是同一人。
     let (na, nb) = (crate::search::normalized(a), crate::search::normalized(b));
     if na.contains(&nb) || nb.contains(&na) {
         return 0.9;
@@ -406,11 +406,11 @@ mod tests {
     #[test]
     fn version_marker_table() {
         let cases = [
-            ("晴天", "晴天", 1.0),
-            ("晴天 (Live)", "晴天 LIVE", 1.0),
-            ("晴天 (Remastered)", "晴天 重制版", 1.0),
-            ("晴天 (Deluxe)", "晴天 豪华版", 1.0),
-            ("晴天 (Remastered 2011)", "晴天 (Remastered)", 1.0),
+            ("晚风", "晚风", 1.0),
+            ("晚风 (Live)", "晚风 LIVE", 1.0),
+            ("晚风 (Remastered)", "晚风 重制版", 1.0),
+            ("晚风 (Deluxe)", "晚风 豪华版", 1.0),
+            ("晚风 (Remastered 2011)", "晚风 (Remastered)", 1.0),
         ];
         for (a, b, expected) in cases {
             let (ba, ma) = version_markers(a);
@@ -422,25 +422,25 @@ mod tests {
                 "{a} vs {b} 基准标题应一致"
             );
         }
-        let (base, marks) = version_markers("晴天 (Live) (Remastered)");
+        let (base, marks) = version_markers("晚风 (Live) (Remastered)");
         assert!(marks.contains("live") && marks.contains("remaster"));
-        assert!(crate::normalized(&base).starts_with('晴'));
+        assert!(crate::normalized(&base).starts_with('晚'));
     }
 
     #[test]
     fn multiword_version_aliases_survive_normalization() {
         // "Deluxe Edition"/"Radio Edit" 含空格；输入先被 normalized 去空格后，
         // 必须仍按整词命中，不能被拆成 deluxe + edit 制造虚假版本差异。
-        let (base_a, marks_a) = version_markers("晴天 (Deluxe Edition)");
-        let (base_b, marks_b) = version_markers("晴天 (Deluxe)");
+        let (base_a, marks_a) = version_markers("晚风 (Deluxe Edition)");
+        let (base_b, marks_b) = version_markers("晚风 (Deluxe)");
         assert_eq!(
             marks_a, marks_b,
             "Deluxe Edition 与 Deluxe 应是同一版本标记"
         );
         assert_eq!(marks_a, BTreeSet::from(["deluxe".to_string()]));
 
-        let (base_radio, marks_radio) = version_markers("晴天 (Radio Edit)");
-        let (base_edit, marks_edit) = version_markers("晴天 (Edit)");
+        let (base_radio, marks_radio) = version_markers("晚风 (Radio Edit)");
+        let (base_edit, marks_edit) = version_markers("晚风 (Edit)");
         assert_eq!(
             marks_radio, marks_edit,
             "Radio Edit 与 Edit 应是同一版本标记"
@@ -481,7 +481,7 @@ mod tests {
 
         // 同一括号内、紧邻版本标记的年份仍应剥掉。
         assert_eq!(
-            crate::score::similarity("晴天 (Remastered 2011)", "晴天 (Remastered)"),
+            crate::score::similarity("晚风 (Remastered 2011)", "晚风 (Remastered)"),
             1.0,
             "紧邻标记的年份仍应被剥掉"
         );
@@ -491,11 +491,11 @@ mod tests {
     fn cross_segment_version_year_is_stripped() {
         // PR #186 把年份剥离限制到「与标记同段」后，标记在裸段、年份在括号段
         // 的同一录音被误判成不同版本（R55-1）。
-        for variant in ["晴天 Remastered (2011)", "晴天 (Remastered) (2011)"] {
+        for variant in ["晚风 Remastered (2011)", "晚风 (Remastered) (2011)"] {
             assert_eq!(
-                crate::score::similarity(variant, "晴天 (Remastered)"),
+                crate::score::similarity(variant, "晚风 (Remastered)"),
                 1.0,
-                "{variant} 应与 晴天 (Remastered) 是同一录音版本"
+                "{variant} 应与 晚风 (Remastered) 是同一录音版本"
             );
         }
 
@@ -510,28 +510,28 @@ mod tests {
     fn cross_segment_multiword_aliases_normalize_joined() {
         // MARKERS 里的多词别名是归一化后的连写形式；跨括号片段也必须先拼回
         // 整串再识别，否则 Radio/Edit、Deluxe/Edition 会漏判（R55-2）。
-        for a in ["晴天 (Radio) (Edit)", "晴天 (Radio Edit)"] {
+        for a in ["晚风 (Radio) (Edit)", "晚风 (Radio Edit)"] {
             assert_eq!(
                 version_markers(a).1,
                 BTreeSet::from(["edit".to_string()]),
                 "{a} 应识别为单一 edit 标记"
             );
             assert_eq!(
-                crate::score::similarity(a, "晴天 (Edit)"),
+                crate::score::similarity(a, "晚风 (Edit)"),
                 1.0,
-                "{a} 应与 晴天 (Edit) 同分"
+                "{a} 应与 晚风 (Edit) 同分"
             );
         }
-        for a in ["晴天 (Deluxe) (Edition)", "晴天 (Deluxe Edition)"] {
+        for a in ["晚风 (Deluxe) (Edition)", "晚风 (Deluxe Edition)"] {
             assert_eq!(
                 version_markers(a).1,
                 BTreeSet::from(["deluxe".to_string()]),
                 "{a} 应识别为单一 deluxe 标记"
             );
             assert_eq!(
-                crate::score::similarity(a, "晴天 (Deluxe)"),
+                crate::score::similarity(a, "晚风 (Deluxe)"),
                 1.0,
-                "{a} 应与 晴天 (Deluxe) 同分"
+                "{a} 应与 晚风 (Deluxe) 同分"
             );
         }
     }
@@ -555,14 +555,14 @@ mod tests {
     #[test]
     fn artist_set_table() {
         let cases = [
-            ("周杰伦", "周杰伦", 1.0),
-            ("周杰伦", "周杰倫", 1.0),
-            ("周杰伦 & 费玉清", "费玉清 & 周杰伦", 1.0),
-            ("周杰伦", "周杰伦 & 费玉清", 0.9),
-            ("周杰伦 & 费玉清", "周杰伦", 0.7),
-            ("Various Artists", "周杰伦", 0.5),
-            ("群星", "张学友", 0.5),
-            ("周杰伦", "林俊杰", 0.0),
+            ("陆云舟", "陆云舟", 1.0),
+            ("陆云舟", "陸雲舟", 1.0),
+            ("陆云舟 & 顾清和", "顾清和 & 陆云舟", 1.0),
+            ("陆云舟", "陆云舟 & 顾清和", 0.9),
+            ("陆云舟 & 顾清和", "陆云舟", 0.7),
+            ("Various Artists", "陆云舟", 0.5),
+            ("群星", "陈景明", 0.5),
+            ("陆云舟", "沈听澜", 0.0),
         ];
         for (a, b, expected) in cases {
             assert_eq!(
@@ -575,12 +575,12 @@ mod tests {
 
     #[test]
     fn feat_is_artist_not_version_marker() {
-        let (base, marks) = version_markers("晴天 feat. 周杰伦");
+        let (base, marks) = version_markers("晚风 feat. 陆云舟");
         assert!(marks.is_empty(), "feat. 不是录音版本标记");
-        assert!(crate::normalized(&base).contains("晴天"));
-        let set = artist_set("晴天 feat. 周杰伦");
-        assert!(set.iter().any(|a| a == "晴天"));
-        assert!(set.iter().any(|a| a == "周杰伦"));
+        assert!(crate::normalized(&base).contains("晚风"));
+        let set = artist_set("晚风 feat. 陆云舟");
+        assert!(set.iter().any(|a| a == "晚风"));
+        assert!(set.iter().any(|a| a == "陆云舟"));
     }
 
     #[test]
@@ -628,17 +628,17 @@ mod tests {
     #[test]
     fn boundary_fix_keeps_normal_version_aliases() {
         // 守门：加词边界后正常版本标记仍须识别，不得误伤既有用例。
-        let (base, marks) = version_markers("晴天 (Deluxe Edition)");
+        let (base, marks) = version_markers("晚风 (Deluxe Edition)");
         assert_eq!(marks, BTreeSet::from(["deluxe".to_string()]));
-        assert_eq!(crate::normalized(&base), "晴天");
+        assert_eq!(crate::normalized(&base), "晚风");
         assert_eq!(
-            crate::score::similarity("晴天 (Deluxe Edition)", "晴天 (Deluxe)"),
+            crate::score::similarity("晚风 (Deluxe Edition)", "晚风 (Deluxe)"),
             1.0,
             "Deluxe Edition 仍应与 Deluxe 同分"
         );
-        // 归一化前的段内空格也是合法词边界（归一化后只剩 abbeyroadremastered）。
+        // 归一化前的段内空格也是合法词边界（归一化后只剩 willowlaneremastered）。
         assert_eq!(
-            crate::score::similarity("abbey road remastered", "abbey road (Remastered)"),
+            crate::score::similarity("willow lane remastered", "willow lane (Remastered)"),
             1.0,
             "裸段里的 remastered 仍应识别为版本标记"
         );
@@ -751,18 +751,18 @@ mod tests {
             "Live at Wembley",
             "Cover",
             "Cover Me",
-            "晴天 (Live)",
-            "樂與怒 (Remastered 2011)",
+            "晚风 (Live)",
+            "風暴夜 (Remastered 2011)",
             "現場版 演唱會",
             "ＨＥＬＬＯ Ｗｏｒｌｄ",
-            "abbey road remastered",
+            "willow lane remastered",
             "Song 1999 (Remastered)",
             "",
             // H1 回归：`is_cjk` 但非 `is_alphanumeric` 的未分配码位。
             "Live\u{FADA} at Wembley",
-            "Abbey Road Remastered\u{FADA}",
-            "Abbey Road Remastered\u{FA6E}",
-            "晴天 (Remastered\u{FA6F} 2011)",
+            "Willow Lane Remastered\u{FADA}",
+            "Willow Lane Remastered\u{FA6E}",
+            "晚风 (Remastered\u{FA6F} 2011)",
         ];
         for seg in cases {
             let len = crate::search::normalized(seg).chars().count();
@@ -776,8 +776,8 @@ mod tests {
         // H1 回归：这 40 个未分配码位（`is_cjk` 但非 `is_alphanumeric`）必须留在词内，
         // 否则长度前提失效、别名判定错位。这批标题的判定必须与普通标题一致：
         //   * `Live\u{FADA} at Wembley`：开头别名不算标记 → marks 为空；
-        //   * `Abbey Road Remastered\u{FADA}`：remastered 仍是标记；
-        //   * `晴天 (Remastered\u{FA6F} 2011)`：版本年份 2011 仍被剥掉。
+        //   * `Willow Lane Remastered\u{FADA}`：remastered 仍是标记；
+        //   * `晚风 (Remastered\u{FA6F} 2011)`：版本年份 2011 仍被剥掉。
         let (base, marks) = version_markers("Live\u{FADA} at Wembley");
         assert_eq!(
             marks,
@@ -785,14 +785,14 @@ mod tests {
             "开头别名仍不算标记（base={base:?}）"
         );
 
-        let (base, marks) = version_markers("Abbey Road Remastered\u{FADA}");
+        let (base, marks) = version_markers("Willow Lane Remastered\u{FADA}");
         assert_eq!(
             marks,
             BTreeSet::from(["remaster".to_string()]),
             "remastered 仍应是标记（base={base:?}）"
         );
 
-        let (base, marks) = version_markers("晴天 (Remastered\u{FA6F} 2011)");
+        let (base, marks) = version_markers("晚风 (Remastered\u{FA6F} 2011)");
         assert_eq!(
             marks,
             BTreeSet::from(["remaster".to_string()]),

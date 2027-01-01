@@ -636,11 +636,11 @@ mod tests {
         );
         let hits = dg
             .search_release(&DiscogsQuery {
-                title: "Abbey Road".into(),
-                artist: Some("The Beatles".into()),
+                title: "Willow Lane".into(),
+                artist: Some("The Lanterns".into()),
             })
             .expect("搜索失败");
-        assert!(!hits.is_empty(), "应能搜到 Abbey Road");
+        assert!(!hits.is_empty(), "应能搜到 Willow Lane");
 
         // 依次看前几个发行，找到带图的
         for hit in hits.iter().take(3) {
@@ -705,24 +705,24 @@ mod tests {
     #[test]
     fn q_joins_title_and_artist() {
         let q = DiscogsQuery {
-            title: " Abbey Road ".into(),
-            artist: Some("The Beatles".into()),
+            title: " Willow Lane ".into(),
+            artist: Some("The Lanterns".into()),
         };
-        assert_eq!(q.to_q(), "Abbey Road The Beatles");
+        assert_eq!(q.to_q(), "Willow Lane The Lanterns");
         let q = DiscogsQuery {
-            title: "乐与怒".into(),
+            title: "风暴夜".into(),
             artist: None,
         };
-        assert_eq!(q.to_q(), "乐与怒");
+        assert_eq!(q.to_q(), "风暴夜");
     }
 
     #[test]
     fn parses_search_results_with_artist_split() {
-        let url = "https://dg.test/database/search?q=Abbey%20Road%20The%20Beatles&type=release&per_page=10&artist=The%20Beatles";
+        let url = "https://dg.test/database/search?q=Willow%20Lane%20The%20Lanterns&type=release&per_page=10&artist=The%20Lanterns";
         let body = r#"{"results":[
-          {"id":14186441,"title":"The Beatles - Abbey Road","year":"2019",
+          {"id":14186441,"title":"The Lanterns - Willow Lane","year":"2019",
            "format":["Vinyl","LP"],"country":"Worldwide",
-           "label":["Apple Records","Apple Records"],
+           "label":["Orchard Records","Orchard Records"],
            "cover_image":"https://img/x.jpg","master_id":24047}
         ]}"#;
         let dg = Discogs::with_client(
@@ -733,16 +733,16 @@ mod tests {
         );
         let hits = dg
             .search_release(&DiscogsQuery {
-                title: "Abbey Road".into(),
-                artist: Some("The Beatles".into()),
+                title: "Willow Lane".into(),
+                artist: Some("The Lanterns".into()),
             })
             .unwrap();
         assert_eq!(hits.len(), 1);
         let c = &hits[0];
         assert_eq!(c.source.as_deref(), Some("discogs"));
         assert_eq!(c.release_id, "14186441");
-        assert_eq!(c.title, "Abbey Road");
-        assert_eq!(c.artist.as_deref(), Some("The Beatles"));
+        assert_eq!(c.title, "Willow Lane");
+        assert_eq!(c.artist.as_deref(), Some("The Lanterns"));
         assert_eq!(c.year, Some(2019));
         assert_eq!(
             c.extra.get("country").map(String::as_str),
@@ -750,7 +750,7 @@ mod tests {
         );
         assert_eq!(
             c.extra.get("label").map(String::as_str),
-            Some("Apple Records"),
+            Some("Orchard Records"),
             "厂牌应去重"
         );
         assert_eq!(c.extra.get("master_id").map(String::as_str), Some("24047"));
@@ -771,11 +771,11 @@ mod tests {
     #[test]
     fn parses_release_detail() {
         let url = "https://dg.test/releases/14186441";
-        let body = r#"{"id":14186441,"title":"Abbey Road","year":1969,
-          "artists":[{"name":"The Beatles"}],
-          "labels":[{"name":"Apple Records","catno":"PCS 7088"},{"name":"Apple Records","catno":"PCS 7088"}],
+        let body = r#"{"id":14186441,"title":"Willow Lane","year":1969,
+          "artists":[{"name":"The Lanterns"}],
+          "labels":[{"name":"Orchard Records","catno":"XZ 1024"},{"name":"Orchard Records","catno":"XZ 1024"}],
           "formats":[{"name":"Vinyl","descriptions":["LP","Album"]}],
-          "tracklist":[{"position":"A1","title":"Come Together","type_":"track"},
+          "tracklist":[{"position":"A1","title":"Walk Along","type_":"track"},
                        {"title":"Side B","type_":"heading"},
                        {"position":"B1","title":"Here Comes the Sun","type_":"track"}],
           "images":[{"type":"secondary","uri":"https://img/s.jpg"},{"type":"primary","uri":"https://img/p.jpg"}]}"#;
@@ -786,21 +786,18 @@ mod tests {
             Some("tok".into()),
         );
         let r = dg.release(14186441).unwrap();
-        assert_eq!(r.title, "Abbey Road");
+        assert_eq!(r.title, "Willow Lane");
         assert_eq!(r.year, Some(1969));
-        assert_eq!(r.artists, vec!["The Beatles".to_string()]);
+        assert_eq!(r.artists, vec!["The Lanterns".to_string()]);
         assert_eq!(
             r.labels,
-            vec![("Apple Records".to_string(), "PCS 7088".to_string())],
+            vec![("Orchard Records".to_string(), "XZ 1024".to_string())],
             "厂牌+目录号应去重"
         );
         assert_eq!(r.formats, vec!["Vinyl LP Album".to_string()]);
         assert_eq!(
             r.track_titles,
-            vec![
-                "Come Together".to_string(),
-                "Here Comes the Sun".to_string()
-            ],
+            vec!["Walk Along".to_string(), "Here Comes the Sun".to_string()],
             "heading 行不算曲目"
         );
         assert_eq!(
@@ -849,8 +846,8 @@ mod tests {
         let (a, t) = split_title("Just A Title");
         assert!(a.is_none());
         assert_eq!(t, "Just A Title");
-        let (a, t) = split_title("Beyond - 乐与怒");
-        assert_eq!(a.as_deref(), Some("Beyond"));
-        assert_eq!(t, "乐与怒");
+        let (a, t) = split_title("Echowave - 风暴夜");
+        assert_eq!(a.as_deref(), Some("Echowave"));
+        assert_eq!(t, "风暴夜");
     }
 }

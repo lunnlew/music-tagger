@@ -5,19 +5,19 @@
 //!
 //! - 纯本地、零网络、瞬间完成（刮削要联网查 MusicBrainz/Discogs）；
 //! - **只在没有标签时用**，绝不覆盖已有标签；
-//! - 拆不准宁可不拆（`屋顶-周杰伦_温岚.wma` 整体当标题，别猜出个假歌手）；
+//! - 拆不准宁可不拆（`屋檐-陆云舟_苏晚.wma` 整体当标题，别猜出个假歌手）；
 //! - 每个字段带置信度，调用方可以只采纳高置信度的。
 //!
 //! 真实例子（都来自本机曲库）：
 //!
 //! | 路径 | 结果 |
 //! |---|---|
-//! | `周杰伦 - 不爱我就拉倒.wma` | artist=周杰伦, title=不爱我就拉倒 |
-//! | `- 粤韵风华.flac` | title=粤韵风华（剥掉前导 `- `） |
-//! | `-Jason嘉- - 思念成风飘向你.flac` | artist=Jason嘉, title=思念成风飘向你 |
-//! | `我是如此相信-《天火》电影主题曲.wma` | title=我是如此相信, comment=《天火》电影主题曲 |
-//! | `屋顶-周杰伦_温岚.wma` | title=屋顶-周杰伦_温岚（没有可靠分隔符，不拆） |
-//! | `Beyond/Beyond (15) - 黄家驹原作精选/01 - 旧日的足迹.flac` | artist=Beyond, album=黄家驹原作精选, track_no=1 |
+//! | `陆云舟 - 不回头就走吧.wma` | artist=陆云舟, title=不回头就走吧 |
+//! | `- 岭南烟雨.flac` | title=岭南烟雨（剥掉前导 `- `） |
+//! | `-Marco嘉- - 牵挂随风落向你.flac` | artist=Marco嘉, title=牵挂随风落向你 |
+//! | `我始终坚信-《霜月》电影主题曲.wma` | title=我始终坚信, comment=《霜月》电影主题曲 |
+//! | `屋檐-陆云舟_苏晚.wma` | title=屋檐-陆云舟_苏晚（没有可靠分隔符，不拆） |
+//! | `Echowave/Echowave (15) - 程远山原作精选/01 - 昨日的回响.flac` | artist=Echowave, album=程远山原作精选, track_no=1 |
 
 use crate::model::TagSet;
 
@@ -94,7 +94,7 @@ pub fn from_rel_path(rel: &str) -> Inferred {
         tags.artist = Some(a);
         conf.push(("artist", 0.7));
     }
-    // 标题里可能还残留曲号：`周杰伦 - 01.可爱女人`（艺术家在前、曲号在后）
+    // 标题里可能还残留曲号：`陆云舟 - 01.深夜来客`（艺术家在前、曲号在后）
     let (inner_no, title_clean) = split_track_no(&title);
     if tags.track_no.is_none()
         && let Some(n) = inner_no
@@ -106,8 +106,8 @@ pub fn from_rel_path(rel: &str) -> Inferred {
     conf.push(("title", title_conf));
 
     // —— 2b) 合作艺人 `feat. XXX` / `prod.by XXX` → 挪到注释 ——
-    // 真实库里的写法五花八门：`冰feat.魏彤德莱`、`Faith _feat. Laura White_`、
-    // `Cry For Me (feat. Ami)`。留在标题里会让人搜「冰」搜不到。
+    // 真实库里的写法五花八门：`雪feat.星岚`、`Dream _feat. Nora Vale_`、
+    // `Long For You (feat. Nia)`。留在标题里会让人搜「雪」搜不到。
     if let Some(feat) = split_feat(tags.title.as_deref().unwrap_or("")) {
         tags.title = Some(feat.0);
         if tags.comment.is_none() {
@@ -230,7 +230,7 @@ fn split_track_no(stem: &str) -> (Option<u32>, &str) {
     // 只有明确的分隔符才算音轨号：`-` `.` `、` `_`；
     // 或者「两位以内的数字 + 一个空格」（`01 Song`）。
     // 三位以上的数字后面跟空格，多半是名字的一部分——
-    // 真实案例：`163 braces - 小船.flac` 的 163 是乐队名，不是音轨号。
+    // 真实案例：`314 notes - 纸船.flac` 的 314 是乐队名，不是音轨号。
     let rest_trim = rest.trim_start();
     let explicit_sep = rest_trim.starts_with(['-', '.', '、', '_']);
     let space_sep = digits <= 2 && rest.starts_with(' ') && !rest_trim.is_empty();
@@ -293,7 +293,7 @@ fn looks_like_id(stem: &str) -> bool {
     digits * 10 >= chars.len() * 6 && letters <= 3
 }
 
-/// 把「合作艺人」从标题里摘出来：`冰feat.魏彤德莱` → ("冰", "feat.魏彤德莱")
+/// 把「合作艺人」从标题里摘出来：`雪feat.星岚` → ("冰", "feat.星岚")
 ///
 /// 只在标题中段（不是开头）出现时才拆，避免把 `Feat. 某某` 这种本来就叫这名的
 /// 曲目拆成空标题。
@@ -335,7 +335,7 @@ fn split_feat(title: &str) -> Option<(String, String)> {
 ///
 /// 刮削时拿它去 MusicBrainz 查，谁的候选分高用谁。实测（本库 18 个搜不到的
 /// 曲目）：整串标题查 0 命中，按假设拆开后 7 个拿到满分命中——
-/// 比如 `一千个伤心的理由-张学友-刻骨铭心` 整串查不到，
+/// 比如 `一千个开心的借口-陈景明-岁月留痕` 整串查不到，
 /// 拆成「歌名-歌手-专辑」立刻 100 分。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hypothesis {
@@ -439,11 +439,11 @@ fn split_artist_title(s: &str) -> (Option<String>, String, f32) {
             let l = clean_name(l);
             let r = r.trim();
             if !l.is_empty() && !r.is_empty() && l.chars().count() <= 40 {
-                // 方向判定：`05.怎么了 - 周杰伦 袁咏琳` 是「序号.歌名 - 歌手」，
+                // 方向判定：`05.别问了 - 陆云舟 许知夏` 是「序号.歌名 - 歌手」，
                 // 左边歌名、右边一串合作歌手。只按「艺术家 - 标题」处理会把歌名
-                // 当成歌手（实测库里出现 artist=怎么了 / 我要夏天）。
+                // 当成歌手（实测库里出现 artist=别问了 / 我要春天）。
                 // 只在很窄的形态上翻转：右边 2~4 个、每个 2~4 汉字的名字列表，
-                // 左边是短中文串。`周杰伦 - 稻香` 右边只有一个名字，不受影响。
+                // 左边是短中文串。`陆云舟 - 麦浪` 右边只有一个名字，不受影响。
                 if looks_like_artist_list(r) && is_short_cjk(&l) {
                     return (Some(r.to_string()), l, 0.7);
                 }
@@ -452,7 +452,7 @@ fn split_artist_title(s: &str) -> (Option<String>, String, f32) {
         }
     }
 
-    // 名字形如 `-Jason嘉- - 标题` 已经在上面命中；这里处理「-名字- 标题」连写
+    // 名字形如 `-Marco嘉- - 标题` 已经在上面命中；这里处理「-名字- 标题」连写
     if let Some((l, r)) = split_leading_dash_name(base) {
         return (Some(l), r, 0.6);
     }
@@ -460,7 +460,7 @@ fn split_artist_title(s: &str) -> (Option<String>, String, f32) {
     (None, base.to_string(), 0.9)
 }
 
-/// 右边是不是「一串合作歌手」：`周杰伦 袁咏琳` / `周杰伦 梁心颐 杨瑞代`。
+/// 右边是不是「一串合作歌手」：`陆云舟 许知夏` / `陆云舟 宋知微 方知远`。
 ///
 /// 判定要窄：2~4 个 token，每个 2~4 个汉字（或 2~20 位非汉字的名字）。
 /// 歌名极少长成这样，所以拿它当「方向翻转」的信号是安全的。
@@ -482,9 +482,9 @@ fn is_short_cjk(s: &str) -> bool {
     (1..=10).contains(&n) && s.chars().all(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
 }
 
-/// 从**库根目录名**推一个歌手线索：`02.周杰伦 29张 wma 320kbps (转存即听)` → `周杰伦`。
+/// 从**库根目录名**推一个歌手线索：`02.陆云舟 29张 wma 320kbps (转存即听)` → `陆云舟`。
 ///
-/// 用途：库里大量曲目的文件名/标签都没有歌手（`01. 明明就.wma`），刮削时
+/// 用途：库里大量曲目的文件名/标签都没有歌手（`01. 慢慢走.wma`），刮削时
 /// 「候选歌手与已知歌手是否矛盾」这条校验就无从比较，翻唱版容易混进来。
 /// 库根目录名往往就是歌手名，可以当兜底线索。
 ///
@@ -538,7 +538,7 @@ pub fn artist_hint_from_root(root_basename: &str) -> Option<String> {
     if ok { Some(first.to_string()) } else { None }
 }
 
-/// `-Jason嘉- 思念成风` → ("Jason嘉", "思念成风")
+/// `-Marco嘉- 牵挂随风` → ("Marco嘉", "牵挂随风")
 fn split_leading_dash_name(s: &str) -> Option<(String, String)> {
     if !s.starts_with('-') {
         return None;
@@ -561,7 +561,7 @@ fn clean_name(s: &str) -> String {
         .to_string()
 }
 
-/// 副标题：`我是如此相信-《天火》电影主题曲` → ("我是如此相信", "《天火》电影主题曲")
+/// 副标题：`我始终坚信-《霜月》电影主题曲` → ("我始终坚信", "《霜月》电影主题曲")
 fn split_subtitle(title: &str) -> Option<(String, String)> {
     for marker in ["-《", "-(", "-（", " (Live)", "(Live)", " (feat", "（feat"] {
         if let Some(i) = title.find(marker) {
@@ -614,7 +614,7 @@ pub fn disc_number(dir: &str) -> Option<u32> {
 /// 文件名前缀 `盘-轨` 里的盘号：`1-07 标题` → 1、`2-03.标题` → 2。
 ///
 /// 只认「1–2 位数字 + `-` + 1–3 位数字 + 明确分隔符」这一种形态：
-/// `2020-01-01 现场`（日期）与 `163 braces`（乐队名）都不会被当盘号。
+/// `2020-01-01 现场`（日期）与 `314 notes`（乐队名）都不会被当盘号。
 fn disc_no_from_stem(stem: &str) -> Option<u32> {
     let s = stem.trim_start();
     let bytes = s.as_bytes();
@@ -652,8 +652,8 @@ fn album_from_dir(dir: &str) -> Option<String> {
     if NOT_ALBUM.iter().any(|w| d.eq_ignore_ascii_case(w)) {
         return None;
     }
-    // `Beyond (15) - 黄家驹原作精选` → 取 ` - ` 后面的部分当专辑；
-    // 但 `周杰伦 - 其他单曲` 的右半是合集名，那就不是专辑名，直接放弃
+    // `Echowave (15) - 程远山原作精选` → 取 ` - ` 后面的部分当专辑；
+    // 但 `陆云舟 - 其他单曲` 的右半是合集名，那就不是专辑名，直接放弃
     if let Some((left, right)) = d.split_once(" - ") {
         let right = right.trim();
         if right.is_empty()
@@ -675,7 +675,7 @@ fn album_from_dir(dir: &str) -> Option<String> {
     }
 }
 
-/// `Beyond (15) - 黄家驹原作精选` → ("Beyond", "黄家驹原作精选")
+/// `Echowave (15) - 程远山原作精选` → ("Echowave", "程远山原作精选")
 fn split_dir_artist_album(dir: &str) -> Option<(String, String)> {
     let (l, r) = dir.split_once(" - ")?;
     let artist = clean_name(l.split(" (").next().unwrap_or(l));
@@ -684,7 +684,7 @@ fn split_dir_artist_album(dir: &str) -> Option<(String, String)> {
         return None;
     }
     // 左边是日期或纯数字时不是歌手——真实案例：
-    // `2007.08.13 - 不能说的秘密 原声带` 的 2007.08.13 是发行日期
+    // `2007.08.13 - 远方的来信 原声带` 的 2007.08.13 是发行日期
     if looks_like_date_or_number(&artist) {
         return None;
     }
@@ -738,60 +738,60 @@ mod tests {
 
     #[test]
     fn splits_artist_and_title() {
-        let tags = t("周杰伦 - 不爱我就拉倒.wma");
-        assert_eq!(tags.artist.as_deref(), Some("周杰伦"));
-        assert_eq!(tags.title.as_deref(), Some("不爱我就拉倒"));
+        let tags = t("陆云舟 - 不回头就走吧.wma");
+        assert_eq!(tags.artist.as_deref(), Some("陆云舟"));
+        assert_eq!(tags.title.as_deref(), Some("不回头就走吧"));
         assert_eq!(tags.track_no, None);
     }
 
     #[test]
     fn strips_leading_dash_garbage() {
-        let tags = t("- 粤韵风华.flac");
-        assert_eq!(tags.title.as_deref(), Some("粤韵风华"), "前导 '- ' 要剥掉");
+        let tags = t("- 岭南烟雨.flac");
+        assert_eq!(tags.title.as_deref(), Some("岭南烟雨"), "前导 '- ' 要剥掉");
         assert_eq!(tags.artist, None);
     }
 
     #[test]
     fn leading_dash_wrapped_artist() {
-        let tags = t("-Jason嘉- - 思念成风飘向你.flac");
-        assert_eq!(tags.artist.as_deref(), Some("Jason嘉"));
-        assert_eq!(tags.title.as_deref(), Some("思念成风飘向你"));
+        let tags = t("-Marco嘉- - 牵挂随风落向你.flac");
+        assert_eq!(tags.artist.as_deref(), Some("Marco嘉"));
+        assert_eq!(tags.title.as_deref(), Some("牵挂随风落向你"));
     }
 
     #[test]
     fn no_reliable_separator_keeps_whole_title() {
-        let tags = t("屋顶-周杰伦_温岚.wma");
+        let tags = t("屋檐-陆云舟_苏晚.wma");
         assert_eq!(tags.artist, None, "没有 ' - ' 就不该硬拆出歌手");
-        assert_eq!(tags.title.as_deref(), Some("屋顶-周杰伦_温岚"));
+        assert_eq!(tags.title.as_deref(), Some("屋檐-陆云舟_苏晚"));
     }
 
     #[test]
     fn subtitle_goes_to_comment() {
-        let tags = t("我是如此相信-《天火》电影主题曲.wma");
-        assert_eq!(tags.title.as_deref(), Some("我是如此相信"));
-        assert_eq!(tags.comment.as_deref(), Some("《天火》电影主题曲"));
+        let tags = t("我始终坚信-《霜月》电影主题曲.wma");
+        assert_eq!(tags.title.as_deref(), Some("我始终坚信"));
+        assert_eq!(tags.comment.as_deref(), Some("《霜月》电影主题曲"));
     }
 
     #[test]
     fn track_number_and_album_from_dirs() {
-        let tags = t("Beyond/Beyond (15) - 黄家驹原作精选/01 - 旧日的足迹.flac");
+        let tags = t("Echowave/Echowave (15) - 程远山原作精选/01 - 昨日的回响.flac");
         assert_eq!(tags.track_no, Some(1));
-        assert_eq!(tags.title.as_deref(), Some("旧日的足迹"));
-        assert_eq!(tags.album.as_deref(), Some("黄家驹原作精选"));
-        assert_eq!(tags.artist.as_deref(), Some("Beyond"), "从目录名补歌手");
+        assert_eq!(tags.title.as_deref(), Some("昨日的回响"));
+        assert_eq!(tags.album.as_deref(), Some("程远山原作精选"));
+        assert_eq!(tags.artist.as_deref(), Some("Echowave"), "从目录名补歌手");
     }
 
     #[test]
     fn generic_collection_dir_is_not_an_album() {
-        let tags = t("02.周杰伦 29张 wma 320kbps (转存即听)/周杰伦 - 其他单曲/Mojito.wma");
-        assert_eq!(tags.title.as_deref(), Some("Mojito"));
+        let tags = t("02.陆云舟 29张 wma 320kbps (转存即听)/陆云舟 - 其他单曲/Lemonade.wma");
+        assert_eq!(tags.title.as_deref(), Some("Lemonade"));
         assert_eq!(tags.album, None, "「其他单曲」是合集目录，不能当专辑名");
-        assert_eq!(tags.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(tags.artist.as_deref(), Some("陆云舟"));
     }
 
     #[test]
     fn year_from_path() {
-        let tags = t("Beatles/Abbey Road (1969)/01 - Come Together.flac");
+        let tags = t("The Lanterns/Willow Lane (1969)/01 - Walk Along.flac");
         assert_eq!(tags.year, Some(1969));
         assert_eq!(tags.track_no, Some(1));
     }
@@ -821,9 +821,9 @@ mod tests {
     #[test]
     fn disc_number_from_disc_dir() {
         // 分片目录给出碟号；专辑名仍取它的上一级。
-        let tags = t("周杰伦/叶惠美/CD2/01 - 东风破.flac");
+        let tags = t("陆云舟/晨雾岭/CD2/01 - 西窗烛.flac");
         assert_eq!(tags.disc_no, Some(2));
-        assert_eq!(tags.album.as_deref(), Some("叶惠美"), "分片目录不是专辑名");
+        assert_eq!(tags.album.as_deref(), Some("晨雾岭"), "分片目录不是专辑名");
         assert_eq!(tags.track_no, Some(1));
         // 只有一级分片目录（没地方放 album）也要认碟号。
         let tags = t("CD1/01 - 标题.flac");
@@ -846,11 +846,11 @@ mod tests {
 
     #[test]
     fn numeric_artist_name_is_not_a_track_number() {
-        // 真实案例：乐队名就叫「163 braces」
-        let tags = t("163 braces - 小船.flac");
-        assert_eq!(tags.track_no, None, "163 是乐队名的一部分，不是音轨号");
-        assert_eq!(tags.artist.as_deref(), Some("163 braces"));
-        assert_eq!(tags.title.as_deref(), Some("小船"));
+        // 真实案例：乐队名就叫「314 notes」
+        let tags = t("314 notes - 纸船.flac");
+        assert_eq!(tags.track_no, None, "314 是乐队名的一部分，不是音轨号");
+        assert_eq!(tags.artist.as_deref(), Some("314 notes"));
+        assert_eq!(tags.title.as_deref(), Some("纸船"));
     }
 
     #[test]
@@ -865,14 +865,14 @@ mod tests {
     #[test]
     fn feat_goes_to_comment() {
         // 真实库里的几种写法
-        let a = t("S1NK_魏彤德莱 - 冰feat.魏彤德莱.mp3");
-        assert_eq!(a.title.as_deref(), Some("冰"));
-        assert_eq!(a.comment.as_deref(), Some("feat.魏彤德莱"));
-        assert_eq!(a.artist.as_deref(), Some("S1NK_魏彤德莱"));
+        let a = t("N0VA_星岚 - 雪feat.星岚.mp3");
+        assert_eq!(a.title.as_deref(), Some("雪"));
+        assert_eq!(a.comment.as_deref(), Some("feat.星岚"));
+        assert_eq!(a.artist.as_deref(), Some("N0VA_星岚"));
 
-        let b = t("ChiliChill - 山遥路远 _Feat 乐正绫_.flac");
-        assert_eq!(b.title.as_deref(), Some("山遥路远"));
-        assert_eq!(b.comment.as_deref(), Some("Feat 乐正绫"));
+        let b = t("LumenPaws - 长路遥遥 _Feat 洛清弦_.flac");
+        assert_eq!(b.title.as_deref(), Some("长路遥遥"));
+        assert_eq!(b.comment.as_deref(), Some("Feat 洛清弦"));
     }
 
     #[test]
@@ -884,35 +884,35 @@ mod tests {
 
     #[test]
     fn trailing_separators_are_trimmed() {
-        let tags = t("Ariel _ie - 剪辑20250915_上午212_1_.mp3");
+        let tags = t("Nova _ie - 剪辑20250915_上午212_1_.mp3");
         assert_eq!(tags.title.as_deref(), Some("剪辑20250915_上午212_1"));
         assert!(!tags.title.unwrap().ends_with('_'));
     }
 
     #[test]
     fn hypotheses_cover_hyphen_and_dash_forms() {
-        let h = hypotheses("一千个伤心的理由-张学友-刻骨铭心.mp3");
+        let h = hypotheses("一千个开心的借口-陈景明-岁月留痕.mp3");
         assert!(
             h.iter()
-                .any(|x| x.title == "一千个伤心的理由" && x.artist.as_deref() == Some("张学友"))
+                .any(|x| x.title == "一千个开心的借口" && x.artist.as_deref() == Some("陈景明"))
         );
 
-        let h = hypotheses("moon tang - 恋人絮语.flac");
+        let h = hypotheses("moon tide - 恋人低语.flac");
         assert!(
             h.iter()
-                .any(|x| x.title == "恋人絮语" && x.artist.as_deref() == Some("moon tang"))
+                .any(|x| x.title == "恋人低语" && x.artist.as_deref() == Some("moon tide"))
         );
 
         // 第一条永远是整串（最保守）
         assert_eq!(h[0].why, "整串");
-        assert_eq!(h[0].title, "moon tang - 恋人絮语");
+        assert_eq!(h[0].title, "moon tide - 恋人低语");
     }
 
     #[test]
     fn hypotheses_drop_cover_suffix() {
-        let h = hypotheses("Zh - 最后祝福 翻自 黄宗泽.flac");
+        let h = hypotheses("Yx - 最后祝愿 翻自 高远山.flac");
         assert!(
-            h.iter().any(|x| x.title == "Zh - 最后祝福"),
+            h.iter().any(|x| x.title == "Yx - 最后祝愿"),
             "去掉「翻自 …」应产生一条假设: {h:?}"
         );
     }
@@ -927,17 +927,17 @@ mod tests {
 
     #[test]
     fn date_prefixed_dir_is_not_an_artist() {
-        // 真实案例：`2007.08.13 - 不能说的秘密 原声带`
-        let inf = from_rel_path("2007.08.13 - 不能说的秘密 原声带/Angel.wma");
+        // 真实案例：`2007.08.13 - 远方的来信 原声带`
+        let inf = from_rel_path("2007.08.13 - 远方的来信 原声带/Angel.wma");
         assert_eq!(inf.tags.artist, None, "2007.08.13 是日期，不是歌手");
-        assert_eq!(inf.tags.album.as_deref(), Some("不能说的秘密 原声带"));
+        assert_eq!(inf.tags.album.as_deref(), Some("远方的来信 原声带"));
         assert_eq!(inf.tags.title.as_deref(), Some("Angel"));
     }
 
     #[test]
     fn inferred_tags_are_marked_with_inferred_from() {
         // 少这个标记，推断值会被当成真标签，「谁需要刮削」的查询就会漏掉它们
-        let tags = t("Adele - Rolling in the Deep.flac");
+        let tags = t("Harlow - Drifting in the Blue.flac");
         assert_eq!(
             tags.extras.get("InferredFrom").map(String::as_str),
             Some("filename")
@@ -946,7 +946,7 @@ mod tests {
 
     #[test]
     fn richer_paths_fill_more_fields() {
-        let strong = from_rel_path("Beyond/Album/01 - Song.flac");
+        let strong = from_rel_path("Echowave/Album/01 - Song.flac");
         let weak = from_rel_path("x.flac");
         assert!(
             strong.fields.len() >= 2,
@@ -980,25 +980,25 @@ mod tests {
     fn artist_hint_from_root_is_conservative() {
         // 真实库根目录
         assert_eq!(
-            artist_hint_from_root("02.周杰伦 29张 wma 320kbps (转存即听)").as_deref(),
-            Some("周杰伦")
+            artist_hint_from_root("02.陆云舟 29张 wma 320kbps (转存即听)").as_deref(),
+            Some("陆云舟")
         );
-        assert_eq!(artist_hint_from_root("TFBOYS").as_deref(), Some("TFBOYS"));
+        assert_eq!(artist_hint_from_root("NOVA3").as_deref(), Some("NOVA3"));
         assert_eq!(
-            artist_hint_from_root("凤凰传奇").as_deref(),
-            Some("凤凰传奇")
+            artist_hint_from_root("青松乐队").as_deref(),
+            Some("青松乐队")
         );
         assert_eq!(
-            artist_hint_from_root("Z - 周杰伦（Jay Chou）"),
+            artist_hint_from_root("Z - 陆云舟（Lu Yunzhou）"),
             None,
             "首词是单字母 Z，推错不如不推"
         );
         assert_eq!(
-            artist_hint_from_root("【无损FLAC格式】美国Billboard专辑榜2024年年度TOP100专辑"),
+            artist_hint_from_root("【无损FLAC格式】美国年度专辑榜2024年年度TOP100专辑"),
             None
         );
         assert_eq!(
-            artist_hint_from_root("久石让经典作品无损合集"),
+            artist_hint_from_root("远山澈经典作品无损合集"),
             None,
             "含『无损』『合集』不认识"
         );
@@ -1008,31 +1008,31 @@ mod tests {
 
     #[test]
     fn title_first_filename_flips_artist_list() {
-        // 实测：库里 artist 变成了「怎么了」「我要夏天」（歌名被当成歌手）
-        let t = from_rel_path("2014.12.26 - 哎呦，不错哦/05.怎么了 - 周杰伦 袁咏琳.wma");
-        assert_eq!(t.tags.title.as_deref(), Some("怎么了"));
-        assert_eq!(t.tags.artist.as_deref(), Some("周杰伦 袁咏琳"));
-        let t2 = from_rel_path("x/07.我要夏天 - 周杰伦 杨瑞代.wma");
-        assert_eq!(t2.tags.artist.as_deref(), Some("周杰伦 杨瑞代"));
+        // 实测：库里 artist 变成了「别问了」「我要春天」（歌名被当成歌手）
+        let t = from_rel_path("2014.12.26 - 哎呀，还可以/05.别问了 - 陆云舟 许知夏.wma");
+        assert_eq!(t.tags.title.as_deref(), Some("别问了"));
+        assert_eq!(t.tags.artist.as_deref(), Some("陆云舟 许知夏"));
+        let t2 = from_rel_path("x/07.我要春天 - 陆云舟 方知远.wma");
+        assert_eq!(t2.tags.artist.as_deref(), Some("陆云舟 方知远"));
         // 常规「艺术家 - 标题」不能被翻转
-        let t3 = from_rel_path("叶惠美/01. 周杰伦 - 稻香.flac");
-        assert_eq!(t3.tags.artist.as_deref(), Some("周杰伦"));
-        assert_eq!(t3.tags.title.as_deref(), Some("稻香"));
+        let t3 = from_rel_path("晨雾岭/01. 陆云舟 - 麦浪.flac");
+        assert_eq!(t3.tags.artist.as_deref(), Some("陆云舟"));
+        assert_eq!(t3.tags.title.as_deref(), Some("麦浪"));
         // 右边只有一个名字也不翻转
-        let t4 = from_rel_path("x/02. 晴天 - 一个歌手.wma");
-        assert_eq!(t4.tags.artist.as_deref(), Some("晴天"));
+        let t4 = from_rel_path("x/02. 晚风 - 一个歌手.wma");
+        assert_eq!(t4.tags.artist.as_deref(), Some("晚风"));
     }
 
     #[test]
     fn disc_dirs_are_skipped_for_album() {
         // 多碟专辑：专辑名是「演唱会 2CD」，不是「CD1」
-        let t = from_rel_path("2016.05.10 - 魔天伦世界巡回演唱会 2CD/CD1/01. 明明就.wma");
-        assert_eq!(t.tags.album.as_deref(), Some("魔天伦世界巡回演唱会 2CD"));
+        let t = from_rel_path("2016.05.10 - 远航世界巡回演唱会 2CD/CD1/01. 慢慢走.wma");
+        assert_eq!(t.tags.album.as_deref(), Some("远航世界巡回演唱会 2CD"));
         // 没有分片目录时行为不变
-        let t2 = from_rel_path("叶惠美/01. 以父之名.flac");
-        assert_eq!(t2.tags.album.as_deref(), Some("叶惠美"));
+        let t2 = from_rel_path("晨雾岭/01. 长夜将明.flac");
+        assert_eq!(t2.tags.album.as_deref(), Some("晨雾岭"));
         // 单曲目录仍按原样
-        assert!(!is_disc_dir("叶惠美"));
+        assert!(!is_disc_dir("晨雾岭"));
         assert!(is_disc_dir("CD1"));
         assert!(is_disc_dir("Disc 2"));
         assert!(is_disc_dir("第1碟"));

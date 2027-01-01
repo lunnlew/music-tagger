@@ -206,10 +206,10 @@ mod tests {
     #[test]
     fn copies_of_the_same_group_are_counted_once() {
         let rows = [
-            payload("叶惠美", "周杰伦", 4, 2, 1),
-            payload("叶惠美", "周杰伦", 4, 2, 1),
-            payload("叶惠美", "周杰伦", 4, 2, 1),
-            payload("七里香", "周杰伦", 2, 0, 1),
+            payload("晨雾岭", "陆云舟", 4, 2, 1),
+            payload("晨雾岭", "陆云舟", 4, 2, 1),
+            payload("晨雾岭", "陆云舟", 4, 2, 1),
+            payload("春街雨", "陆云舟", 2, 0, 1),
         ];
         let report = Report::from_payloads(7, 100, rows.iter().map(String::as_str));
         assert_eq!(report.library_id, 7);
@@ -220,7 +220,7 @@ mod tests {
         assert_eq!(report.unmatched, 2);
         assert_eq!(report.legacy_errors, None, "真实库没有期望值");
         let albums: Vec<&str> = report.items.iter().map(|g| g.album.as_str()).collect();
-        assert_eq!(albums, vec!["七里香", "叶惠美"], "按专辑名升序");
+        assert_eq!(albums, vec!["春街雨", "晨雾岭"], "按专辑名升序");
     }
 
     /// 坏 payload / 没有 `album_shadow` 的项跳过，不影响其它组。

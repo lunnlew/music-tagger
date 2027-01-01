@@ -12,7 +12,7 @@ fn cand(source: &str, id: &str, title: &str, score: f64) -> matcher::MatchCand {
         source: source.into(),
         release_id: id.into(),
         title: title.into(),
-        artist: Some("周杰伦".into()),
+        artist: Some("陆云舟".into()),
         album: None,
         year: None,
         track_count: None,
@@ -42,9 +42,9 @@ fn full_breakdown(score: f32) -> mt_core::score::ScoreBreakdown {
 /// U3 契约：每个候选都带分字段构成（分数 + 权重 + 贡献 + 证据），不是只有一个候选有。
 #[test]
 fn match_payload_exposes_multi_candidate_field_breakdown() {
-    let mut first = cand("musicbrainz", "mb1", "晴天", 0.92);
+    let mut first = cand("musicbrainz", "mb1", "晚风", 0.92);
     first.breakdown = Some(full_breakdown(0.92));
-    let mut second = cand("qq", "qq1", "晴天", 0.81);
+    let mut second = cand("qq", "qq1", "晚风", 0.81);
     second.breakdown = Some(full_breakdown(0.81));
     let payload = match_payload(vec![first, second]);
 
@@ -104,7 +104,7 @@ fn match_payload_exposes_multi_candidate_field_breakdown() {
 /// 指纹候选没有七维构成：必须显式为空，不能编造一份分数字段。
 #[test]
 fn match_payload_keeps_absent_breakdown_null() {
-    let payload = match_payload(vec![cand("acoustid", "r1", "晴天", 0.98)]);
+    let payload = match_payload(vec![cand("acoustid", "r1", "晚风", 0.98)]);
     let item = &payload["candidates"][0];
     assert!(
         item.as_object()
@@ -119,13 +119,13 @@ fn match_payload_keeps_absent_breakdown_null() {
 /// 置信度只作展示，`pick` 与原有分数口径不变。
 #[test]
 fn match_payload_exposes_fusion_high_tier_for_agreeing_sources() {
-    let mut a = cand("netease", "ne1", "晴天", 0.92);
-    a.artist = Some("周杰伦".into());
-    a.album = Some("叶惠美".into());
+    let mut a = cand("netease", "ne1", "晚风", 0.92);
+    a.artist = Some("陆云舟".into());
+    a.album = Some("晨雾岭".into());
     a.year = Some(2003);
-    let mut b = cand("qq", "qq1", "晴天", 0.90);
-    b.artist = Some("周杰伦".into());
-    b.album = Some("叶惠美".into());
+    let mut b = cand("qq", "qq1", "晚风", 0.90);
+    b.artist = Some("陆云舟".into());
+    b.album = Some("晨雾岭".into());
     b.year = Some(2003);
     let payload = match_payload(vec![a, b]);
     assert_eq!(payload["fusion"]["tier"], "high");
@@ -153,13 +153,13 @@ fn match_payload_exposes_fusion_high_tier_for_agreeing_sources() {
 /// 冲突值必须留在融合字段的 alternatives 里；单源只能是低置信。
 #[test]
 fn match_payload_fusion_preserves_alternatives_and_single_source_low_tier() {
-    let mut a = cand("netease", "ne1", "晴天", 0.92);
-    a.artist = Some("周杰伦".into());
-    a.album = Some("叶惠美".into());
+    let mut a = cand("netease", "ne1", "晚风", 0.92);
+    a.artist = Some("陆云舟".into());
+    a.album = Some("晨雾岭".into());
     a.year = Some(2003);
-    let mut b = cand("qq", "qq1", "晴天 (Live)", 0.80);
-    b.artist = Some("周杰伦".into());
-    b.album = Some("叶惠美".into());
+    let mut b = cand("qq", "qq1", "晚风 (Live)", 0.80);
+    b.artist = Some("陆云舟".into());
+    b.album = Some("晨雾岭".into());
     b.year = Some(2003);
     let payload = match_payload(vec![a.clone(), b]);
     let title = payload["fusion"]["fields"]
@@ -172,7 +172,7 @@ fn match_payload_fusion_preserves_alternatives_and_single_source_low_tier() {
     assert!(
         title["alternatives"].as_array().is_some_and(|alts| alts
             .iter()
-            .any(|a| a["source"] == "qq" && a["value"] == "晴天 (Live)")),
+            .any(|a| a["source"] == "qq" && a["value"] == "晚风 (Live)")),
         "冲突值要留在 alternatives：{title:?}"
     );
 
@@ -187,8 +187,8 @@ fn match_payload_fusion_preserves_alternatives_and_single_source_low_tier() {
 #[test]
 fn match_payload_exposes_evidence_and_margin() {
     let cands = vec![
-        cand("musicbrainz", "mb1", "晴天", 0.92),
-        cand("qq", "qq1", "晴天", 0.81),
+        cand("musicbrainz", "mb1", "晚风", 0.92),
+        cand("qq", "qq1", "晚风", 0.81),
     ];
     let payload = match_payload(cands);
     let items = payload["candidates"].as_array().expect("candidates 数组");
@@ -270,15 +270,15 @@ fn match_mb_leg_open_failure_is_fail_closed_logged_and_keeps_mb_usable() {
     let busy_calls = Arc::new(AtomicUsize::new(0));
     let open_calls = Arc::new(AtomicUsize::new(0));
     let q = mt_sources::ReleaseQuery {
-        title: "晴天".into(),
-        artist: Some("周杰伦".into()),
+        title: "晚风".into(),
+        artist: Some("陆云舟".into()),
     };
 
     let (search_probe, busy_probe, open_probe) =
         (search_calls.clone(), busy_calls.clone(), open_calls.clone());
     let out = mb_search_leg_with(
         &q,
-        "周杰伦 - 晴天.flac",
+        "陆云舟 - 晚风.flac",
         false,
         MB_SEARCH_BUDGET,
         move || {
@@ -343,8 +343,8 @@ fn match_mb_leg_open_failure_is_fail_closed_logged_and_keeps_mb_usable() {
 #[test]
 fn match_mb_leg_searches_on_the_connection_it_opens() {
     let q = mt_sources::ReleaseQuery {
-        title: "晴天".into(),
-        artist: Some("周杰伦".into()),
+        title: "晚风".into(),
+        artist: Some("陆云舟".into()),
     };
     let opened = Arc::new(AtomicUsize::new(0));
     let probe = opened.clone();
@@ -366,7 +366,7 @@ fn match_mb_leg_searches_on_the_connection_it_opens() {
                 .query_row("SELECT v FROM marker", [], |r| r.get(0))
                 .map_err(|e| e.to_string())?;
             assert_eq!(marker, "leg-open", "搜索必须使用 open 返回的那条连接");
-            Ok(vec![cand("musicbrainz", "rel-leg", "晴天", 0.9)])
+            Ok(vec![cand("musicbrainz", "rel-leg", "晚风", 0.9)])
         },
         |_secs| panic!("开库成功、搜索正常时不该触发熔断"),
     );
@@ -395,8 +395,8 @@ fn match_mb_leg_slow_open_failure_still_warns_after_receiver_timeout() {
     let logs = global_log_capture();
     let token = "injected: R372-01 slow open failure";
     let q = mt_sources::ReleaseQuery {
-        title: "晴天".into(),
-        artist: Some("周杰伦".into()),
+        title: "晚风".into(),
+        artist: Some("陆云舟".into()),
     };
     let out = mb_search_leg_with(
         &q,
@@ -989,12 +989,12 @@ async fn match_open_failure_on_real_route_returns_200_with_empty_candidates() {
     .expect("library");
     conn.execute(
         "INSERT INTO track (id, library_id, path_key, rel_path)
-         VALUES (1, 1, 'k', '周杰伦 - 晴天.flac')",
+         VALUES (1, 1, 'k', '陆云舟 - 晚风.flac')",
         [],
     )
     .expect("track");
     conn.execute(
-        "INSERT INTO tag (track_id, title, artist) VALUES (1, '晴天', '周杰伦')",
+        "INSERT INTO tag (track_id, title, artist) VALUES (1, '晚风', '陆云舟')",
         [],
     )
     .expect("tag");

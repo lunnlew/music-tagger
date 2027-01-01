@@ -403,20 +403,20 @@ mod tests {
     #[test]
     fn builds_four_deduplicated_hypotheses() {
         let v = build(
-            Some("晴天"),
-            Some("周杰伦"),
-            Some("叶惠美"),
-            "周杰伦/叶惠美/晴天.flac",
+            Some("晚风"),
+            Some("陆云舟"),
+            Some("晨雾岭"),
+            "陆云舟/晨雾岭/晚风.flac",
         );
         assert_eq!(v.len(), MAX_VARIANTS, "四种假设应齐全：{v:?}");
-        assert_eq!(v[0].text, "晴天 周杰伦");
-        assert_eq!(v[1].text, "周杰伦 晴天");
-        assert!(v.iter().any(|x| x.text == "晴天 叶惠美"));
+        assert_eq!(v[0].text, "晚风 陆云舟");
+        assert_eq!(v[1].text, "陆云舟 晚风");
+        assert!(v.iter().any(|x| x.text == "晚风 晨雾岭"));
         // 交换的是文本读法，不是 MB 的 release/artist 字段
-        assert!(v.iter().all(|x| x.release.title == "晴天"));
+        assert!(v.iter().all(|x| x.release.title == "晚风"));
         assert!(
             v.iter()
-                .all(|x| x.release.artist.as_deref() == Some("周杰伦"))
+                .all(|x| x.release.artist.as_deref() == Some("陆云舟"))
         );
         let mut keys: Vec<_> = v
             .iter()
@@ -429,9 +429,9 @@ mod tests {
 
     #[test]
     fn filename_hypothesis_rescues_weird_name() {
-        let v = build(None, None, None, "01 叶惠美 - 晴天 - 周杰伦.mp3");
+        let v = build(None, None, None, "01 晨雾岭 - 晚风 - 陆云舟.mp3");
         assert!(
-            v.iter().any(|x| x.text.contains("晴天")),
+            v.iter().any(|x| x.text.contains("晚风")),
             "只有怪异文件名时也要能召回：{v:?}"
         );
     }
@@ -441,47 +441,47 @@ mod tests {
         // 无空格「歌名-歌手-专辑」：from_rel_path/split_artist_title 只认带空格分隔符，
         // 整串查不到时必须拆出 {title, artist} 假设，否则 MB 永远拿不到拆分查询（#20 H-4）。
         let v = build(
-            Some("一千个伤心的理由-张学友-刻骨铭心"),
+            Some("一千个开心的借口-陈景明-岁月留痕"),
             None,
             None,
-            "一千个伤心的理由-张学友-刻骨铭心.mp3",
+            "一千个开心的借口-陈景明-岁月留痕.mp3",
         );
         assert!(
-            v.iter().any(|x| x.release.title == "一千个伤心的理由"
-                && x.release.artist.as_deref() == Some("张学友")),
+            v.iter().any(|x| x.release.title == "一千个开心的借口"
+                && x.release.artist.as_deref() == Some("陈景明")),
             "无空格 歌名-歌手-专辑 应拆出假设：{v:?}"
         );
     }
 
     #[test]
     fn brackets_are_stripped_for_search_only() {
-        let v = build(Some("晴天 (Live)"), None, None, "");
-        assert_eq!(v[0].release.title, "晴天");
+        let v = build(Some("晚风 (Live)"), None, None, "");
+        assert_eq!(v[0].release.title, "晚风");
     }
 
     #[test]
     fn kana_title_gets_romaji_hypothesis_without_losing_original() {
         // #1 用户故事 10：假名标题多一条罗马字通道，原名必须还在第一位。
-        let v = build(Some("さくら"), Some("JUNSKY"), None, "");
-        assert_eq!(v[0].text, "さくら JUNSKY");
-        assert_eq!(v[0].release.title, "さくら");
+        let v = build(Some("はるかぜ"), Some("KITAKAZE"), None, "");
+        assert_eq!(v[0].text, "はるかぜ KITAKAZE");
+        assert_eq!(v[0].release.title, "はるかぜ");
         assert!(
             v.iter()
-                .any(|x| mt_core::search::normalized(&x.text) == "sakurajunsky"),
+                .any(|x| mt_core::search::normalized(&x.text) == "harukazekitakaze"),
             "假名标题应补罗马字假设：{v:?}"
         );
     }
 
     #[test]
     fn kana_transliteration_handles_katakana_youon_sokuon_and_long_vowel() {
-        assert_eq!(kana_to_romaji("さくら").as_deref(), Some("sakura"));
-        assert_eq!(kana_to_romaji("サクラ").as_deref(), Some("sakura"));
+        assert_eq!(kana_to_romaji("はるかぜ").as_deref(), Some("harukaze"));
+        assert_eq!(kana_to_romaji("ハルカゼ").as_deref(), Some("harukaze"));
         assert_eq!(kana_to_romaji("きょう").as_deref(), Some("kyou"));
         assert_eq!(kana_to_romaji("がっこう").as_deref(), Some("gakkou"));
         assert_eq!(kana_to_romaji("コーヒー").as_deref(), Some("koohii"));
         assert_eq!(kana_to_romaji("じゃーじゃ").as_deref(), Some("jaaja"));
         // 非假名标题不产生假设
-        assert_eq!(kana_to_romaji("晴天"), None);
+        assert_eq!(kana_to_romaji("晚风"), None);
         assert_eq!(kana_to_romaji("Hello, World!"), None);
     }
 
@@ -489,15 +489,15 @@ mod tests {
     fn non_kana_hypotheses_are_unchanged() {
         // 加了罗马字通道后，纯中文/英文标题的输出必须逐条不变。
         let v = build(
-            Some("晴天"),
-            Some("周杰伦"),
-            Some("叶惠美"),
-            "周杰伦/叶惠美/晴天.flac",
+            Some("晚风"),
+            Some("陆云舟"),
+            Some("晨雾岭"),
+            "陆云舟/晨雾岭/晚风.flac",
         );
         assert_eq!(v.len(), MAX_VARIANTS);
-        assert_eq!(v[0].text, "晴天 周杰伦");
-        assert_eq!(v[1].text, "周杰伦 晴天");
-        assert!(v.iter().any(|x| x.text == "晴天 叶惠美"));
-        assert!(v.iter().all(|x| x.release.title != "sakura"));
+        assert_eq!(v[0].text, "晚风 陆云舟");
+        assert_eq!(v[1].text, "陆云舟 晚风");
+        assert!(v.iter().any(|x| x.text == "晚风 晨雾岭"));
+        assert!(v.iter().all(|x| x.release.title != "harukaze"));
     }
 }

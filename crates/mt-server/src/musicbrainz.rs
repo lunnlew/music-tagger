@@ -353,12 +353,12 @@ pub fn proposals(
     if let Some(a) = mb.artist.as_deref().filter(|t| !t.trim().is_empty())
         && !same(current_artist, a)
         // 与**已知歌手**矛盾时不采用这条建议。
-        // 实测：《屋顶-周杰伦_温岚》是周杰伦/温岚对唱，MB 返回的合作者「溫嵐」
+        // 实测：《屋檐-陆云舟_苏晚》是陆云舟/苏晚对唱，MB 返回的合作者「蘇晚」
         // 被当成新的艺术家写进建议——曲目本来就有歌手，这条会把人带偏。
         // 判定用同一套脚本归一（简繁/大小写/后缀），不做逐字比较。
         && match current_artist.map(str::trim).filter(|s| !s.is_empty()) {
             Some(known) => {
-                // 还要排除「用主歌手覆盖合作歌手列表」：`周杰伦 袁咏琳` → `周杰倫`
+                // 还要排除「用主歌手覆盖合作歌手列表」：`陆云舟 许知夏` → `陸雲舟`
                 // 归一后前者包含后者，same_artist 会放行，但这是**信息变少**，
                 // 不该作为建议（反向的补全才值得建议）。
                 crate::qqsource::same_artist(known, a)
@@ -477,30 +477,30 @@ mod tests {
     fn proposals_only_include_real_changes() {
         let mb = MbRecording {
             recording_id: "r1".into(),
-            title: Some("冲开一切".into()),
-            artist: Some("Beyond".into()),
-            album: Some("乐与怒".into()),
+            title: Some("划破长夜".into()),
+            artist: Some("Echowave".into()),
+            album: Some("风暴夜".into()),
             year: Some(1993),
         };
         // 全都不同 → 4 条建议
-        let p = proposals(&mb, Some("冲开一切 (Live)"), None, None, None);
+        let p = proposals(&mb, Some("划破长夜 (Live)"), None, None, None);
         assert_eq!(p.len(), 4);
         assert_eq!(p[0].field, "title");
         // 完全一致 → 0 条
         let p = proposals(
             &mb,
-            Some("冲开一切"),
-            Some("Beyond"),
-            Some("乐与怒"),
+            Some("划破长夜"),
+            Some("Echowave"),
+            Some("风暴夜"),
             Some(1993),
         );
         assert!(p.is_empty(), "一致时不应有建议，实际 {p:?}");
         // 只差年份
         let p = proposals(
             &mb,
-            Some("冲开一切"),
-            Some("Beyond"),
-            Some("乐与怒"),
+            Some("划破长夜"),
+            Some("Echowave"),
+            Some("风暴夜"),
             Some(2005),
         );
         assert_eq!(p.len(), 1);
@@ -589,12 +589,12 @@ mod tests {
         let conn = test_conn();
         let fake = FakeMbGet::new(
             200,
-            r#"{"title":"晴天","artist-credit":[{"name":"周杰伦"}],"releases":[{"title":"叶惠美","date":"2003-09-01"}]}"#,
+            r#"{"title":"晚风","artist-credit":[{"name":"陆云舟"}],"releases":[{"title":"晨雾岭","date":"2003-09-01"}]}"#,
         );
         let rec = recording_with(&conn, "r-61", &fake).expect("recording");
-        assert_eq!(rec.title.as_deref(), Some("晴天"));
-        assert_eq!(rec.artist.as_deref(), Some("周杰伦"));
-        assert_eq!(rec.album.as_deref(), Some("叶惠美"));
+        assert_eq!(rec.title.as_deref(), Some("晚风"));
+        assert_eq!(rec.artist.as_deref(), Some("陆云舟"));
+        assert_eq!(rec.album.as_deref(), Some("晨雾岭"));
         assert_eq!(rec.year, Some(2003));
         assert_eq!(fake.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(
@@ -624,7 +624,7 @@ mod tests {
     /// 对照组（MB 开启）必须是 1，证明这个 0 不是「替换客户端根本不会被调用」。
     #[test]
     fn mb_off_skips_recording_lookup_without_request() {
-        let body = r#"{"title":"晴天","artist-credit":[{"name":"周杰伦"}],"releases":[{"title":"叶惠美","date":"2003-09-01"}]}"#;
+        let body = r#"{"title":"晚风","artist-credit":[{"name":"陆云舟"}],"releases":[{"title":"晨雾岭","date":"2003-09-01"}]}"#;
 
         let off = test_conn();
         let mut list = crate::sources::defaults();
@@ -659,7 +659,7 @@ mod tests {
             1,
             "对照组：MB 开启后必须出网一次，证明上面的 0 不是真空断言"
         );
-        assert_eq!(rec.title.as_deref(), Some("晴天"));
+        assert_eq!(rec.title.as_deref(), Some("晚风"));
     }
 
     /// 按序返回不同状态的状态注入客户端（#87：验证首次 503 也读取 Retry-After 重试）。
@@ -705,7 +705,7 @@ mod tests {
             let mut q = self.replies.lock().unwrap_or_else(|e| e.into_inner());
             let (status, ra) = if q.len() > 1 { q.remove(0) } else { q[0] };
             let body = if (200..300).contains(&status) {
-                r#"{"title":"晴天"}"#
+                r#"{"title":"晚风"}"#
             } else {
                 "busy"
             };
@@ -723,7 +723,7 @@ mod tests {
         // 首次即 503 + Retry-After:1，第二次 200 —— 必须重试成功，而不是被熔断分支短路。
         let fake = SeqMbGet::new(vec![(503, Some(1)), (200, None)]);
         let rec = recording_with(&conn, "r-ra-first", &fake).expect("must retry on first 503");
-        assert_eq!(rec.title.as_deref(), Some("晴天"));
+        assert_eq!(rec.title.as_deref(), Some("晚风"));
         assert_eq!(
             fake.calls.load(std::sync::atomic::Ordering::SeqCst),
             2,
@@ -745,7 +745,7 @@ mod tests {
             sleeps.lock().unwrap_or_else(|e| e.into_inner()).push(d);
         })
         .expect("首次 503 带 Retry-After: 120 必须退避重试，不能被熔断短路");
-        assert_eq!(rec.title.as_deref(), Some("晴天"));
+        assert_eq!(rec.title.as_deref(), Some("晚风"));
         assert_eq!(
             fake.calls.load(std::sync::atomic::Ordering::SeqCst),
             2,

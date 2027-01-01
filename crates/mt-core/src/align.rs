@@ -163,8 +163,8 @@ mod tests {
     fn track(title: &str, no: u32, dur: u32) -> TrackMeta {
         TrackMeta {
             title: Some(title.into()),
-            artist: Some("周杰伦".into()),
-            album: Some("叶惠美".into()),
+            artist: Some("陆云舟".into()),
+            album: Some("晨雾岭".into()),
             duration_sec: dur,
             track_no: Some(no),
             year: Some(2003),
@@ -178,14 +178,14 @@ mod tests {
     fn picks_by_duration_when_track_numbers_shifted() {
         // 本地轨号 1..3，远端整体错位为 2..4：应对上真实曲目而不是按轨号硬配
         let local = vec![
-            track("以父之名", 1, 342),
-            track("懦夫", 2, 231),
-            track("晴天", 3, 269),
+            track("长夜将明", 1, 342),
+            track("旅人", 2, 231),
+            track("晚风", 3, 269),
         ];
         let remote = vec![
-            track("懦夫", 2, 231),
-            track("晴天", 3, 269),
-            track("以父之名", 4, 342),
+            track("旅人", 2, 231),
+            track("晚风", 3, 269),
+            track("长夜将明", 4, 342),
         ];
         let r = align(&local, &remote, &Weights::default());
         assert_eq!(r.pairs, vec![Some(2), Some(0), Some(1)]);
@@ -194,16 +194,16 @@ mod tests {
 
     #[test]
     fn missing_track_leaves_none() {
-        let local = vec![track("晴天", 1, 269), track("东风破", 2, 320)];
-        let remote = vec![track("晴天", 1, 269)];
+        let local = vec![track("晚风", 1, 269), track("西窗烛", 2, 320)];
+        let remote = vec![track("晚风", 1, 269)];
         let r = align(&local, &remote, &Weights::default());
         assert_eq!(r.pairs, vec![Some(0), None]);
     }
 
     #[test]
     fn duration_hard_constraint_blocks() {
-        let local = vec![track("晴天", 1, 269)];
-        let remote = vec![track("晴天", 1, 400)]; // 差 131s
+        let local = vec![track("晚风", 1, 269)];
+        let remote = vec![track("晚风", 1, 400)]; // 差 131s
         let r = align(&local, &remote, &Weights::default());
         assert_eq!(r.pairs, vec![None]);
     }
@@ -223,8 +223,8 @@ mod tests {
     /// 那首（分数明显更低）。那一首被牺牲了：它不是自己认出来的。
     #[test]
     fn sacrificed_track_gets_no_pair() {
-        let local = vec![track("以父之名", 1, 342), track("以父之名", 2, 340)];
-        let remote = vec![track("以父之名", 1, 342), track("懦夫", 2, 340)];
+        let local = vec![track("长夜将明", 1, 342), track("长夜将明", 2, 340)];
+        let remote = vec![track("长夜将明", 1, 342), track("旅人", 2, 340)];
         let r = align(&local, &remote, &Weights::default());
         assert_eq!(
             r.pairs[0],
@@ -244,14 +244,14 @@ mod tests {
     #[test]
     fn every_track_keeps_its_own_best_pair() {
         let local = vec![
-            track("以父之名", 1, 342),
-            track("懦夫", 2, 231),
-            track("晴天", 3, 269),
+            track("长夜将明", 1, 342),
+            track("旅人", 2, 231),
+            track("晚风", 3, 269),
         ];
         let remote = vec![
-            track("以父之名", 1, 342),
-            track("懦夫", 2, 231),
-            track("晴天", 3, 269),
+            track("长夜将明", 1, 342),
+            track("旅人", 2, 231),
+            track("晚风", 3, 269),
         ];
         let r = align(&local, &remote, &Weights::default());
         assert_eq!(r.pairs, vec![Some(0), Some(1), Some(2)]);

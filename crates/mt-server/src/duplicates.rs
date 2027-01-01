@@ -466,9 +466,9 @@ mod tests {
     #[test]
     fn groups_same_title_and_artist() {
         let (dir, conn) = temp_db("mt-dup");
-        seed(&conn, "a/晴天.flac", "晴天", "周杰伦");
-        seed(&conn, "b/晴天.mp3", "晴天", "周杰伦");
-        seed(&conn, "c/晴天 (Live).flac", "晴天 (Live)", "周杰伦");
+        seed(&conn, "a/晚风.flac", "晚风", "陆云舟");
+        seed(&conn, "b/晚风.mp3", "晚风", "陆云舟");
+        seed(&conn, "c/晚风 (Live).flac", "晚风 (Live)", "陆云舟");
         let g = groups(&conn, 20).unwrap();
         assert_eq!(g.len(), 1, "同标题同艺术家归一组");
         assert_eq!(g[0].count, 2);
@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn format_and_lossless_come_from_extension() {
-        assert_eq!(format_of("周杰伦/叶惠美/01.FLAC"), "flac");
+        assert_eq!(format_of("陆云舟/晨雾岭/01.FLAC"), "flac");
         assert_eq!(format_of("a/b.mp3"), "mp3");
         assert_eq!(format_of("no-extension"), "");
         assert_eq!(format_of("weird."), "");

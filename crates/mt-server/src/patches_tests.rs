@@ -105,8 +105,8 @@ fn accept_writes_db_only_and_marks_pending() {
     let mut r = req(
         1,
         vec![
-            ("title", Some("晴天")),
-            ("artist", Some("周杰伦")),
+            ("title", Some("晚风")),
+            ("artist", Some("陆云舟")),
             ("year", Some("2003")),
         ],
     );
@@ -132,8 +132,8 @@ fn accept_writes_db_only_and_marks_pending() {
     let tags = mt_db::repo::current_tags_from_tag_row(&e.conn, TrackId(1))
         .unwrap()
         .unwrap();
-    assert_eq!(tags.title.as_deref(), Some("晴天"));
-    assert_eq!(tags.artist.as_deref(), Some("周杰伦"));
+    assert_eq!(tags.title.as_deref(), Some("晚风"));
+    assert_eq!(tags.artist.as_deref(), Some("陆云舟"));
 
     // ③ 待写盘置位
     assert!(
@@ -184,8 +184,8 @@ fn accept_normalizes_extra_prefix_in_field_source() {
     let r = req(
         1,
         vec![
-            ("extra:label", Some("环球唱片")),
-            ("extra:catalog_no", Some("PCS-7088")),
+            ("extra:label", Some("蓝鲸唱片")),
+            ("extra:catalog_no", Some("XZ-1024")),
             ("extra:track_total", Some("12")),
             ("extra:barcode", Some("9787000000000")),
         ],
@@ -239,8 +239,8 @@ fn accept_records_field_source_only_for_written_extra_fields() {
     let r = req(
         1,
         vec![
-            ("extra:label", Some("环球唱片")),
-            ("extra:catalog_no", Some("PCS-7088")),
+            ("extra:label", Some("蓝鲸唱片")),
+            ("extra:catalog_no", Some("XZ-1024")),
         ],
     );
     let dto = accept_proposal(&e.conn, &r, None).unwrap();
@@ -276,7 +276,7 @@ fn accept_records_field_source_only_for_written_extra_fields() {
 fn write_tags_to_file_flushes_db_and_clears_pending() {
     let e = env("write-file");
     // 先接受（只写库）
-    let r = req(1, vec![("title", Some("晴天")), ("artist", Some("周杰伦"))]);
+    let r = req(1, vec![("title", Some("晚风")), ("artist", Some("陆云舟"))]);
     accept_proposal(&e.conn, &r, None).unwrap();
     assert!(mt_db::repo::pending_write(&e.conn, TrackId(1)).unwrap());
     let before = std::fs::read(e.dir.join("root/a.wav")).unwrap();
@@ -299,8 +299,8 @@ fn write_tags_to_file_flushes_db_and_clears_pending() {
     let tags = mt_tagger::read::read_file(e.dir.join("root/a.wav"))
         .unwrap()
         .tags;
-    assert_eq!(tags.title.as_deref(), Some("晴天"));
-    assert_eq!(tags.artist.as_deref(), Some("周杰伦"));
+    assert_eq!(tags.title.as_deref(), Some("晚风"));
+    assert_eq!(tags.artist.as_deref(), Some("陆云舟"));
 
     // ② 待写盘已清
     assert!(

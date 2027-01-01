@@ -91,15 +91,15 @@ mod tests {
     fn parses_kodi_style_nfo() {
         let xml = r#"<?xml version="1.0" encoding="utf-8"?>
 <album>
-  <title>叶惠美</title>
-  <artist>周杰伦</artist>
+  <title>晨雾岭</title>
+  <artist>陆云舟</artist>
   <year>2003</year>
   <genre>Pop</genre>
   <review>ignored</review>
 </album>"#;
         let nfo = parse_nfo(xml).unwrap();
-        assert_eq!(nfo.title.as_deref(), Some("叶惠美"));
-        assert_eq!(nfo.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(nfo.title.as_deref(), Some("晨雾岭"));
+        assert_eq!(nfo.artist.as_deref(), Some("陆云舟"));
         assert_eq!(nfo.year, Some(2003));
         assert_eq!(nfo.genre.as_deref(), Some("Pop"));
     }
@@ -114,7 +114,7 @@ mod tests {
     #[test]
     fn parses_mt_json_roundtrip() {
         let tags = TagSet {
-            title: Some("晴天".into()),
+            title: Some("晚风".into()),
             track_no: Some(3),
             ..Default::default()
         };

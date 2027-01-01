@@ -230,8 +230,8 @@ mod tests {
 
     #[test]
     fn is_script_only_is_shared_with_text_sources() {
-        assert!(crate::qqsource::is_script_only(Some("叶惠美"), "葉惠美"));
-        assert!(!crate::qqsource::is_script_only(Some("晴天"), "雨天"));
+        assert!(crate::qqsource::is_script_only(Some("晨雾岭"), "晨霧嶺"));
+        assert!(!crate::qqsource::is_script_only(Some("晚风"), "晚雨"));
     }
 
     #[test]
@@ -242,9 +242,9 @@ mod tests {
         std::fs::write(
             dir.join(".mt.json"),
             serde_json::json!({
-                "title": "晴天",
-                "artist": "周杰伦",
-                "album": "叶惠美",
+                "title": "晚风",
+                "artist": "陆云舟",
+                "album": "晨雾岭",
                 "year": 2003,
                 "track_no": 3,
             })
@@ -265,12 +265,12 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO track(id, library_id, rel_path) VALUES(1, 1, '晴天.flac')",
+            "INSERT INTO track(id, library_id, rel_path) VALUES(1, 1, '晚风.flac')",
             [],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO tag(track_id, title, artist, album, year) VALUES(1, '晴天', '周杰伦', '叶惠美', NULL)",
+            "INSERT INTO tag(track_id, title, artist, album, year) VALUES(1, '晚风', '陆云舟', '晨雾岭', NULL)",
             [],
         )
         .unwrap();
@@ -300,7 +300,7 @@ mod tests {
         // 只写 album.nfo（不写 .mt.json），确保走 nfo 分支
         std::fs::write(
             dir.join("album.nfo"),
-            "<album><title>叶惠美</title><artist>周杰伦</artist><year>2003</year></album>",
+            "<album><title>晨雾岭</title><artist>陆云舟</artist><year>2003</year></album>",
         )
         .unwrap();
 
@@ -318,12 +318,12 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO track(id, library_id, rel_path) VALUES(1, 1, '晴天.flac')",
+            "INSERT INTO track(id, library_id, rel_path) VALUES(1, 1, '晚风.flac')",
             [],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO tag(track_id, title, artist, album, year) VALUES(1, '晴天', '周杰伦', '叶惠美', NULL)",
+            "INSERT INTO tag(track_id, title, artist, album, year) VALUES(1, '晚风', '陆云舟', '晨雾岭', NULL)",
             [],
         )
         .unwrap();
@@ -348,9 +348,9 @@ mod tests {
         std::fs::write(
             dir.join(".mt.json"),
             serde_json::json!({
-                "title": "晴天",
-                "artist": "周杰伦",
-                "album": "叶惠美",
+                "title": "晚风",
+                "artist": "陆云舟",
+                "album": "晨雾岭",
                 "year": 2003,
                 "track_no": 3,
             })
@@ -360,7 +360,7 @@ mod tests {
         // 两个 sidecar 都写上有差异的值：门闩必须在任何读取之前生效。
         std::fs::write(
             dir.join("album.nfo"),
-            "<album><title>叶惠美</title><artist>周杰伦</artist><year>2003</year></album>",
+            "<album><title>晨雾岭</title><artist>陆云舟</artist><year>2003</year></album>",
         )
         .unwrap();
 
@@ -378,12 +378,12 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO track(id, library_id, rel_path) VALUES(1, 1, '晴天.flac')",
+            "INSERT INTO track(id, library_id, rel_path) VALUES(1, 1, '晚风.flac')",
             [],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO tag(track_id, title, artist, album, year) VALUES(1, '晴天', '周杰伦', '叶惠美', NULL)",
+            "INSERT INTO tag(track_id, title, artist, album, year) VALUES(1, '晚风', '陆云舟', '晨雾岭', NULL)",
             [],
         )
         .unwrap();
@@ -416,9 +416,9 @@ mod tests {
         std::fs::write(
             dir.join(".mt.json"),
             serde_json::json!({
-                "title": "晴天",
-                "artist": "周杰伦",
-                "album": "叶惠美",
+                "title": "晚风",
+                "artist": "陆云舟",
+                "album": "晨雾岭",
                 "year": 2003,
                 "track_no": 3,
             })
@@ -440,12 +440,12 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO track(id, library_id, rel_path) VALUES(1, 1, '晴天.flac')",
+            "INSERT INTO track(id, library_id, rel_path) VALUES(1, 1, '晚风.flac')",
             [],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO tag(track_id, title, artist, album, year) VALUES(1, '晴天', '周杰伦', '叶惠美', NULL)",
+            "INSERT INTO tag(track_id, title, artist, album, year) VALUES(1, '晚风', '陆云舟', '晨雾岭', NULL)",
             [],
         )
         .unwrap();

@@ -5,7 +5,7 @@
 //!   能得到结果；**不能加 `country=CN`**，加了华语专辑常返回 0 条。
 //! - 结果里的 `artworkUrl100` 形如 `.../100x100bb.jpg`，把 `100x100bb` 换成
 //!   `600x600bb` 就能拿到大图（同一 CDN，无需额外请求）。
-//! - 检索是模糊的：`叶惠美 周杰伦` 会返回完全无关的古典专辑，所以调用方必须
+//! - 检索是模糊的：`晨雾岭 陆云舟` 会返回完全无关的古典专辑，所以调用方必须
 //!   用专辑/艺术家相似度过滤（见 `mt-server::coversource`）。
 //! - 响应 Content-Type 是 `text/javascript`，按 JSON 解析即可。
 
@@ -207,18 +207,18 @@ mod tests {
 
     #[test]
     fn parses_results_with_year_and_track_count() {
-        let url = "https://it.test/search?term=Abbey+Road+The+Beatles&entity=album&limit=10";
+        let url = "https://it.test/search?term=Willow+Lane+The+Lanterns&entity=album&limit=10";
         let body = r#"{"resultCount":1,"results":[{
-          "collectionId":1440857781,"collectionName":"Abbey Road (Remastered)",
-          "artistName":"The Beatles",
+          "collectionId":1440857781,"collectionName":"Willow Lane (Remastered)",
+          "artistName":"The Lanterns",
           "artworkUrl100":"https://is1.mzstatic.com/x/100x100bb.jpg",
           "trackCount":17,"releaseDate":"1969-09-26T07:00:00Z"}]}"#;
         let it = it_with(url, body);
-        let hits = it.search_albums("Abbey Road The Beatles", 10).unwrap();
+        let hits = it.search_albums("Willow Lane The Lanterns", 10).unwrap();
         assert_eq!(hits.len(), 1);
         let h = &hits[0];
-        assert_eq!(h.album, "Abbey Road (Remastered)");
-        assert_eq!(h.artist, "The Beatles");
+        assert_eq!(h.album, "Willow Lane (Remastered)");
+        assert_eq!(h.artist, "The Lanterns");
         assert_eq!(h.year, Some(1969));
         assert_eq!(h.track_count, Some(17));
         assert_eq!(
@@ -312,14 +312,14 @@ mod tests {
     fn chinese_album_is_url_encoded() {
         let url = format!(
             "https://it.test/search?term={}&entity=album&limit=5",
-            urlencode("乐与怒 Beyond")
+            urlencode("风暴夜 Echowave")
         );
         let it = it_with(
             &url,
-            r#"{"results":[{"collectionName":"樂與怒","artistName":"Beyond","artworkUrl100":"https://i/100x100bb.jpg"}]}"#,
+            r#"{"results":[{"collectionName":"風暴夜","artistName":"Echowave","artworkUrl100":"https://i/100x100bb.jpg"}]}"#,
         );
-        let hits = it.search_albums("乐与怒 Beyond", 5).unwrap();
-        assert_eq!(hits[0].album, "樂與怒");
+        let hits = it.search_albums("风暴夜 Echowave", 5).unwrap();
+        assert_eq!(hits[0].album, "風暴夜");
         assert!(
             hits[0]
                 .artwork_600

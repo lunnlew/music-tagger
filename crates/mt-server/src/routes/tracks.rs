@@ -16,7 +16,7 @@ use mt_api::{TrackDto, TrackPage};
 /// 把用户输入包成 FTS5 短语：内部的 `"` 翻倍，其余符号按字面匹配。
 ///
 /// FTS5 的 MATCH 是查询语法（`-` 是列排除、`/`/`.`/`'` 是语法符号），
-/// 直接拼用户输入会把 `Don't Stop`、`AC/DC`、`Jay-Z` 打成 500。
+/// 直接拼用户输入会把 `Don't Go`、`ZX/CV`、`Kai-Zz` 打成 500。
 fn fts_phrase(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
 }
@@ -92,8 +92,8 @@ pub(crate) async fn list_tracks(
             .replace('_', "\\_");
         format!("%{esc}%")
     });
-    // FTS5 的 MATCH 是**查询语法**，不是纯文本：`Don't Stop`、`AC/DC`、`Jay-Z`、
-    // `R.E.M.` 里的 `'` `/` `-` `.` 都会被当成语法符号，直接把接口打成 500
+    // FTS5 的 MATCH 是**查询语法**，不是纯文本：`Don't Go`、`ZX/CV`、`Kai-Zz`、
+    // `A.B.C.` 里的 `'` `/` `-` `.` 都会被当成语法符号，直接把接口打成 500
     // （`fts5: syntax error near "'"`）。用户搜的是字符串，不是查询表达式，
     // 所以整段包成短语（内部 `"` 翻倍），让所有符号按字面参与匹配。
     let fts_term = term.map(fts_phrase);

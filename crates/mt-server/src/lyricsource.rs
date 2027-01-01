@@ -119,14 +119,14 @@ mod tests {
 
     #[test]
     fn encode_handles_cjk_and_spaces() {
-        assert_eq!(encode("晴天"), "%E6%99%B4%E5%A4%A9");
-        assert_eq!(encode("Jay Chou"), "Jay%20Chou");
+        assert_eq!(encode("晚风"), "%E6%99%9A%E9%A3%8E");
+        assert_eq!(encode("Lu Yunzhou"), "Lu%20Yunzhou");
     }
 
     #[test]
     fn parse_keeps_only_candidates_with_lyrics() {
         let body = r#"[
-          {"id":1,"trackName":"晴天","artistName":"周杰伦","albumName":"叶惠美","duration":269,
+          {"id":1,"trackName":"晚风","artistName":"陆云舟","albumName":"晨雾岭","duration":269,
            "instrumental":false,"syncedLyrics":"[00:01]故事","plainLyrics":"故事"},
           {"id":2,"trackName":"无歌词","artistName":"x","duration":1,"instrumental":true,
            "syncedLyrics":null,"plainLyrics":null}

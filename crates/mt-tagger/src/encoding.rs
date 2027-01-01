@@ -31,7 +31,7 @@ pub struct EncCandidate {
 
 /// 常用汉字（音乐元数据词汇 + 高频字）——「解出的是真中文」的概率信号。
 /// 说明：v1 用小型词表（覆盖常见曲名/歌手/专辑用字），T43 换完整频率表。
-const COMMON_HAN: &str = "的一是不了人我在有他这中大来上国个到说们为子和你地出道也时年得就那要下以生会自着去之过家学对可她里后小么心多天而能好都然没日于起还发成事只作当想看文无开手十用主行方又如前所本见经头面公同三已老从动两长知民样现分将外但身些与高意进把法此实回二理美点月明其种声全工闻最位任每活军间少四白目却乐音专歌曲风琴花雪晴叶惠父儒懦夫东破爱悬崖梯田刀周杰伦寓新房客彼岸百年孤寂光翼不留当时月亮分裂开荼蘼单行道九月温柔倔强真快乐突然想知道志春娇海海满知足彩虹照顾时光如烟唯事情现在做辈黄青花瓷千里秘密里七里香乱舞春秋困兽斗地盘搁浅借口外婆园游会将军止战殇蓝色风暴发如雪听妈妈话夜曲枫逆鳞珊瑚海黑色毛衣本草纲目退后心雨白色风车迷迭香菊花台夜第七张蒲公英甜甜牛仔很忙阳光乔克叔叔魔术先生烟花易冷雨整晚超人飞起笑天地无情人有情岁月偷偷偷走很多东西曾经沧海难为水除去巫山不是云";
+const COMMON_HAN: &str = "的一是不了人我在有他这中大来上国个到说们为子和你地出道也时年得就那要下以生会自着去之过家学对可她里后小么心多天而能好都然没日于起还发成事只作当想看文无开手十用主行方又如前所本见经头面公同三已老从动两长知民样现分将外但身些与高意进把法此实回二理美点月明其种声全工闻最位任每活军间少四白目却乐音专歌曲风琴花雪晚叶山云舟晨雾岭春街雨西窗烛旅人麦浪晨歌长夜将明屋檐霜月岭南烟雨念归期星辉长夜云淡风轻划破长夜寂静无声点亮万盏灯时光列车午夜电台昨日的回响程远山苏晚顾清和许知夏陈景明白露极光乐队叶知秋宋知微方知远青松乐队远山澈青禾蓝鲸唱片云杉唱片星澜唱片春风秋月江南烟雨";
 
 fn char_type(c: char) -> (f32, f32, f32, f32, f32) {
     // (common_han, rare_han, kana, hangul, latin1)
@@ -175,7 +175,7 @@ pub fn detect_with_evidence(s: &str) -> EncVerdict {
     if bytes.is_empty() {
         return no_evidence();
     }
-    // 中文原本就被正确存储时（如"晴天"），Latin-1 字节化会丢失信息
+    // 中文原本就被正确存储时（如"晚风"），Latin-1 字节化会丢失信息
     // （CJK 字符 > U+00FF 被压成 0xFF）。此时字节流全部是 0xFF，无修复价值。
     if bytes.iter().all(|b| *b == 0xFF) {
         return no_evidence();
@@ -232,10 +232,10 @@ mod tests {
 
     #[test]
     fn repairs_gbk_mojibake() {
-        let m = mojibake(&gbk_bytes("晴天"));
-        assert_eq!(m, "ÇçÌì");
+        let m = mojibake(&gbk_bytes("晚风"));
+        assert_eq!(m, "Íí·ç");
         match detect_and_fix(&m) {
-            EncDecision::RepairTo(t) => assert_eq!(t, "晴天"),
+            EncDecision::RepairTo(t) => assert_eq!(t, "晚风"),
             other => panic!("期望修复，实际 {other:?}"),
         }
     }
@@ -253,9 +253,9 @@ mod tests {
     /// 编码体检页才解释得了「为什么建议改成这样」。
     #[test]
     fn evidence_names_the_winning_encoding() {
-        let gbk = detect_with_evidence(&mojibake(&gbk_bytes("晴天")));
+        let gbk = detect_with_evidence(&mojibake(&gbk_bytes("晚风")));
         assert_eq!(gbk.encoding, Some("GB18030"), "GBK 字节应判给 GB18030");
-        assert!(matches!(gbk.decision, EncDecision::RepairTo(ref t) if t == "晴天"));
+        assert!(matches!(gbk.decision, EncDecision::RepairTo(ref t) if t == "晚风"));
         assert!(gbk.score.unwrap_or(0.0) > 0.0, "赢家必须有正分");
         assert!(
             gbk.margin.unwrap_or(0.0) >= AMBIGUITY_THRESHOLD,
@@ -267,7 +267,7 @@ mod tests {
         assert!(sjis.score.unwrap_or(0.0) > 0.0);
 
         // 干净文本没有「证据」可言：不许编一个编码名出来
-        let clean = detect_with_evidence("晴天");
+        let clean = detect_with_evidence("晚风");
         assert_eq!(clean.decision, EncDecision::Ok);
         assert_eq!(clean.encoding, None);
         assert_eq!(clean.score, None);
@@ -276,14 +276,14 @@ mod tests {
 
     #[test]
     fn keeps_clean_chinese_untouched() {
-        assert_eq!(detect_and_fix("晴天"), EncDecision::Ok);
+        assert_eq!(detect_and_fix("晚风"), EncDecision::Ok);
         assert_eq!(detect_and_fix("Hello World"), EncDecision::Ok);
     }
 
     #[test]
     fn protects_western_text() {
-        // Céline Dion：合法 CP1252/UTF-8 文本，不是 mojibake，不许乱改
-        let m = "Céline Dion";
+        // Élodie Marchand：合法 CP1252/UTF-8 文本，不是 mojibake，不许乱改
+        let m = "Élodie Marchand";
         match detect_and_fix(m) {
             EncDecision::Ok | EncDecision::NotRepairable => {}
             other => panic!("西文被误改: {other:?}"),
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn score_favors_cjk_when_preferred() {
-        let a = text_score("晴天");
+        let a = text_score("晚风");
         let b = text_score("ï¿½ï¿½");
         assert!(a > b);
     }

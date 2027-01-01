@@ -5,25 +5,25 @@ use mt_core::TrackMeta;
 
 /// #99：冲突判定必须走项目唯一归一化（简繁 / 全角 / 标点 / 空白 / 大小写）。
 ///
-/// 前端另写一份比较的话，「Abbey Road!」vs「Abbey Road」、「為了你」vs「为了你」
+/// 前端另写一份比较的话，「Willow Lane!」vs「Willow Lane」、「念歸期」vs「念归期」
 /// 会被误报成两个答案——复核页就会把「两个源同意」标成冲突。
 #[test]
 fn conflict_annotations_use_single_normalization() {
     let mut props = vec![
         serde_json::json!({
             "field": "title",
-            "to": "Abbey Road!",
+            "to": "Willow Lane!",
             "source": "musicbrainz",
             "alternatives": [
-                { "source": "discogs", "to": "abbey road" },
-                { "source": "qq", "to": "為了你 (Live)" },
+                { "source": "discogs", "to": "willow lane" },
+                { "source": "qq", "to": "念歸期 (Live)" },
             ],
         }),
         // 简繁差异不算冲突。
         serde_json::json!({
             "field": "artist",
-            "to": "為了你",
-            "alternatives": [{ "source": "qq", "to": "为了你" }],
+            "to": "念歸期",
+            "alternatives": [{ "source": "qq", "to": "念归期" }],
         }),
         // 没有顶层值可比时不做判定。
         serde_json::json!({
@@ -37,7 +37,7 @@ fn conflict_annotations_use_single_normalization() {
     annotate_conflicts(&mut props);
     assert_eq!(
         props[0]["conflict_alternatives"],
-        serde_json::json!([{ "source": "qq", "value": "為了你 (Live)" }]),
+        serde_json::json!([{ "source": "qq", "value": "念歸期 (Live)" }]),
         "标点 / 大小写 / 空格归一后同值不算冲突，Live 版才是分歧"
     );
     assert_eq!(
@@ -51,7 +51,7 @@ fn conflict_annotations_use_single_normalization() {
 
 /// #99 写入闸：从 payload 里挑出真正冲突的字段，口径必须与复核页一致。
 ///
-/// 前端另写一份比较的话，「Abbey Road!」vs「abbey road」会被当成两个答案；
+/// 前端另写一份比较的话，「Willow Lane!」vs「willow lane」会被当成两个答案；
 /// 写盘侧同样只能有一个口径，否则复核页说「没事」、自动写入却拦下来。
 #[test]
 fn conflict_fields_use_same_normalization_as_view() {
@@ -60,17 +60,17 @@ fn conflict_fields_use_same_normalization_as_view() {
             // 标点 / 大小写 / 空格归一后同值不算冲突；Live 版才是分歧。
             {
                 "field": "title",
-                "to": "Abbey Road!",
+                "to": "Willow Lane!",
                 "alternatives": [
-                    { "source": "discogs", "to": "abbey road" },
-                    { "source": "qq", "to": "Abbey Road (Live)" }
+                    { "source": "discogs", "to": "willow lane" },
+                    { "source": "qq", "to": "Willow Lane (Live)" }
                 ]
             },
             // 简繁差异归一后同值。
             {
                 "field": "artist",
-                "to": "為了你",
-                "alternatives": [{ "source": "qq", "to": "为了你" }]
+                "to": "念歸期",
+                "alternatives": [{ "source": "qq", "to": "念归期" }]
             },
             // 空备选没有信息量。
             {
@@ -95,9 +95,9 @@ fn conflict_fields_treat_same_value_as_agreement() {
     let payload = serde_json::json!({
         "proposals": [{
             "field": "title",
-            "to": "晴天",
+            "to": "晚风",
             "source": "nfo",
-            "alternatives": [{ "source": "qq", "to": "晴天", "score": 0.9 }]
+            "alternatives": [{ "source": "qq", "to": "晚风", "score": 0.9 }]
         }]
     });
     assert!(conflict_fields(&payload).is_empty());
@@ -630,8 +630,8 @@ fn batch_groups_same_album_into_one_source_lookup() {
         .map(|i| {
             (
                 i,
-                if i % 2 == 0 { "樂與怒" } else { "乐与怒" },
-                if i % 3 == 0 { "BEYOND" } else { "Beyond" },
+                if i % 2 == 0 { "風暴夜" } else { "风暴夜" },
+                if i % 3 == 0 { "ECHOWAVE" } else { "Echowave" },
             )
         })
         .collect();
@@ -640,10 +640,10 @@ fn batch_groups_same_album_into_one_source_lookup() {
     let calls = std::cell::Cell::new(0);
     let fetched = album_sources_by_group(&conn, &ids, |_, album, artist| {
         calls.set(calls.get() + 1);
-        assert_eq!(mt_core::search::normalized(album), "乐与怒");
+        assert_eq!(mt_core::search::normalized(album), "风暴夜");
         assert_eq!(
             artist.map(mt_core::search::normalized).unwrap_or_default(),
-            "beyond"
+            "echowave"
         );
         AlbumSources::default()
     });
@@ -710,18 +710,18 @@ fn album_source_fixture_db() -> rusqlite::Connection {
         .unwrap();
         conn.execute(
             "INSERT INTO tag (track_id, album, artist, year, title, track_no)
-             VALUES (?1, '叶惠美', '周杰伦', NULL, ?2, ?3)",
+             VALUES (?1, '晨雾岭', '陆云舟', NULL, ?2, ?3)",
             params![id, format!("曲{id}"), id as i32],
         )
         .unwrap();
     }
     // 用生产 seam 写缓存：不触网，且两条路径都读同一份确定源结果。
-    albumsource::lookup_with(&conn, "叶惠美", Some("周杰伦"), |_| {
+    albumsource::lookup_with(&conn, "晨雾岭", Some("陆云舟"), |_| {
         Ok(vec![mt_sources::Candidate {
             source: Some("musicbrainz".into()),
             release_id: "rel-fixed".into(),
-            title: "叶惠美".into(),
-            artist: Some("周杰伦".into()),
+            title: "晨雾岭".into(),
+            artist: Some("陆云舟".into()),
             year: Some(2003),
             track_count: Some(3),
             extra: Default::default(),
@@ -878,7 +878,7 @@ impl MbStub {
                                 Err(_) => break,
                             }
                         }
-                        let body = r#"{"releases":[{"id":"rel-stub","title":"叶惠美","artist-credit":[{"name":"周杰伦"}],"date":"2003-07-31","track-count":11}]}"#;
+                        let body = r#"{"releases":[{"id":"rel-stub","title":"晨雾岭","artist-credit":[{"name":"陆云舟"}],"date":"2003-07-31","track-count":11}]}"#;
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(),
@@ -954,7 +954,7 @@ fn scrape_mb_fixture(mb_on: bool) -> rusqlite::Connection {
     .unwrap();
     conn.execute(
         "INSERT INTO tag (track_id, album, artist, year, title, track_no)
-         VALUES (1, '叶惠美', '周杰伦', NULL, '晴天', 1)",
+         VALUES (1, '晨雾岭', '陆云舟', NULL, '晚风', 1)",
         [],
     )
     .unwrap();
@@ -1122,14 +1122,14 @@ fn mb_miss_discogs_fallback_proposals_merge() {
     // 都来自详情；曲2 在 tracklist 第 2 位，用来验证曲序建议。
     let seeded = discogssource::lookup_with_detail(
         &conn,
-        "叶惠美",
-        Some("周杰伦"),
+        "晨雾岭",
+        Some("陆云舟"),
         |_| {
             Ok(vec![mt_sources::Candidate {
                 source: Some("discogs".into()),
                 release_id: "9".into(),
-                title: "叶惠美".into(),
-                artist: Some("周杰伦".into()),
+                title: "晨雾岭".into(),
+                artist: Some("陆云舟".into()),
                 year: Some(2003),
                 track_count: None,
                 extra: Default::default(),
@@ -1138,10 +1138,10 @@ fn mb_miss_discogs_fallback_proposals_merge() {
         |_| {
             Ok(mt_sources::DiscogsRelease {
                 id: 9,
-                title: "叶惠美".into(),
+                title: "晨雾岭".into(),
                 year: Some(2003),
-                artists: vec!["周杰伦".into()],
-                labels: vec![("华纳".into(), "cat-207".into())],
+                artists: vec!["陆云舟".into()],
+                labels: vec![("青禾".into(), "cat-207".into())],
                 formats: vec!["CD".into()],
                 track_titles: vec!["曲1".into(), "曲2".into(), "曲3".into()],
                 track_positions: vec![
@@ -1159,7 +1159,7 @@ fn mb_miss_discogs_fallback_proposals_merge() {
     .expect("预置 Discogs 缓存应成功")
     .expect("Discogs 应命中注入候选");
     assert_eq!(seeded.year, Some(2003));
-    assert_eq!(seeded.label.as_deref(), Some("华纳"));
+    assert_eq!(seeded.label.as_deref(), Some("青禾"));
     assert_eq!(seeded.track_titles.len(), 3);
 
     // 本地缺 year / label / catalog_no / track_total，曲序故意写错（1 vs 2）。
@@ -1175,14 +1175,14 @@ fn mb_miss_discogs_fallback_proposals_merge() {
     .unwrap();
     conn.execute(
         "INSERT INTO tag (track_id, album, artist, year, title, track_no) \
-         VALUES (1, '叶惠美', '周杰伦', NULL, '曲2', 1)",
+         VALUES (1, '晨雾岭', '陆云舟', NULL, '曲2', 1)",
         [],
     )
     .unwrap();
 
     // 锁死前置条件，避免两侧都空让断言假绿：MB 确实 miss、Discogs 确实开启。
     assert!(
-        albumsource::lookup(&conn, "叶惠美", Some("周杰伦"))
+        albumsource::lookup(&conn, "晨雾岭", Some("陆云舟"))
             .expect("MB 查询不应报错")
             .is_none(),
         "前置条件：MB 必须 miss"
@@ -1207,7 +1207,7 @@ fn mb_miss_discogs_fallback_proposals_merge() {
         "MB miss 后 Discogs 必须补 track_no：{proposals:?}"
     );
     assert!(
-        has("extra:label", "华纳"),
+        has("extra:label", "青禾"),
         "MB miss 后 Discogs 必须补 label：{proposals:?}"
     );
     assert!(
@@ -1246,13 +1246,13 @@ fn migrated_track_ctx_db() -> rusqlite::Connection {
     conn.execute(
         "INSERT INTO tag (track_id, album, artist, year, title, track_no,
                           label, catalog_no, track_total)
-         VALUES (1, '叶惠美', '周杰伦', 2003, '曲1', 1, '华纳', 'CAT-2003', 13)",
+         VALUES (1, '晨雾岭', '陆云舟', 2003, '曲1', 1, '青禾', 'CAT-2003', 13)",
         [],
     )
     .unwrap();
     conn.execute(
         "INSERT INTO tag (track_id, album, artist, year, title, track_no)
-         VALUES (2, '乐与怒', 'Beyond', 1992, '曲2', 2)",
+         VALUES (2, '风暴夜', 'Echowave', 1992, '曲2', 2)",
         [],
     )
     .unwrap();
@@ -1263,12 +1263,12 @@ fn migrated_track_ctx_db() -> rusqlite::Connection {
 fn track_ctx_reads_extra_columns_after_migration() {
     let conn = migrated_track_ctx_db();
     let ctx = track_ctx(&conn, 1);
-    assert_eq!(ctx.album.as_deref(), Some("叶惠美"));
-    assert_eq!(ctx.artist.as_deref(), Some("周杰伦"));
+    assert_eq!(ctx.album.as_deref(), Some("晨雾岭"));
+    assert_eq!(ctx.artist.as_deref(), Some("陆云舟"));
     assert_eq!(ctx.year, Some(2003));
     assert_eq!(ctx.title.as_deref(), Some("曲1"));
     assert_eq!(ctx.track_no, Some(1));
-    assert_eq!(ctx.label.as_deref(), Some("华纳"), "迁移后 label 必须读出");
+    assert_eq!(ctx.label.as_deref(), Some("青禾"), "迁移后 label 必须读出");
     assert_eq!(
         ctx.catalog_no.as_deref(),
         Some("CAT-2003"),
@@ -1281,7 +1281,7 @@ fn track_ctx_reads_extra_columns_after_migration() {
 fn track_ctx_missing_extra_columns_never_produce_wrong_values() {
     let conn = migrated_track_ctx_db();
     let ctx = track_ctx(&conn, 2);
-    assert_eq!(ctx.album.as_deref(), Some("乐与怒"), "基础列仍应正常读取");
+    assert_eq!(ctx.album.as_deref(), Some("风暴夜"), "基础列仍应正常读取");
     assert_eq!(ctx.track_no, Some(2));
     assert_eq!(ctx.label, None, "NULL label 不得变成空串/占位值");
     assert_eq!(ctx.catalog_no, None, "NULL catalog_no 不得变成空串/占位值");
@@ -1326,14 +1326,14 @@ fn extra_proposals_reach_typed_write_model_and_track_ctx_round_trip() {
     let titles: Vec<String> = (1..=13).map(|i| format!("曲{i}")).collect();
     let seeded = discogssource::lookup_with_detail(
         &conn,
-        "乐与怒",
-        Some("Beyond"),
+        "风暴夜",
+        Some("Echowave"),
         |_| {
             Ok(vec![mt_sources::Candidate {
                 source: Some("discogs".into()),
                 release_id: "219".into(),
-                title: "乐与怒".into(),
-                artist: Some("Beyond".into()),
+                title: "风暴夜".into(),
+                artist: Some("Echowave".into()),
                 year: Some(1992),
                 track_count: None,
                 extra: Default::default(),
@@ -1342,10 +1342,10 @@ fn extra_proposals_reach_typed_write_model_and_track_ctx_round_trip() {
         |_| {
             Ok(mt_sources::DiscogsRelease {
                 id: 219,
-                title: "乐与怒".into(),
+                title: "风暴夜".into(),
                 year: Some(1992),
-                artists: vec!["Beyond".into()],
-                labels: vec![("华纳".into(), "CAT-219".into())],
+                artists: vec!["Echowave".into()],
+                labels: vec![("青禾".into(), "CAT-219".into())],
                 formats: vec!["CD".into()],
                 track_titles: titles.clone(),
                 track_positions: (1..=titles.len())
@@ -1373,7 +1373,7 @@ fn extra_proposals_reach_typed_write_model_and_track_ctx_round_trip() {
     let label_p = proposal("extra:label");
     let catno_p = proposal("extra:catalog_no");
     let total_p = proposal("extra:track_total");
-    assert_eq!(label_p.to, "华纳");
+    assert_eq!(label_p.to, "青禾");
     assert_eq!(catno_p.to, "CAT-219");
     assert_eq!(total_p.to, "13");
 
@@ -1386,7 +1386,7 @@ fn extra_proposals_reach_typed_write_model_and_track_ctx_round_trip() {
             other => panic!("extra 提案不应解析为 {other:?}"),
         }
     }
-    assert_eq!(tags.label.as_deref(), Some("华纳"));
+    assert_eq!(tags.label.as_deref(), Some("青禾"));
     assert_eq!(tags.catalog_no.as_deref(), Some("CAT-219"));
     assert_eq!(
         tags.track_total,
@@ -1564,9 +1564,9 @@ fn batch_propose_emits_one_completion_event_per_track() {
 
 fn local() -> TrackMeta {
     TrackMeta {
-        title: Some("晴天".into()),
-        artist: Some("周杰伦".into()),
-        album: Some("叶惠美".into()),
+        title: Some("晚风".into()),
+        artist: Some("陆云舟".into()),
+        album: Some("晨雾岭".into()),
         duration_sec: 269,
         track_no: Some(3),
         year: Some(2003),
@@ -1585,7 +1585,7 @@ fn hit(source: &str, title: &str, artist: &str, fingerprint_miss: bool) -> texts
         meta: TrackMeta {
             title: Some(title.into()),
             artist: Some(artist.into()),
-            album: Some("叶惠美".into()),
+            album: Some("晨雾岭".into()),
             duration_sec: 269,
             track_no: Some(3),
             year: Some(2003),
@@ -1603,8 +1603,8 @@ fn hit(source: &str, title: &str, artist: &str, fingerprint_miss: bool) -> texts
 fn genre_proposal_fills_only_empty_local_genre() {
     let di = discogssource::DiscogsInfo {
         release_id: "dg-1".into(),
-        album: "叶惠美".into(),
-        artist: Some("周杰伦".into()),
+        album: "晨雾岭".into(),
+        artist: Some("陆云舟".into()),
         year: Some(2003),
         label: None,
         catno: None,
@@ -1621,8 +1621,8 @@ fn genre_proposal_fills_only_empty_local_genre() {
         ..Default::default()
     };
     let mut ctx = TrackCtx {
-        album: Some("叶惠美".into()),
-        artist: Some("周杰伦".into()),
+        album: Some("晨雾岭".into()),
+        artist: Some("陆云舟".into()),
         year: Some(2003),
         ..Default::default()
     };
@@ -1823,7 +1823,7 @@ async fn apply_all_patch_error_persists_failed_state_and_recovers_via_retry_fail
             params![
                 serde_json::json!({
                     "ok": false,
-                    "proposals": [{"field": "title", "from": null, "to": "晴天", "source": "qq"}],
+                    "proposals": [{"field": "title", "from": null, "to": "晚风", "source": "qq"}],
                     "score": 1.0,
                     "reason": "文本召回",
                 })
@@ -1923,7 +1923,7 @@ async fn apply_all_patch_error_persists_failed_state_and_recovers_via_retry_fail
         "error_message 应保留可读写失败原因: {p}"
     );
     assert_eq!(
-        p["proposals"][0]["to"], "晴天",
+        p["proposals"][0]["to"], "晚风",
         "失败不能清空原提案，否则 retry-failed 后无字段可写"
     );
     assert_eq!(p["proposals"][0]["field"], "title");
@@ -1939,7 +1939,7 @@ async fn apply_all_patch_error_persists_failed_state_and_recovers_via_retry_fail
     let (status, payload, _, _) = proposal_row(&h.st.db);
     assert_eq!(status, "pending");
     let p: serde_json::Value = serde_json::from_str(&payload).unwrap();
-    assert_eq!(p["proposals"][0]["to"], "晴天", "retry-failed 不得丢原提案");
+    assert_eq!(p["proposals"][0]["to"], "晚风", "retry-failed 不得丢原提案");
 
     // —— 故障排除后再次 apply：accepted ——
     remove_patch_error_fake(&h.st.db);
@@ -1956,7 +1956,7 @@ async fn apply_all_patch_error_persists_failed_state_and_recovers_via_retry_fail
             .unwrap_or_else(|e| e.into_inner())
             .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
             .unwrap();
-    assert_eq!(title, "晴天", "accepted 的值必须真的写进 tag 表");
+    assert_eq!(title, "晚风", "accepted 的值必须真的写进 tag 表");
     // 目录清理交给 DirGuard::drop 的有界重试，不再在这里固定 sleep 赌后台收尾。
 }
 
@@ -3410,7 +3410,7 @@ async fn apply_all_isolates_single_item_failure_and_finishes_other_items() {
 fn unified_selection_ranks_candidates_with_core_engine() {
     let hits = vec![
         hit("qq", "完全不同的歌", "别人", false),
-        hit("netease", "晴天", "周杰伦", false),
+        hit("netease", "晚风", "陆云舟", false),
     ];
     let picked = select_unified_hit(&local(), &hits, 0.6).expect("应选出正确候选");
     assert_eq!(picked.hit.source, "netease");
@@ -3420,7 +3420,7 @@ fn unified_selection_ranks_candidates_with_core_engine() {
 
 #[test]
 fn unified_selection_keeps_fingerprint_miss_marker() {
-    let hits = vec![hit("netease", "晴天", "周杰伦", true)];
+    let hits = vec![hit("netease", "晚风", "陆云舟", true)];
     let picked = select_unified_hit(&local(), &hits, 0.6).expect("应选出候选");
     assert!(picked.hit.fingerprint_miss, "指纹未命中的标记不能丢");
 }
@@ -3435,8 +3435,8 @@ fn unified_selection_maps_engine_dimensions_to_field_confidence_by_position() {
     // 3 duration / 4 track / 5 trust / 6 year。
     const ALBUM: usize = 2;
     const DURATION: usize = 3;
-    let mut candidate = hit("netease", "晴天", "周杰伦", false);
-    candidate.meta.album = Some("范特西".into());
+    let mut candidate = hit("netease", "晚风", "陆云舟", false);
+    candidate.meta.album = Some("星海集".into());
     candidate.meta.duration_sec = 269;
     let picked = select_unified_hit(&local(), &[candidate], 0.0).expect("应选出候选");
     let fc = picked.field_confidence;
@@ -3513,36 +3513,36 @@ fn unified_selection_borrowed_slice_matches_owned_vec_reference() {
         )
     }
 
-    let mut with_proposals = hit("qq", "晴天", "周杰伦", false);
+    let mut with_proposals = hit("qq", "晚风", "陆云舟", false);
     with_proposals.proposals.push(musicbrainz::Proposal {
         script_only: false,
         field: "title".into(),
-        from: Some("晴天".into()),
-        to: "晴天 (Live)".into(),
+        from: Some("晚风".into()),
+        to: "晚风 (Live)".into(),
         source: "qq".into(),
         alternatives: Vec::new(),
     });
 
     let cases: Vec<(&str, Vec<textsource::UnifiedHit>)> = vec![
         ("empty", Vec::new()),
-        ("single", vec![hit("netease", "晴天", "周杰伦", false)]),
+        ("single", vec![hit("netease", "晚风", "陆云舟", false)]),
         (
             "conflicting",
             vec![
                 hit("qq", "完全不同的歌", "别人", false),
-                hit("netease", "晴天", "周杰伦", false),
+                hit("netease", "晚风", "陆云舟", false),
             ],
         ),
         (
             "tie",
             vec![
-                hit("qq", "晴天", "周杰伦", false),
-                hit("netease", "晴天", "周杰伦", false),
+                hit("qq", "晚风", "陆云舟", false),
+                hit("netease", "晚风", "陆云舟", false),
             ],
         ),
         (
             "fingerprint-miss",
-            vec![hit("netease", "晴天", "周杰伦", true)],
+            vec![hit("netease", "晚风", "陆云舟", true)],
         ),
         ("with-proposals", vec![with_proposals]),
     ];
@@ -3569,7 +3569,7 @@ fn unified_selection_borrowed_slice_matches_owned_vec_reference() {
 
 #[test]
 fn agreeing_local_sidecar_beats_conflicting_online_source() {
-    let mut sidecar = hit("mt.json", "晴天", "周杰伦", false);
+    let mut sidecar = hit("mt.json", "晚风", "陆云舟", false);
     sidecar.reason = "本地 sidecar 与标签一致".into();
     // 无字段差异也必须参与排序：它是最强的「不要信在线源」信号。
     let conflicting = hit("qq", "完全不同的歌", "别人", false);
@@ -3591,8 +3591,8 @@ fn agreeing_local_sidecar_beats_conflicting_online_source() {
 /// 与两源冲突无关（变异自证：把 `source == "acoustid"` 判成恒真，本用例立刻红）。
 #[test]
 fn single_source_hit_is_review_level_and_pending() {
-    let mut nfo = hit("nfo", "晴天", "周杰伦", false);
-    nfo.proposals = vec![proposal("title", "晴天", "晴天 (Live)", "nfo")];
+    let mut nfo = hit("nfo", "晚风", "陆云舟", false);
+    nfo.proposals = vec![proposal("title", "晚风", "晚风 (Live)", "nfo")];
     let out = outcome_from_hits(&local(), vec![nfo], None, false);
     assert_eq!(
         out.proposals.len(),
@@ -3602,7 +3602,7 @@ fn single_source_hit_is_review_level_and_pending() {
     );
     let p = &out.proposals[0];
     assert_eq!(p.field, "title");
-    assert_eq!(p.to, "晴天 (Live)");
+    assert_eq!(p.to, "晚风 (Live)");
     assert!(
         p.alternatives.is_empty(),
         "单源没有第二个来源，alternatives 必须为空：{:?}",
@@ -3644,7 +3644,7 @@ fn conflicting_meta(source: &str) -> textsource::UnifiedHit {
 #[test]
 fn conflicting_mt_json_sidecar_enters_review_below_floor() {
     let mut sidecar = conflicting_meta("mt.json");
-    sidecar.proposals = vec![proposal("title", "晴天", "Seven Miles", "mt.json")];
+    sidecar.proposals = vec![proposal("title", "晚风", "Seven Miles", "mt.json")];
     sidecar.reason = "本地 .mt.json（用户维护，最高可信）".into();
     let out = outcome_from_hits(&local(), vec![sidecar], None, false);
     assert!(
@@ -3686,8 +3686,8 @@ fn proposal_payload_carries_seven_dim_known_mask() {
     only_text.duration_sec = 0;
     only_text.track_no = None;
     only_text.year = None;
-    let mut nfo = hit("nfo", "晴天", "周杰伦", false);
-    nfo.proposals = vec![proposal("title", "晴天", "晴天 (Live)", "nfo")];
+    let mut nfo = hit("nfo", "晚风", "陆云舟", false);
+    nfo.proposals = vec![proposal("title", "晚风", "晚风 (Live)", "nfo")];
     let out = outcome_from_hits(&only_text, vec![nfo], None, false);
     let payload = out.to_payload();
     let known = payload
@@ -3742,8 +3742,8 @@ fn no_candidate_leaves_known_null_not_all_false() {
 /// → 本用例与下面的 null 用例一起红。
 #[test]
 fn proposal_payload_carries_per_field_confidence() {
-    let mut nfo = hit("nfo", "晴天", "周杰伦", false);
-    nfo.proposals = vec![proposal("title", "晴天", "晴天 (Live)", "nfo")];
+    let mut nfo = hit("nfo", "晚风", "陆云舟", false);
+    nfo.proposals = vec![proposal("title", "晚风", "晚风 (Live)", "nfo")];
     let out = outcome_from_hits(&local(), vec![nfo], None, false);
     let payload = out.to_payload();
     let fc = payload
@@ -3780,8 +3780,8 @@ fn field_confidence_writes_null_for_unknown_dimensions() {
     only_text.duration_sec = 0;
     only_text.track_no = None;
     only_text.year = None;
-    let mut nfo = hit("nfo", "晴天", "周杰伦", false);
-    nfo.proposals = vec![proposal("title", "晴天", "晴天 (Live)", "nfo")];
+    let mut nfo = hit("nfo", "晚风", "陆云舟", false);
+    nfo.proposals = vec![proposal("title", "晚风", "晚风 (Live)", "nfo")];
     let out = outcome_from_hits(&only_text, vec![nfo], None, false);
     let payload = out.to_payload();
     let fc = payload
@@ -3844,7 +3844,7 @@ fn field_confidence_json_preserves_endpoints_and_keys() {
 #[test]
 fn conflicting_online_source_below_floor_stays_noop() {
     let mut online = conflicting_meta("qq");
-    online.proposals = vec![proposal("title", "晴天", "Seven Miles", "qq")];
+    online.proposals = vec![proposal("title", "晚风", "Seven Miles", "qq")];
     let out = outcome_from_hits(&local(), vec![online], None, false);
     assert!(
         out.proposals.is_empty(),
@@ -3863,7 +3863,7 @@ fn conflicting_online_source_below_floor_stays_noop() {
 #[test]
 fn script_only_sidecar_difference_does_not_flood_review() {
     let mut sidecar = conflicting_meta("mt.json");
-    let mut p = proposal("title", "晴天", "晴天", "mt.json");
+    let mut p = proposal("title", "晚风", "晚风", "mt.json");
     p.script_only = true;
     sidecar.proposals = vec![p];
     let out = outcome_from_hits(&local(), vec![sidecar], None, false);
@@ -3897,14 +3897,14 @@ fn nfo_vs_network_conflict_keeps_alternatives_and_review_mark() {
     let mut local = local();
     local.year = Some(2002);
 
-    let mut qq = hit("qq", "晴天", "周杰伦", false);
+    let mut qq = hit("qq", "晚风", "陆云舟", false);
     // 候选 meta 年份与 NFO 相同（提案值仍是 1999）：meta 只喂七维打分，
     // 年份维度对两源同分，胜负只剩信任度一个变量。
     qq.meta.year = Some(2003);
     qq.meta.source_trust = 0.7;
     qq.proposals = vec![proposal("year", "2002", "1999", "qq")];
 
-    let mut nfo = hit("nfo", "晴天", "周杰伦", false);
+    let mut nfo = hit("nfo", "晚风", "陆云舟", false);
     nfo.meta.year = Some(2003);
     nfo.meta.source_trust = mt_sources::nfo::TRUST_NFO;
     nfo.proposals = vec![proposal("year", "2002", "2003", "nfo")];
@@ -3960,13 +3960,13 @@ fn nfo_vs_network_winner_flips_when_trust_swapped() {
     let mut local = local();
     local.year = Some(2002);
 
-    let mut qq = hit("qq", "晴天", "周杰伦", false);
+    let mut qq = hit("qq", "晚风", "陆云舟", false);
     qq.meta.year = Some(2003);
     // 对调：这次高信任度在 QQ 一侧。
     qq.meta.source_trust = mt_sources::nfo::TRUST_NFO;
     qq.proposals = vec![proposal("year", "2002", "1999", "qq")];
 
-    let mut nfo = hit("nfo", "晴天", "周杰伦", false);
+    let mut nfo = hit("nfo", "晚风", "陆云舟", false);
     nfo.meta.year = Some(2003);
     nfo.meta.source_trust = 0.7;
     nfo.proposals = vec![proposal("year", "2002", "2003", "nfo")];
@@ -4011,8 +4011,8 @@ fn nfo_vs_network_winner_flips_when_trust_swapped() {
 #[test]
 fn outcome_payload_keeps_structured_margin_and_scores() {
     let hits = vec![
-        hit("qq", "晴天", "周杰伦", false),
-        hit("netease", "晴天", "周杰伦", false),
+        hit("qq", "晚风", "陆云舟", false),
+        hit("netease", "晚风", "陆云舟", false),
     ];
     let out = outcome_from_hits(&local(), hits, None, false);
     let payload = out.to_payload();
@@ -4097,7 +4097,7 @@ fn old_payload_without_signals_stays_pending_review() {
     let legacy = serde_json::json!({
         "ok": false,
         "score": 0.93,
-        "proposals": [{ "field": "title", "from": "旧值", "to": "晴天" }],
+        "proposals": [{ "field": "title", "from": "旧值", "to": "晚风" }],
     });
     assert_eq!(proposal_status(&legacy), "pending");
     assert!(legacy.get("margin").is_none(), "旧 payload 没有 margin");
@@ -4112,7 +4112,7 @@ fn fallback_collection_skips_failures_and_marks_miss() {
     let results = vec![
         textsource::Fallback::Failed("MB 繁忙".into()),
         textsource::Fallback::NoHit,
-        textsource::Fallback::Hit(hit("qq", "晴天", "周杰伦", false)),
+        textsource::Fallback::Hit(hit("qq", "晚风", "陆云舟", false)),
     ];
     let hits = collect_fallback_hits(results, true);
     assert_eq!(hits.len(), 1);
@@ -4403,7 +4403,7 @@ async fn apply_all_in_read_only_mode_accepts_in_db_without_touching_files() {
         params![
             serde_json::json!({
                 "ok": false,
-                "proposals": [{"field": "title", "from": null, "to": "晴天", "source": "qq"}],
+                "proposals": [{"field": "title", "from": null, "to": "晚风", "source": "qq"}],
                 "score": 1.0,
             })
             .to_string()
@@ -4522,9 +4522,9 @@ async fn batch_propose_writes_nothing_and_still_returns_proposals() {
     std::fs::write(
         &sidecar,
         serde_json::json!({
-            "title": "晴天 (Live)",
-            "artist": "周杰伦",
-            "album": "叶惠美",
+            "title": "晚风 (Live)",
+            "artist": "陆云舟",
+            "album": "晨雾岭",
             "year": 2004,
             "track_no": 3,
         })
@@ -4557,7 +4557,7 @@ async fn batch_propose_writes_nothing_and_still_returns_proposals() {
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO tag (track_id, title, artist, album) VALUES (1, '晴天', '周杰伦', '叶惠美')",
+        "INSERT INTO tag (track_id, title, artist, album) VALUES (1, '晚风', '陆云舟', '晨雾岭')",
         [],
     )
     .unwrap();
@@ -4598,7 +4598,7 @@ async fn batch_propose_writes_nothing_and_still_returns_proposals() {
     assert!(
         proposals
             .iter()
-            .any(|p| p["field"] == "title" && p["to"] == "晴天 (Live)"),
+            .any(|p| p["field"] == "title" && p["to"] == "晚风 (Live)"),
         "只读模式仍要产出提案：{item}"
     );
 
@@ -5058,7 +5058,7 @@ async fn proposals_risk_counts_ambiguous_from_payload() {
         "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
          VALUES (1, 'pending', 0.9, ?1, 0)",
         rusqlite::params![
-            r#"{"ok":true,"proposals":[{"field":"title","from":null,"to":"晴天","source":"qq"}]}"#
+            r#"{"ok":true,"proposals":[{"field":"title","from":null,"to":"晚风","source":"qq"}]}"#
         ],
     )
     .unwrap();
@@ -5067,7 +5067,7 @@ async fn proposals_risk_counts_ambiguous_from_payload() {
         "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
          VALUES (2, 'pending', 0.9, ?1, 0)",
         rusqlite::params![
-            r#"{"ok":true,"ambiguous":true,"proposals":[{"field":"title","from":null,"to":"晴天","source":"qq"}]}"#
+            r#"{"ok":true,"ambiguous":true,"proposals":[{"field":"title","from":null,"to":"晚风","source":"qq"}]}"#
         ],
     )
     .unwrap();
@@ -5152,7 +5152,7 @@ async fn proposals_expose_updated_at_of_each_row() {
              VALUES (?1, 'pending', 0.9, ?2, ?3)",
             rusqlite::params![
                 id,
-                r#"{"ok":true,"proposals":[{"field":"title","from":null,"to":"晴天","source":"qq"}]}"#,
+                r#"{"ok":true,"proposals":[{"field":"title","from":null,"to":"晚风","source":"qq"}]}"#,
                 ts
             ],
         )
@@ -5440,7 +5440,7 @@ fn seed_album_shadow_fixture(conn: &rusqlite::Connection, mode: &str) {
         .unwrap();
         conn.execute(
             "INSERT INTO tag (track_id, album, album_artist, artist, year, title, track_no)
-             VALUES (?1, '叶惠美', '周杰伦', '周杰伦', 2003, ?2, ?3)",
+             VALUES (?1, '晨雾岭', '陆云舟', '陆云舟', 2003, ?2, ?3)",
             params![id, format!("曲{id}"), id as i32],
         )
         .unwrap();
@@ -5468,8 +5468,8 @@ fn discogs_with_titles(titles: &[&str]) -> AlbumSources {
         mb: None,
         dg: Some(discogssource::DiscogsInfo {
             release_id: "dg-1".into(),
-            album: "叶惠美".into(),
-            artist: Some("周杰伦".into()),
+            album: "晨雾岭".into(),
+            artist: Some("陆云舟".into()),
             year: Some(2003),
             label: None,
             catno: None,
@@ -5538,7 +5538,7 @@ fn batch_attaches_album_shadow_for_structured_group() {
     assert_eq!(report["moved"], 3, "整体错位时三首都变：{report}");
     assert_eq!(report["unmatched"], 0);
     assert_eq!(report["changed"], 3);
-    assert_eq!(report["album"], "叶惠美");
+    assert_eq!(report["album"], "晨雾岭");
     assert!(
         report["samples"].as_array().is_some_and(|a| !a.is_empty()),
         "报告必须带样例，界面才能说「哪几条变了」：{report}"
@@ -5622,7 +5622,7 @@ fn annotate_album_shadow_only_adds_key() {
     let mut items = vec![
         serde_json::json!({
             "track_id": 1, "ok": false, "score": 0.42, "reason": "低分转人工",
-            "proposals": [{"field": "title", "from": "曲1", "to": "晴天"}],
+            "proposals": [{"field": "title", "from": "曲1", "to": "晚风"}],
         }),
         serde_json::json!({
             "track_id": 2, "ok": true, "score": 0.91, "reason": null,
@@ -5634,14 +5634,14 @@ fn annotate_album_shadow_only_adds_key() {
         .iter()
         .map(|id| album_shadow::Entry {
             track_id: *id,
-            album: "叶惠美".into(),
-            album_artist: "周杰伦".into(),
+            album: "晨雾岭".into(),
+            album_artist: "陆云舟".into(),
             local: album_shadow::LocalTrack {
                 track_id: *id,
                 meta: TrackMeta {
                     title: Some(format!("曲{id}")),
-                    artist: Some("周杰伦".into()),
-                    album: Some("叶惠美".into()),
+                    artist: Some("陆云舟".into()),
+                    album: Some("晨雾岭".into()),
                     duration_sec: 200,
                     track_no: Some(u32::try_from(*id).unwrap_or(1)),
                     year: Some(2003),
@@ -5889,7 +5889,7 @@ fn batch_legacy_and_shadow_do_not_conclude_from_album_alignment() {
 /// #812：`v2` 档下 `artist` / `album` 建议取**对齐位置**的源字段。
 ///
 /// 逐曲候选（"逐曲歌手"）本来占着 `artist` 字段：`v2` 档的专辑级对齐结论
-/// **接管**它 —— 用户看到的是同一张专辑的发行艺术家（"周杰伦"），而不是
+/// **接管**它 —— 用户看到的是同一张专辑的发行艺术家（"陆云舟"），而不是
 /// 逐曲匹配挑出来的那一个。
 ///
 /// 变异（去掉 `takeover`，或把对齐结论排到多源合并之后）下 `artist` 仍是
@@ -5941,7 +5941,7 @@ fn batch_v2_takes_over_artist_and_album_from_album_alignment() {
             .find(|p| p["field"] == "artist")
             .unwrap_or_else(|| panic!("第 {id} 首必须得到 artist 建议：{:?}", items[i]));
         assert_eq!(
-            artist["to"], "周杰伦",
+            artist["to"], "陆云舟",
             "artist 必须取对齐位置的源字段（第 {id} 首）：{:?}",
             items[i]
         );
@@ -5950,7 +5950,7 @@ fn batch_v2_takes_over_artist_and_album_from_album_alignment() {
             .find(|p| p["field"] == "album")
             .unwrap_or_else(|| panic!("第 {id} 首必须得到 album 建议：{:?}", items[i]));
         assert_eq!(
-            album["to"], "叶惠美",
+            album["to"], "晨雾岭",
             "album 必须取对齐位置的源字段（第 {id} 首）：{:?}",
             items[i]
         );
@@ -5960,7 +5960,7 @@ fn batch_v2_takes_over_artist_and_album_from_album_alignment() {
 /// #812：`legacy` 档下**不得**出现对齐口径的 `artist` / `album` 建议 ——
 /// 逐曲候选照旧占着 `artist`，专辑名也不按对齐结论给。
 ///
-/// 变异（把 `takeover` 对所有档位都打开）下 `artist` 变成 "周杰伦"、
+/// 变异（把 `takeover` 对所有档位都打开）下 `artist` 变成 "陆云舟"、
 /// 多出 `album` 建议：本用例红。
 #[test]
 fn batch_legacy_does_not_take_over_artist_and_album_from_album_alignment() {
@@ -6206,8 +6206,8 @@ fn alignment_proposals_give_artist_and_album_only_when_values_differ() {
         source_track_no: 1,
         source_disc_no: None,
         source_title: "曲1".into(),
-        source_artist: Some("周杰伦".into()),
-        source_album: Some("叶惠美".into()),
+        source_artist: Some("陆云舟".into()),
+        source_album: Some("晨雾岭".into()),
     };
     let props = alignment_proposals(
         &aligned,
@@ -6221,13 +6221,13 @@ fn alignment_proposals_give_artist_and_album_only_when_values_differ() {
         .iter()
         .find(|p| p.field == "artist")
         .unwrap_or_else(|| panic!("艺术家变了必须给建议：{props:?}"));
-    assert_eq!(artist.to, "周杰伦");
+    assert_eq!(artist.to, "陆云舟");
     assert_eq!(artist.from.as_deref(), Some("本地歌手"));
     let album = props
         .iter()
         .find(|p| p.field == "album")
         .unwrap_or_else(|| panic!("专辑名变了必须给建议：{props:?}"));
-    assert_eq!(album.to, "叶惠美");
+    assert_eq!(album.to, "晨雾岭");
     assert_eq!(album.from.as_deref(), Some("未分类"));
 
     // 值与本地相同 ⇒ 不产生建议（与曲名同一口径）。
@@ -6236,8 +6236,8 @@ fn alignment_proposals_give_artist_and_album_only_when_values_differ() {
         Some("曲1"),
         Some(1),
         None,
-        Some("周杰伦"),
-        Some("叶惠美"),
+        Some("陆云舟"),
+        Some("晨雾岭"),
     );
     assert!(same.is_empty(), "值与本地相同时不产生建议：{same:?}");
 }
@@ -6253,7 +6253,7 @@ fn alignment_proposals_keep_local_album_when_it_is_usable() {
         source_disc_no: None,
         source_title: "曲1".into(),
         source_artist: None,
-        source_album: Some("十二新作".into()),
+        source_album: Some("四季新作".into()),
     };
     let props = alignment_proposals(
         &aligned,
@@ -6261,7 +6261,7 @@ fn alignment_proposals_keep_local_album_when_it_is_usable() {
         Some(1),
         None,
         None,
-        Some("魔天伦演唱会"),
+        Some("远航演唱会"),
     );
     assert!(
         props.iter().all(|p| p.field != "album"),
@@ -6269,7 +6269,7 @@ fn alignment_proposals_keep_local_album_when_it_is_usable() {
     );
 }
 
-/// #812：不给「信息变少」的建议 —— `周杰伦 袁咏琳` → `周杰伦` 会抹掉合作者。
+/// #812：不给「信息变少」的建议 —— `陆云舟 许知夏` → `陆云舟` 会抹掉合作者。
 ///
 /// 变异（去掉 `loses_artist_info` 这道闸）下本用例红。
 #[test]
@@ -6278,7 +6278,7 @@ fn alignment_proposals_do_not_lose_artist_info() {
         source_track_no: 1,
         source_disc_no: None,
         source_title: "曲1".into(),
-        source_artist: Some("周杰伦".into()),
+        source_artist: Some("陆云舟".into()),
         source_album: None,
     };
     let props = alignment_proposals(
@@ -6286,7 +6286,7 @@ fn alignment_proposals_do_not_lose_artist_info() {
         Some("曲1"),
         Some(1),
         None,
-        Some("周杰伦 袁咏琳"),
+        Some("陆云舟 许知夏"),
         None,
     );
     assert!(

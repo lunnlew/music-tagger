@@ -2010,7 +2010,7 @@ fn ambiguous_proposal_is_not_auto_written_but_manual_accept_works() {
             "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
              VALUES (1, 'applying', 0.99, ?1, unixepoch())",
             params![
-                r#"{"ambiguous":true,"top_score":0.99,"second_score":0.98,"proposals":[{"field":"title","from":null,"to":"晴天","source":"qq"}]}"#
+                r#"{"ambiguous":true,"top_score":0.99,"second_score":0.98,"proposals":[{"field":"title","from":null,"to":"晚风","source":"qq"}]}"#
             ],
         )
         .unwrap();
@@ -2020,7 +2020,7 @@ fn ambiguous_proposal_is_not_auto_written_but_manual_accept_works() {
         changes: vec![mt_api::FieldChangeDto {
             field: "title".into(),
             from: None,
-            to: Some("晴天".into()),
+            to: Some("晚风".into()),
         }],
         source: ConfirmSourceDto::Policy { level: 1 },
         request_id: Some("ambiguous-policy".into()),
@@ -2047,7 +2047,7 @@ fn ambiguous_proposal_is_not_auto_written_but_manual_accept_works() {
         changes: vec![mt_api::FieldChangeDto {
             field: "title".into(),
             from: None,
-            to: Some("晴天".into()),
+            to: Some("晚风".into()),
         }],
         source: ConfirmSourceDto::User,
         request_id: Some("ambiguous-manual".into()),
@@ -2062,7 +2062,7 @@ fn ambiguous_proposal_is_not_auto_written_but_manual_accept_works() {
         .ok()
         .flatten()
         .unwrap_or_default();
-    assert_eq!(tags.title.as_deref(), Some("晴天"));
+    assert_eq!(tags.title.as_deref(), Some("晚风"));
 }
 
 /// #1027：文本源（QQ/网易云）没有指纹背书，不能自动覆盖已有值；补空仍可写。
@@ -3068,7 +3068,7 @@ fn extra_field_is_empty_until_value_present() {
     let mut tags = mt_core::TagSet::default();
     let label = mt_core::Field::Extra("label".to_string());
     assert!(field_is_empty(&label, &tags), "缺键应算空");
-    tags.set_extra("label", Some("华纳".into()));
+    tags.set_extra("label", Some("青禾".into()));
     assert!(!field_is_empty(&label, &tags), "有值应算非空");
     tags.set_extra("label", Some("   ".into()));
     assert!(field_is_empty(&label, &tags), "纯空白应算空");

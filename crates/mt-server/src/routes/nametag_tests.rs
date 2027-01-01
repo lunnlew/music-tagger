@@ -8,19 +8,19 @@ use std::sync::{Arc, Mutex};
 /// 与解析结果一致的完整标签：用来验证「已有值不被默认覆盖」。
 fn seed_tags() -> mt_core::TagSet {
     mt_core::TagSet {
-        artist: Some("周杰伦".into()),
+        artist: Some("陆云舟".into()),
         title: Some("旧标题".into()),
         track_no: Some(3),
         ..Default::default()
     }
 }
 
-/// 文件名解析出来的那套值（`03 - 周杰伦 - 晴天.flac`）：
+/// 文件名解析出来的那套值（`03 - 陆云舟 - 晚风.flac`）：
 /// 用来模拟「扫描已把文件名推断值写进 tag 行」的状态。
 fn parsed_tags() -> mt_core::TagSet {
     mt_core::TagSet {
-        artist: Some("周杰伦".into()),
-        title: Some("晴天".into()),
+        artist: Some("陆云舟".into()),
+        title: Some("晚风".into()),
         track_no: Some(3),
         ..Default::default()
     }
@@ -115,7 +115,7 @@ fn tags_now(st: &AppState) -> mt_core::TagSet {
 /// 且不落任何标签/版本行。
 #[tokio::test]
 async fn preview_lists_fillable_fields_without_writing() {
-    let st = state("03 - 周杰伦 - 晴天.flac", Seed::Empty, false);
+    let st = state("03 - 陆云舟 - 晚风.flac", Seed::Empty, false);
     let changes_before = total_changes(&st);
     let res = api_nametag_preview(
         State(st.clone()),
@@ -128,11 +128,11 @@ async fn preview_lists_fillable_fields_without_writing() {
 
     assert_eq!(item["parsed"]["rule"], "artist-title", "规则要能解释来源");
     assert_eq!(
-        item["parsed"]["raw"], "03 - 周杰伦 - 晴天.flac",
+        item["parsed"]["raw"], "03 - 陆云舟 - 晚风.flac",
         "原始文件名要保留"
     );
-    assert_eq!(item["parsed"]["artist"], "周杰伦");
-    assert_eq!(item["parsed"]["title"], "晴天");
+    assert_eq!(item["parsed"]["artist"], "陆云舟");
+    assert_eq!(item["parsed"]["title"], "晚风");
     assert_eq!(item["parsed"]["track_no"], 3);
 
     let mut fields: Vec<String> = item["fillable"]
@@ -176,7 +176,7 @@ async fn preview_lists_fillable_fields_without_writing() {
 #[tokio::test]
 async fn preview_puts_differing_values_into_conflicts() {
     let st = state(
-        "03 - 周杰伦 - 晴天.flac",
+        "03 - 陆云舟 - 晚风.flac",
         Seed::Versioned(seed_tags()),
         false,
     );
@@ -198,7 +198,7 @@ async fn preview_puts_differing_values_into_conflicts() {
     assert_eq!(conflicts.len(), 1, "只有标题与现值不同：{conflicts:?}");
     assert_eq!(conflicts[0]["field"], "title");
     assert_eq!(conflicts[0]["from"], "旧标题");
-    assert_eq!(conflicts[0]["to"], "晴天");
+    assert_eq!(conflicts[0]["to"], "晚风");
     assert_eq!(conflicts[0]["differs"], true);
 }
 
@@ -207,7 +207,7 @@ async fn preview_puts_differing_values_into_conflicts() {
 #[tokio::test]
 async fn apply_default_keeps_existing_title_and_counts_skipped() {
     let st = state(
-        "03 - 周杰伦 - 晴天.flac",
+        "03 - 陆云舟 - 晚风.flac",
         Seed::Versioned(seed_tags()),
         false,
     );
@@ -241,7 +241,7 @@ async fn apply_default_keeps_existing_title_and_counts_skipped() {
 #[tokio::test]
 async fn apply_with_overwrite_writes_new_title_through_patch_gate() {
     let st = state(
-        "03 - 周杰伦 - 晴天.flac",
+        "03 - 陆云舟 - 晚风.flac",
         Seed::Versioned(seed_tags()),
         false,
     );
@@ -258,8 +258,8 @@ async fn apply_with_overwrite_writes_new_title_through_patch_gate() {
     assert_eq!(body["items"][0]["outcome"], "written");
 
     let cur = tags_now(&st);
-    assert_eq!(cur.title.as_deref(), Some("晴天"), "覆盖后读回新标题");
-    assert_eq!(cur.artist.as_deref(), Some("周杰伦"));
+    assert_eq!(cur.title.as_deref(), Some("晚风"), "覆盖后读回新标题");
+    assert_eq!(cur.artist.as_deref(), Some("陆云舟"));
     assert_eq!(cur.track_no, Some(3));
     assert_eq!(version_count(&st), 2, "写入必须追加版本行（append-only）");
 
@@ -267,14 +267,14 @@ async fn apply_with_overwrite_writes_new_title_through_patch_gate() {
     let row_title: Option<String> = conn
         .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(row_title.as_deref(), Some("晴天"), "tag 行要同步更新");
+    assert_eq!(row_title.as_deref(), Some("晚风"), "tag 行要同步更新");
 }
 
 /// 契约：`st.read_only` 时采纳必须 403（只读挂载闸门），且不写库。
 #[tokio::test]
 async fn apply_in_read_only_mode_is_forbidden_and_writes_nothing() {
     let st = state(
-        "03 - 周杰伦 - 晴天.flac",
+        "03 - 陆云舟 - 晚风.flac",
         Seed::Versioned(seed_tags()),
         true,
     );
@@ -304,7 +304,7 @@ async fn apply_in_read_only_mode_is_forbidden_and_writes_nothing() {
 /// 预览 JSON 的 `"album"` 键都不会变红。
 #[tokio::test]
 async fn preview_covers_album_from_directory() {
-    let st = state("叶惠美/03 晴天.flac", Seed::Empty, false);
+    let st = state("晨雾岭/03 晚风.flac", Seed::Empty, false);
     let res = api_nametag_preview(
         State(st.clone()),
         Json(serde_json::json!({ "track_ids": [1] })),
@@ -315,10 +315,10 @@ async fn preview_covers_album_from_directory() {
     let item = &body["items"][0];
 
     assert_eq!(
-        item["parsed"]["album"], "叶惠美",
+        item["parsed"]["album"], "晨雾岭",
         "目录名要作为专辑进入解析结果"
     );
-    assert_eq!(item["parsed"]["title"], "晴天");
+    assert_eq!(item["parsed"]["title"], "晚风");
     assert_eq!(item["parsed"]["track_no"], 3);
     assert_eq!(item["parsed"]["rule"], "dir-album");
 
@@ -338,7 +338,7 @@ async fn preview_covers_album_from_directory() {
         .find(|v| v["field"] == "album")
         .expect("album 条目");
     assert_eq!(album["from"], serde_json::Value::Null);
-    assert_eq!(album["to"], "叶惠美");
+    assert_eq!(album["to"], "晨雾岭");
 }
 
 /// 契约（#314）：扫描推断值只写 `tag` 行、不建 `tag_version` 时
@@ -349,7 +349,7 @@ async fn preview_covers_album_from_directory() {
 #[tokio::test]
 async fn tag_row_only_state_preview_and_apply_agree() {
     let st = state(
-        "03 - 周杰伦 - 晴天.flac",
+        "03 - 陆云舟 - 晚风.flac",
         Seed::TagRowOnly(parsed_tags()),
         false,
     );
@@ -395,7 +395,7 @@ async fn tag_row_only_state_preview_and_apply_agree() {
     let row_title: Option<String> = conn
         .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(row_title.as_deref(), Some("晴天"));
+    assert_eq!(row_title.as_deref(), Some("晚风"));
 }
 
 /// 契约（#314）：`tag` 行的值与文件名推断值不同时，预览必须看见它并报进
@@ -404,7 +404,7 @@ async fn tag_row_only_state_preview_and_apply_agree() {
 #[tokio::test]
 async fn preview_reads_tag_row_as_current_value() {
     let st = state(
-        "03 - 周杰伦 - 晴天.flac",
+        "03 - 陆云舟 - 晚风.flac",
         Seed::TagRowOnly(seed_tags()),
         false,
     );
@@ -425,7 +425,7 @@ async fn preview_reads_tag_row_as_current_value() {
     assert_eq!(conflicts.len(), 1, "只有标题与现值不同：{conflicts:?}");
     assert_eq!(conflicts[0]["field"], "title");
     assert_eq!(conflicts[0]["from"], "旧标题", "现值取自 tag 行");
-    assert_eq!(conflicts[0]["to"], "晴天");
+    assert_eq!(conflicts[0]["to"], "晚风");
     assert_eq!(conflicts[0]["differs"], true);
 }
 
@@ -434,7 +434,7 @@ async fn preview_reads_tag_row_as_current_value() {
 #[tokio::test]
 async fn apply_with_overwrite_supersedes_inferred_tag_row_value() {
     let st = state(
-        "03 - 周杰伦 - 晴天.flac",
+        "03 - 陆云舟 - 晚风.flac",
         Seed::TagRowOnly(seed_tags()),
         false,
     );
@@ -459,7 +459,7 @@ async fn apply_with_overwrite_supersedes_inferred_tag_row_value() {
     let row_title: Option<String> = conn
         .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(row_title.as_deref(), Some("晴天"), "tag 行要同步更新");
+    assert_eq!(row_title.as_deref(), Some("晚风"), "tag 行要同步更新");
 }
 
 /// 契约（#314，补评审轮 1 的阻塞项）：`tag` 行**部分填充**时，预览只为真正为空的
@@ -470,7 +470,7 @@ async fn apply_with_overwrite_supersedes_inferred_tag_row_value() {
 #[tokio::test]
 async fn partial_tag_row_reports_only_empty_fields_and_apply_fills_them() {
     let st = state(
-        "03 - 周杰伦 - 晴天.flac",
+        "03 - 陆云舟 - 晚风.flac",
         Seed::TagRowOnly(mt_core::TagSet {
             title: Some("旧标题".into()),
             ..Default::default()
@@ -527,7 +527,7 @@ async fn partial_tag_row_reports_only_empty_fields_and_apply_fills_them() {
         )
         .unwrap();
     assert_eq!(title.as_deref(), Some("旧标题"), "默认不覆盖已有标题");
-    assert_eq!(artist.as_deref(), Some("周杰伦"), "空字段补上推断值");
+    assert_eq!(artist.as_deref(), Some("陆云舟"), "空字段补上推断值");
     assert_eq!(track_no, Some(3), "空字段补上推断值");
 }
 
@@ -535,7 +535,7 @@ async fn partial_tag_row_reports_only_empty_fields_and_apply_fills_them() {
 /// 抬到两个 handler 共用的位置，这条要红。
 #[tokio::test]
 async fn preview_is_allowed_in_read_only_mode() {
-    let st = state("03 - 周杰伦 - 晴天.flac", Seed::Empty, true);
+    let st = state("03 - 陆云舟 - 晚风.flac", Seed::Empty, true);
     let res = api_nametag_preview(
         State(st.clone()),
         Json(serde_json::json!({ "track_ids": [1] })),
