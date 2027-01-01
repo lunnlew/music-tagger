@@ -29,10 +29,10 @@ try:
 except Exception:
     pass
 
-NAS = r"\\192.168.3.10\usbshare1\backup-20261121\music"
-SRC = r"D:\workspace\music-tagger\target\nas-validate"
-DATA = r"D:\workspace\music-tagger\target\nas-speed-" + str(int(time.time()))
-BIN = r"D:\workspace\music-tagger\target\release\mt-server.exe"
+NAS = r"<NAS_MUSIC>"
+SRC = r"<LOCAL_WORK>\music-tagger\target\nas-validate"
+DATA = r"<LOCAL_WORK>\music-tagger\target\nas-speed-" + str(int(time.time()))
+BIN = r"<LOCAL_WORK>\music-tagger\target\release\mt-server.exe"
 PORT = 8654
 BASE = f"http://127.0.0.1:{PORT}"
 MINUTES = int(os.environ.get("SP_MINUTES", "10"))
@@ -154,7 +154,7 @@ def main():
               f"→ 7 万首预计 {70735/max(r,0.001)/3600:.1f} 小时")
     print(f"  建议状态: pending={after['prop_pending']} noop={after['prop_noop']} "
           f"failed={after['prop_failed']}")
-    with open(r"D:\workspace\music-tagger\target\nas-speed2.json", "w", encoding="utf-8") as f:
+    with open(r"<LOCAL_WORK>\music-tagger\target\nas-speed2.json", "w", encoding="utf-8") as f:
         json.dump({"before": before, "after": after, "elapsed_s": el}, f, ensure_ascii=False, indent=2)
     proc.terminate()
     log.close()

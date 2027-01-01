@@ -8,7 +8,7 @@ const targets = [
 
 const out = {};
 for (const [file, pSel, bSel] of targets) {
-  await page.goto("file:///D:/workspace/music-tagger/design/" + file, { timeout: 45000 });
+  await page.goto("file:///<LOCAL_WORK>/music-tagger/design/" + file, { timeout: 45000 });
   await page.waitForTimeout(700);
   const info = await page.evaluate(({ pSel, bSel }) => {
     const row = document.querySelector(pSel)?.parentElement;

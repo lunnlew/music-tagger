@@ -17,12 +17,12 @@ import sys
 import time
 import urllib.request
 
-NAS = r"\\192.168.3.10\usbshare1\backup-20261121\music"
-DATA = r"D:\workspace\music-tagger\target\nas-validate"
-BIN = r"D:\workspace\music-tagger\target\release\mt-server.exe"
+NAS = r"<NAS_MUSIC>"
+DATA = r"<LOCAL_WORK>\music-tagger\target\nas-validate"
+BIN = r"<LOCAL_WORK>\music-tagger\target\release\mt-server.exe"
 PORT = 8652
 BASE = f"http://127.0.0.1:{PORT}"
-OUT = r"D:\workspace\music-tagger\target\nas-validate-report.json"
+OUT = r"<LOCAL_WORK>\music-tagger\target\nas-validate-report.json"
 DB = os.path.join(DATA, "music-shelf.db")
 
 # 准确率样本量：规格要求 300 张专辑的黄金集；这里用**代理样本**量前指标

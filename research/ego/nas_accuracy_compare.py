@@ -16,7 +16,7 @@ try:
 except Exception:
     pass
 
-REPORT = r"D:\workspace\music-tagger\target\nas-accuracy-fast.json"
+REPORT = r"<LOCAL_WORK>\music-tagger\target\nas-accuracy-fast.json"
 PUNCT = re.compile(r"[\s\-_·・．.,，、!！?？'\"“”‘’()（）\[\]【】/\\]+")
 
 LCMAP_SIMPLIFIED_CHINESE = 0x02000000
@@ -111,7 +111,7 @@ def main():
         for e in stat["wrong"]:
             print(f"  {e['field']:6s} 真值={e['truth']!r:30s} 建议={e['got']!r:30s} "
                   f"来源={e['source']} 分={e['score']}")
-    with open(r"D:\workspace\music-tagger\target\nas-accuracy-verdict.json", "w", encoding="utf-8") as f:
+    with open(r"<LOCAL_WORK>\music-tagger\target\nas-accuracy-verdict.json", "w", encoding="utf-8") as f:
         json.dump(stat, f, ensure_ascii=False, indent=2)
 
 

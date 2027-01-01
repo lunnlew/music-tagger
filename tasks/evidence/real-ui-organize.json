@@ -3,7 +3,7 @@
   "plan": {
     "h1": "将移动 12 首 · 共 12 条",
     "rows": 12,
-    "sample": { "old": "Beyond - Bye-Bye.mp3", "new": "Beyond/1995 - 黄家驹原作精选集/-26 Bye-Bye.mp3", "badge": "将移动" },
+    "sample": { "old": "Echowave - Bye-Bye.mp3", "new": "Echowave/1995 - 程远山原作精选集/-26 Bye-Bye.mp3", "badge": "将移动" },
     "foot": "将移动 12 首 / 跳过 0 首"
   },
   "apply_in_readonly": "操作失败：HTTP 403（server 拒绝移动，NAS 零写入）",

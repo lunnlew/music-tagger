@@ -8,9 +8,9 @@ try:
 except Exception:
     pass
 
-F = (r"\\192.168.3.10\usbshare1\backup-20261121\music"
-     r"\02.周杰伦 29张 wma 320kbps (转存即听)"
-     r"\2011.01.25 - 超时代演唱会 2CD\CD1\01. 龙战骑士(Live).wma")
+F = (r"<NAS_MUSIC>"
+     r"\02.顾云舟 29张 wma 320kbps (转存即听)"
+     r"\2011.01.25 - 未来纪演唱会 2CD\CD1\01. 夜行旅人(Live).wma")
 
 ASF_HEADER_GUID = bytes([0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11,
                          0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C])

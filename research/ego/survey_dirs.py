@@ -9,7 +9,7 @@ try:
 except Exception:
     pass
 
-NAS = r"\\192.168.3.10\usbshare1\backup-20261121\music"
+NAS = r"<NAS_MUSIC>"
 WANT = (".mp3", ".flac", ".wma", ".ape", ".m4a")
 
 names = sorted(os.listdir(NAS))

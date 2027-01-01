@@ -15,7 +15,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-ROOT = Path(r"D:\workspace\music-tagger")
+ROOT = Path(r"<LOCAL_WORK>\music-tagger")
 BUNDLE = ROOT / "target" / "release" / "bundle"
 
 conf = json.loads((ROOT / "crates" / "mt-app" / "tauri.conf.json").read_text(encoding="utf-8"))

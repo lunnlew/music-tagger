@@ -1,6 +1,6 @@
 const task = await taskSpace("probe-timeline");
 const page = task.page("p1");
-await page.goto("file:///D:/workspace/music-tagger/design/history.html", { timeout: 45000 });
+await page.goto("file:///<LOCAL_WORK>/music-tagger/design/history.html", { timeout: 45000 });
 await page.waitForTimeout(700);
 const info = await page.evaluate(() => {
   const items = [...document.querySelectorAll(".timeline .tl-item")].slice(0, 2);

@@ -20,12 +20,12 @@ import urllib.request
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
-NAS = r"\\192.168.3.10\usbshare1\backup-20261121\music"
-DATA = r"D:\workspace\music-tagger\target\nas-validate"
+NAS = r"<NAS_MUSIC>"
+DATA = r"<LOCAL_WORK>\music-tagger\target\nas-validate"
 DB = os.path.join(DATA, "music-shelf.db")
 PORT = 8652
 BASE = f"http://127.0.0.1:{PORT}"
-OUT = r"D:\workspace\music-tagger\target\nas-accuracy-v3.json"
+OUT = r"<LOCAL_WORK>\music-tagger\target\nas-accuracy-v3.json"
 SAMPLE = int(os.environ.get("NAS_SAMPLE", "200"))
 
 

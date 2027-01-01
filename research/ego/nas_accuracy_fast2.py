@@ -27,15 +27,15 @@ try:
 except Exception:
     pass
 
-SRC = r"D:\workspace\music-tagger\target\nas-validate"
-DATA = r"D:\workspace\music-tagger\target\nas-acc2-" + str(int(time.time()))
-BIN = r"D:\workspace\music-tagger\target\release\mt-server.exe"
+SRC = r"<LOCAL_WORK>\music-tagger\target\nas-validate"
+DATA = r"<LOCAL_WORK>\music-tagger\target\nas-acc2-" + str(int(time.time()))
+BIN = r"<LOCAL_WORK>\music-tagger\target\release\mt-server.exe"
 PORT = 8657
 BASE = f"http://127.0.0.1:{PORT}"
 N = int(os.environ.get("ACC_N", "300"))
 WAIT_S = int(os.environ.get("ACC_WAIT", "900"))
 # 本地空目录当 music root：验证阶段不读文件，也就不碰 NAS
-FAKE_MUSIC = r"D:\workspace\music-tagger\target\fake-music"
+FAKE_MUSIC = r"<LOCAL_WORK>\music-tagger\target\fake-music"
 
 
 def login():
@@ -136,7 +136,7 @@ def main():
                              "score": score, "props": props})
     dst.close()
     os.remove("/tmp/r2.db")
-    with open(r"D:\workspace\music-tagger\target\nas-accuracy-fast.json", "w", encoding="utf-8") as f:
+    with open(r"<LOCAL_WORK>\music-tagger\target\nas-accuracy-fast.json", "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
     print(f"报告已写：有建议 {len(out['pairs'])}/{len(sample)}", flush=True)
     proc.terminate()

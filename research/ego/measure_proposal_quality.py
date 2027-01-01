@@ -1,9 +1,9 @@
 """量化刮削建议的错配率。
 
 真值口径（这个库）：根目录 = 歌手目录，路径第一段 = 专辑目录。
-  \\...\02.周杰伦 29张 wma 320kbps (转存即听)\2011.01.25 - 超时代演唱会 2CD\CD1\01. xxx.wma
-  → 歌手真值 = 周杰伦（根目录名去掉序号前缀）
-  → 专辑真值 = 2011.01.25 - 超时代演唱会 2CD
+  \\...\02.顾云舟 29张 wma 320kbps (转存即听)\2011.01.25 - 未来纪演唱会 2CD\CD1\01. xxx.wma
+  → 歌手真值 = 顾云舟（根目录名去掉序号前缀）
+  → 专辑真值 = 2011.01.25 - 未来纪演唱会 2CD
 """
 import io
 import json
@@ -17,7 +17,7 @@ try:
 except Exception:
     pass
 
-DB = sys.argv[1] if len(sys.argv) > 1 else r"D:\workspace\music-tagger\target\verify-final\music-shelf.db"
+DB = sys.argv[1] if len(sys.argv) > 1 else r"<LOCAL_WORK>\music-tagger\target\verify-final\music-shelf.db"
 
 import ctypes
 LCMAP_SIMPLIFIED_CHINESE = 0x02000000
@@ -37,13 +37,13 @@ def simp(s):
     _k32.LCMapStringEx("zh-CN", LCMAP_SIMPLIFIED_CHINESE, s, len(s), buf, n, None, None, None)
     return buf[:n]
 
-TRUE_ARTIST = "周杰伦"
+TRUE_ARTIST = "顾云舟"
 
 
 def norm(s):
     if not s:
         return ""
-    # 先简繁归一：库里的标签常是繁体（周杰倫），目录/真值是简体（周杰伦）。
+    # 先简繁归一：库里的标签常是繁体（顧雲舟），目录/真值是简体（顾云舟）。
     # 不归一就会把「只是简繁写法不同」算成错配，错配率虚高。
     return re.sub(r"[\s\-_·・．.,，、!！?？'\"“”‘’()（）\[\]【】/\\]+", "", simp(str(s))).lower()
 

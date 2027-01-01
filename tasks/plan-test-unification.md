@@ -28,7 +28,7 @@
 | 一次性 debug/probe | ~7 | `debug-*.mjs`、`dg-dbg*.mjs`、`probe-*.mjs`、`find-badge.mjs`、`bad-responses.mjs` | **删除** |
 
 现存问题（散点脚本共有）：
-- `shell-regression.mjs` 硬编码 `file:///D:/workspace/music-tagger/web/node_modules/playwright/index.mjs`——换机器即坏。
+- `shell-regression.mjs` 硬编码 `file:///<LOCAL_WORK>/music-tagger/web/node_modules/playwright/index.mjs`——换机器即坏。
 - 端口散落 `5199 / 8083 / 8092 / 18081`，靠人记；选择器大量用中文文案（i18n 一改全红）；`waitForTimeout` 满天飞（flaky）。
 - 没有 fixtures、没有隔离、没有失败时的 trace/screenshot；CI 只跑 `ci-smoke.mjs` 一个脚本。
 - 12 处 docs 把散点脚本当证据引用（见 `docs/ACCEPTANCE.md`、`spec/SPEC-ui-redesign-v1.md` 等）——删除时必须改指向新 spec ID。

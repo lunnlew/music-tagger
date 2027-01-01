@@ -1,7 +1,7 @@
 {
   "task": "T89 / T90 / T91 / U2 — 真实 NAS 全量只读复测与刮削效果验证",
   "measured_at": "2026-11-28 20:59–21:30 (+08:00)",
-  "nas": "\\\\192.168.3.10\\usbshare1\\backup-20261121\\music",
+  "nas": "<NAS_MUSIC>",
   "binary_commit": "a9dde69",
   "mode": "read-only: 仅 scan / 读取 / propose；automation_level=0；未调用任何 write/apply/organize 接口",
   "scan": {
@@ -59,5 +59,5 @@
     "U2": "PASS — 全量真实库走查完成（扫描 + 补标签 + 刮削采样）",
     "SC7": "UNVERIFIED — 无人工标注集，不能以本次采样冒充精度达标；用户 2026-11-28 明确不需要人工标注"
   },
-  "raw_result": "D:\\workspace\\.dsh-automation\\nas-retest\\result-20261128-205919.json"
+  "raw_result": "<LOCAL_WORK>\\.dsh-automation\\nas-retest\\result-20261128-205919.json"
 }

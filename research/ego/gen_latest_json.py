@@ -8,7 +8,7 @@ import json
 import time
 from pathlib import Path
 
-ROOT = Path(r"D:\workspace\music-tagger")
+ROOT = Path(r"<LOCAL_WORK>\music-tagger")
 BUNDLE = ROOT / "target" / "release" / "bundle"
 VERSION = "0.2.4"
 TAG = f"v{VERSION}"

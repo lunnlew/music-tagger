@@ -10,7 +10,7 @@ try:
 except Exception:
     pass
 
-ROOT = r"D:\workspace\music-tagger\target"
+ROOT = r"<LOCAL_WORK>\music-tagger\target"
 for port, label in ((8660, "wma"), (8661, "flac+mp3+ape"), (8662, "mp3+flac")):
     db = os.path.join(ROOT, f"mw-{port}", "music-shelf.db")
     if not os.path.exists(db):

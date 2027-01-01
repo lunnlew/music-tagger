@@ -5,7 +5,7 @@
     "服务端": "mt-server 0.2.3，127.0.0.1:8093（permissive，无登录）",
     "数据": "target/pv-data + target/cov-music（13 首真实文件）",
     "前端": "web/dist（tsc + vite 构建）",
-    "NAS": "Z: \\\\192.168.3.10\\usbshare1（T10 用）"
+    "NAS": "Z: <NAS_SHARE>（T10 用）"
   },
 
   "SC1": {

@@ -14,8 +14,8 @@
     "sortedDurationDescMs": 51
   },
   "search": {
-    "cjkZhouJieLun": { "ms": 102, "hits": 6666 },
-    "asciiBeyond": { "ms": 99, "hits": 6665 },
+    "cjkGuYunZhou": { "ms": 102, "hits": 6666 },
+    "asciiEchowave": { "ms": 99, "hits": 6665 },
     "noMatch": { "ms": 112, "hits": 0 }
   },
   "detail": { "bytes": 502, "note": "封面/指纹瘦身后单首约 0.5KB" },

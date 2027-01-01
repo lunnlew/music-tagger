@@ -321,7 +321,7 @@
     iTunes 是通用数字封面，放最后）
   - 未配置 token 时 `discogssource::lookup` 返回 None，静默跳过（不影响原有两个源）
   - 证据：单测 2 个（解析 / 候选与合并顺序）+ 真实网络测试 `live_release_images_have_primary`
-    （`--ignored`；实测 Abbey Road release 14186441：5 张图，首图 592×600，primary 排第一）
+    （`--ignored`；实测 Old Timber Lane release 14186441：5 张图，首图 592×600，primary 排第一）
 - [~] T57 统一 provider 抽象（**骨架完成，匹配路径未接入**）
   - 已完成：`mt-sources/src/provider.rs` 有 `MetadataSource` trait +
     MusicBrainz / iTunes / Discogs 三个实现 + `SourceRegistry` + 健康度与退避
@@ -334,7 +334,7 @@
 ### Phase 4 · 需要人工或外部条件
 - [ ] T58 golden 扩容到 300 张（等标注来源确认）
 - [~] T59 SMB 端到端复测 —— **已实测（2026-11-23，NAS 已上线）**，仍有两处待办
-  - 实测：music 根目录 **95,230 个直接子项**，单层 readdir **237 秒**；BEYOND（9 文件）完整扫描 4.43 秒
+  - 实测：music 根目录 **95,230 个直接子项**，单层 readdir **237 秒**；FARLAND（9 文件）完整扫描 4.43 秒
   - 元数据遍历（T60 改造后）：**70,001 个文件 / 172 秒 ≈ 406 文件/s**，之后吞吐塌陷
     （进程仍在、CPU 低、SMB 单目录 106ms 正常）→ 疑某个目录异常大，待定位
   - 待办 A ✅ 已定位（2026-11-23）：不是目录慢，是 `DirEntry::metadata()` 在 SMB 上每文件一次往返（~255ms）

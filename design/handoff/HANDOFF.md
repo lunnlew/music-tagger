@@ -8,8 +8,8 @@
 
 ## 做什么
 
-- 设计目录：`D:\workspace\music-tagger\design`（21 屏，web 1280×800）
-- 做到：`D:\workspace\music-tagger\web`（新建项目：`npm create vite@latest web -- --template react-ts`，在 `D:\workspace\music-tagger` 里跑）
+- 设计目录：`<LOCAL_WORK>\music-tagger\design`（21 屏，web 1280×800）
+- 做到：`<LOCAL_WORK>\music-tagger\web`（新建项目：`npm create vite@latest web -- --template react-ts`，在 `<LOCAL_WORK>\music-tagger` 里跑）
 - 框架：React + Vite（TypeScript）
 - 生成时间：2026-11-21 17:23（UTC+8）；已手动补全到 21 屏
 
