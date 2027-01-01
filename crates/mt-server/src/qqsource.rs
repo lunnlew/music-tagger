@@ -513,7 +513,7 @@ where
             duration_sec: hit.duration_sec.unwrap_or(0),
             track_no: None,
             year: hit.year,
-            source_trust: 0.7,
+            source_trust: mt_sources::trust::source_trust(label),
             album_artist: None,
             disc_no: None,
         },
@@ -1066,6 +1066,11 @@ mod tests {
             panic!("应命中");
         };
         assert!(hit.score > 0.9);
+        assert_eq!(
+            hit.meta.source_trust,
+            mt_sources::trust::source_trust("qq"),
+            "QQ 候选打分可信度必须取共享信任表（0.55）"
+        );
         assert!(hit.reason.contains("QQ"));
         let album = hit.proposals.iter().find(|p| p.field == "album").unwrap();
         assert_eq!(album.to, "幻月阁");
@@ -1084,6 +1089,11 @@ mod tests {
             panic!("应命中");
         };
         assert!(hit.reason.contains("网易云"));
+        assert_eq!(
+            hit.meta.source_trust,
+            mt_sources::trust::source_trust("netease"),
+            "网易云候选打分可信度必须取共享信任表（0.6）"
+        );
         assert!(hit.proposals.iter().all(|p| p.source == "netease"));
     }
 

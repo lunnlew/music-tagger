@@ -295,7 +295,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// §6.5 / #46：album.nfo 的可信度必须采用申明的 TRUST_NFO (0.9)，
+    /// §6.5 / #46：album.nfo 的可信度必须采用共享信任表的 TRUST_NFO (0.95)，
     /// 不能与 .mt.json 同为 1.0——否则两者同时参与融合时 nfo 会压过更高可信的 .mt.json。
     #[test]
     fn album_nfo_uses_declared_trust_below_mt_json() {

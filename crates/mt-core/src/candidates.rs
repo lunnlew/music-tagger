@@ -91,6 +91,9 @@ pub fn query_variants(album: &str, artist: Option<&str>) -> Vec<(String, Option<
 }
 
 /// 专辑级打分：有完整曲目表时用对齐，否则元数据级。
+///
+/// 当前与单曲路径共用 `Weights::default()`（§7.4 规则 2 的轨号 0.25 未启用：
+/// 见 `docs/04-matching.md` §7.4 未实现原因）。
 pub fn score_album(
     index: usize,
     local: &[TrackMeta],

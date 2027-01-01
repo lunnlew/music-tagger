@@ -38,7 +38,7 @@ pub struct Weights {
 
 impl Default for Weights {
     fn default() -> Self {
-        // §7.3 默认权重，合计 1.0
+        // §7.3 默认权重，合计 1.0（单曲匹配与整张专辑匹配当前共用同一套，见 §7.4 规则 2）
         Self {
             title: 0.32,
             artist: 0.18,
@@ -323,6 +323,7 @@ fn bigrams(s: &str) -> HashSet<String> {
     chars.windows(2).map(|w| w.iter().collect()).collect()
 }
 
+/// 时长相似度：线性 `1 - Δ/30`（§7.3 实现口径；Δ≥30s 归零），缺时长给中性 0.5。
 fn duration_sim(a: u32, b: u32) -> f32 {
     if a == 0 || b == 0 {
         return 0.5; // 缺时长给中性分，不奖不罚
@@ -638,6 +639,71 @@ mod tests {
         cand.duration_sec = 279; // 差 10s
         let b = score(&local(), &cand, &Weights::default());
         assert!(b.duration < 0.7 && b.duration > 0.6, "dur={}", b.duration);
+    }
+
+    /// §7.3 实现口径：`duration_sim` 是线性 `1 - Δ/30`（Δ≥30s 归零），缺时长给中性 0.5；
+    /// 不是分档阶梯。钉住边界防止文档/实现再次漂移。
+    #[test]
+    fn duration_sim_is_linear_and_unknown_is_neutral() {
+        assert_eq!(duration_sim(0, 269), 0.5, "任一侧缺时长 → 中性");
+        assert_eq!(duration_sim(269, 0), 0.5);
+        assert_eq!(duration_sim(0, 0), 0.5);
+        assert_eq!(duration_sim(269, 269), 1.0);
+        assert!((duration_sim(269, 271) - (1.0 - 2.0 / 30.0)).abs() < 1e-6);
+        assert!((duration_sim(269, 274) - (1.0 - 5.0 / 30.0)).abs() < 1e-6);
+        assert!((duration_sim(269, 279) - (1.0 - 10.0 / 30.0)).abs() < 1e-6);
+        assert!(
+            (duration_sim(269, 284) - 0.5).abs() < 1e-6,
+            "Δ=15s 恰为 0.5"
+        );
+        assert_eq!(duration_sim(269, 299), 0.0, "Δ=30s 归零");
+        assert_eq!(duration_sim(269, 400), 0.0, "Δ>30s 保持 0");
+    }
+
+    /// §7.3 默认权重合计 1.0，与界面 breakdown 展示一致；§7.4 规则 2 的整专辑
+    /// 轨号 0.25 未启用（见 `docs/04-matching.md`），默认 track 必须保持 0.10。
+    #[test]
+    fn default_weights_match_documented_table() {
+        let w = Weights::default();
+        let expected = Weights {
+            title: 0.32,
+            artist: 0.18,
+            album: 0.14,
+            duration: 0.16,
+            track: 0.10,
+            trust: 0.06,
+            year: 0.04,
+        };
+        assert_eq!(w, expected);
+        let sum = w.title + w.artist + w.album + w.duration + w.track + w.trust + w.year;
+        assert!((sum - 1.0).abs() < 1e-6, "默认权重合计应为 1.0：{sum}");
+        assert_eq!(
+            w.track, 0.10,
+            "整专辑轨号权重 0.25 未启用，默认 track 固定 0.10"
+        );
+    }
+
+    /// §7.4 规则 3：两侧都是合辑时比较 track artist；都缺 track artist 才按未知。
+    #[test]
+    fn variety_artist_both_sides_compare_track_artists() {
+        let mut a = local();
+        a.album_artist = Some("群星".into());
+        a.artist = Some("歌手甲".into());
+        let mut b = local();
+        b.album_artist = Some("Various Artists".into());
+        b.artist = Some("歌手甲".into());
+        let same = score(&a, &b, &Weights::default());
+        assert!(same.known[1], "两侧 VA 且有 track artist 应可比较");
+        assert_eq!(same.artist, 1.0);
+
+        b.artist = Some("歌手乙".into());
+        let diff = score(&a, &b, &Weights::default());
+        assert!(diff.known[1], "track artist 不同属于已知的「不像」");
+        assert!(
+            diff.artist < 1.0,
+            "track artist 不同应扣分：{}",
+            diff.artist
+        );
     }
 
     #[test]
