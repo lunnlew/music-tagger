@@ -88,7 +88,9 @@ impl Default for ScanRules {
 pub struct ScanEntry {
     /// 相对根的路径（`/` 分隔）
     pub rel_path: String,
-    /// 小写规范化路径键（卷内唯一标识）
+    /// 规范化路径键（卷内唯一标识）。默认 = `normalize_key` 的小写键；同一目录下
+    /// 同时存在仅大小写不同、确实是两份文件时，字典序最大的一份保留小写键，其余用
+    /// 保留大小写的键（见 `resolve_case_sibling_files`）。
     pub path_key: String,
     pub size: u64,
     pub mtime: i64,
@@ -171,6 +173,9 @@ fn dedupe_case_aliases(
 }
 
 /// path_key：小写 + 反斜杠归一 + 压缩连续分隔符。
+///
+/// 例外：同一目录下确有多个仅大小写不同的真文件时，除字典序最大的一份外，
+/// 其余条目用保留大小写的键（见 `resolve_case_sibling_files`）。
 pub fn normalize_key(rel: &str) -> String {
     rel.replace('\\', "/")
         .to_lowercase()
@@ -178,6 +183,99 @@ pub fn normalize_key(rel: &str) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// 保留大小写的路径键：反斜杠归一 + 压缩空段，**不转小写**。
+///
+/// 只给「同一目录下名字只差大小写、但实测是两个不同文件」的条目用：默认的
+/// `normalize_key` 把大小写抹平，靠 `track` 的 `UNIQUE(library_id, path_key)`
+/// 判重；可大小写敏感的 NAS（Linux 服务端经 SMB 导出）上 `Song.flac` 与
+/// `song.flac` 真的是两份不同的文件（大小/内容都不同），归一成同一个键会
+/// 让其中一份在 `ON CONFLICT DO NOTHING/UPDATE rel_path` 里被静默顶掉
+/// （2027-01-02 真实 NAS 核对：索引缺口里的同目录同名文件即此成因）。
+fn normalize_key_case_preserving(rel: &str) -> String {
+    rel.replace('\\', "/")
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// 同一目录下「名字只差大小写」的一组音频文件（≥2 个，按小写 path_key 撞在一起）：
+/// 判定它们是同一物理文件的别名，还是大小写敏感卷上真实并存的多份文件。
+///
+/// - **同一个物理文件**：只留一份，其余进 `skipped`；
+/// - **不同文件**：全部保留，且必须给不同的 `path_key`，否则会被库里的唯一约束吞掉。
+///   字典序最大的那个保留原小写键（与修复前重扫后库里留下的那一行一致，老行不用
+///   重新建、版本链/刮削历史不丢），其它成员改用保留大小写的键。
+///
+/// 判「是不是同一份」必须用**读权限句柄**的文件标识（`Handle::from_file`）：
+/// `same_file::is_same_file` 在 Windows 上开的是 `FILE_READ_ATTRIBUTES`/无访问权限
+/// 句柄，实测在 SMB 上大小写不敏感地解析到同一份，会把真文件全都误判成同一份。
+/// 打不开（无权限/瞬时错误）的条目无法证明同源，各自独立保留——宁可多一条也不丢文件。
+fn resolve_case_sibling_files(
+    files: &mut [Found],
+    idxs: &[usize],
+    drop_idx: &mut std::collections::HashSet<usize>,
+    skipped: &mut Vec<(String, String)>,
+) {
+    // 每个候选打开一次拿文件标识（同一目录撞键的条目是少数，才走到这里）
+    let handles: Vec<Option<same_file::Handle>> = idxs
+        .iter()
+        .map(|&i| {
+            std::fs::File::open(&files[i].path)
+                .ok()
+                .and_then(|f| same_file::Handle::from_file(f).ok())
+        })
+        .collect();
+
+    // 按文件标识聚类：标识相同 = 同一物理文件；None 各自独立成簇（无法证明同源）
+    let mut clusters: Vec<(Option<same_file::Handle>, Vec<usize>)> = Vec::new();
+    for (&i, handle) in idxs.iter().zip(handles) {
+        let pos = match &handle {
+            Some(h) => clusters.iter().position(|(ch, _)| ch.as_ref() == Some(h)),
+            None => None,
+        };
+        match pos {
+            Some(p) => clusters[p].1.push(i),
+            None => clusters.push((handle, vec![i])),
+        }
+    }
+
+    let mut reps: Vec<usize> = Vec::new();
+    for (_, mut members) in clusters {
+        members.sort_by(|&a, &b| files[a].rel.cmp(&files[b].rel));
+        let first = members[0];
+        reps.push(first);
+        let first_rel = files[first].rel.clone();
+        for &i in &members[1..] {
+            drop_idx.insert(i);
+            skipped.push((
+                files[i].rel.clone(),
+                format!("大小写重复文件（与 {first_rel} 是同一个，已跳过）"),
+            ));
+        }
+    }
+    if reps.len() < 2 {
+        return;
+    }
+
+    reps.sort_by(|&a, &b| files[a].rel.cmp(&files[b].rel));
+    let last = reps[reps.len() - 1];
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for &i in &reps {
+        let mut key = if i == last {
+            normalize_key(&files[i].rel)
+        } else {
+            normalize_key_case_preserving(&files[i].rel)
+        };
+        // 极端情况（大小写折叠后保留大小写的键恰好等于另一个键）追加区分后缀，
+        // 保证组内键互不相同；'\\u{1}' 不会出现在正常文件路径里。
+        while !used.insert(key.clone()) {
+            key.push('\u{1}');
+        }
+        files[i].key = key;
+    }
 }
 
 fn unchanged_meta(prev: Option<(u64, i64)>, size: u64, mtime: i64) -> bool {
@@ -549,6 +647,9 @@ fn walk_parallel_inner(
                         // 处理期间（含 panic）都要把 active 还回去
                         let _active_guard = ActiveGuard { shared, cv };
 
+                        // 本目录追加进 local_files 的起点：读完目录后只在这个区间里
+                        // 找「小写 path_key 撞键」的大小写同名文件，不碰别的目录的结果
+                        let files_start = local_files.len();
                         // —— 读目录 ——
                         let t_dir = std::time::Instant::now();
                         let mut children: Vec<(std::path::PathBuf, String, u32)> = Vec::new();
@@ -730,6 +831,45 @@ fn walk_parallel_inner(
                                     });
                                 }
                             }
+                        }
+
+                        // 同一目录下名字只差大小写的**文件**：按小写 path_key 排序，
+                        // 只有真的撞键（同一组 ≥2 个）才逐个打开文件句柄甄别——
+                        // 绝大多数目录没有撞键，只多一次对 usize 的排序。
+                        let mut order: Vec<usize> =
+                            (files_start..local_files.len()).collect();
+                        order.sort_by(|&a, &b| local_files[a].key.cmp(&local_files[b].key));
+                        let mut drop_idx: std::collections::HashSet<usize> =
+                            std::collections::HashSet::new();
+                        let mut run_start = 0usize;
+                        while run_start < order.len() {
+                            let mut run_end = run_start + 1;
+                            while run_end < order.len()
+                                && local_files[order[run_end]].key
+                                    == local_files[order[run_start]].key
+                            {
+                                run_end += 1;
+                            }
+                            if run_end - run_start >= 2 {
+                                let idxs: Vec<usize> = order[run_start..run_end].to_vec();
+                                resolve_case_sibling_files(
+                                    &mut local_files,
+                                    &idxs,
+                                    &mut drop_idx,
+                                    &mut local_skipped,
+                                );
+                            }
+                            run_start = run_end;
+                        }
+                        if !drop_idx.is_empty() {
+                            // 同一物理文件的别名：从本目录的候选里剔除（只按老索引删，
+                            // 不影响其它目录已在 local_files 里的条目）
+                            let mut i = 0usize;
+                            local_files.retain(|_| {
+                                let keep = !drop_idx.contains(&i);
+                                i += 1;
+                                keep
+                            });
                         }
 
                         // 大小写去重：同一目录下名字仅大小写不同的，先按小写归组。
@@ -1561,6 +1701,118 @@ mod tests {
         assert_eq!(kept.len(), 2, "不同目录都要保留");
         assert_eq!(aliases, 0);
         assert!(skipped.is_empty());
+    }
+
+    /// 大小写敏感文件系统上的夹具根（只在 Linux 可用）：用系统临时目录，
+    /// 不用仓库内 `target/tmp-test`——WSL 下仓库挂在 drvfs（Windows 盘）上，
+    /// 仍是大小写不敏感的，造不出同名仅大小写不同的两个文件；而容器与 WSL 的
+    /// `/tmp` 都是大小写敏感的本机 fs。
+    #[cfg(target_os = "linux")]
+    fn case_sensitive_fixture_dir(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("mt-scan-{name}-{}", process_tag()))
+    }
+
+    /// 同一目录下名字只差大小写、但确是两份不同文件（大小写敏感的 NAS）：
+    /// 两首都必须入库、`path_key` 必须互不相同。
+    ///
+    /// 真实案例（2027-01-02 真实 NAS 只读核对）：同一目录下只差大小写的
+    /// `Song.flac` 与 `song.flac` 大小/内容都不同；修复前两者的小写 path_key
+    /// 相同，被 `UNIQUE(library_id, path_key)` 顶掉一份，索引缺口里同目录的
+    /// 同名文件对就是这样没入库的。
+    ///
+    /// 只在大小写敏感文件系统上能造出这种夹具（容器测试环境是 Linux）。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn case_only_sibling_files_that_are_distinct_are_both_kept_with_distinct_keys() {
+        let dir = case_sensitive_fixture_dir("case-file-distinct");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("Song.flac"), b"A").unwrap();
+        std::fs::write(dir.join("song.flac"), b"B").unwrap();
+        std::fs::write(dir.join("sub").join("Track.flac"), b"C").unwrap();
+        std::fs::write(dir.join("sub").join("track.flac"), b"D").unwrap();
+
+        let rules = ScanRules {
+            read_tags: false,
+            ..Default::default()
+        };
+        let (entries, skipped, stats) = scan(&dir, &rules, &HashMap::new());
+
+        let mut rels: Vec<String> = entries.iter().map(|e| e.rel_path.clone()).collect();
+        rels.sort();
+        assert_eq!(
+            rels,
+            vec!["Song.flac", "song.flac", "sub/Track.flac", "sub/track.flac"],
+            "两份不同文件都要在结果里: {rels:?}"
+        );
+        assert!(skipped.is_empty(), "不同文件不该进 skipped: {skipped:?}");
+        assert_eq!(stats.case_aliases, 0);
+
+        // 小写键相同的一组里：字典序最大的保留原小写键（与历史已入库行一致），
+        // 其余换用保留大小写的键——否则 path_key 撞键会丢一份
+        let key_of = |rel: &str| -> String {
+            entries
+                .iter()
+                .find(|e| e.rel_path == rel)
+                .unwrap_or_else(|| panic!("缺条目 {rel}"))
+                .path_key
+                .clone()
+        };
+        assert_eq!(key_of("song.flac"), "song.flac");
+        assert_eq!(key_of("Song.flac"), "Song.flac");
+        assert_eq!(key_of("sub/track.flac"), "sub/track.flac");
+        assert_eq!(key_of("sub/Track.flac"), "sub/Track.flac");
+        let mut keys: Vec<String> = entries.iter().map(|e| e.path_key.clone()).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), 4, "path_key 必须互不相同: {keys:?}");
+
+        // 重扫幂等：键由名字确定，不依赖目录枚举顺序
+        let (entries2, _, _) = scan(&dir, &rules, &HashMap::new());
+        let mut pairs: Vec<(String, String)> = entries
+            .iter()
+            .map(|e| (e.rel_path.clone(), e.path_key.clone()))
+            .collect();
+        let mut pairs2: Vec<(String, String)> = entries2
+            .iter()
+            .map(|e| (e.rel_path.clone(), e.path_key.clone()))
+            .collect();
+        pairs.sort();
+        pairs2.sort();
+        assert_eq!(pairs, pairs2, "重扫时 path_key 必须稳定");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 同一目录下名字只差大小写、实际是同一物理文件（硬链接/别名）：
+    /// 只留一份，另一份进 skipped，`case_aliases`（目录计数）不受影响。
+    ///
+    /// 同文件判定必须用读权限句柄的文件标识——`same_file::is_same_file` 在
+    /// SMB 上会被大小写不敏感地解析到同一份，区分不了真文件。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn case_only_sibling_files_that_are_the_same_are_deduped() {
+        let dir = case_sensitive_fixture_dir("case-file-alias");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Song.flac"), b"A").unwrap();
+        std::fs::hard_link(dir.join("Song.flac"), dir.join("song.flac")).unwrap();
+
+        let rules = ScanRules {
+            read_tags: false,
+            ..Default::default()
+        };
+        let (entries, skipped, stats) = scan(&dir, &rules, &HashMap::new());
+        assert_eq!(entries.len(), 1, "同一物理文件只留一份: {entries:?}");
+        assert_eq!(entries[0].rel_path, "Song.flac", "保留字典序最小的一份");
+        assert_eq!(skipped.len(), 1, "被跳过的别名要能被看见: {skipped:?}");
+        assert_eq!(skipped[0].0, "song.flac");
+        assert!(
+            skipped[0].1.contains("大小写重复文件"),
+            "跳过原因应说明是同一份文件: {:?}",
+            skipped[0]
+        );
+        assert_eq!(stats.case_aliases, 0, "目录别名计数不应被文件别名污染");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #352 守护（一）：进程标签必须是 `<pid>-<纳秒>` 两段，不能退回 pid-only。
