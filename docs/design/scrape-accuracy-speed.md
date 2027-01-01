@@ -92,7 +92,7 @@ min_auto  auto   hit  wrong  missed  precision
 
 ### 8.1 瓶颈定位（代码级 + 微基准）
 
-真实数据源 \\192.168.3.10\usbshare1\backup-20261121\music（只读，SMB）：
+真实数据源 <NAS_MUSIC>（只读，SMB）：
 - 目录枚举：jwalk 并行，约 5 ms/文件（便宜）；
 - **stat 一次 ≈ 69 ms**（串行）、open+读标签 ≈ 86 ms —— 每文件两次 SMB 往返，是主要瓶颈；
 - 旧实现：阶段 1 串行 stat、阶段 2（jwalk 内）串行读标签 → 每文件 ≈ 155 ms。
@@ -104,7 +104,7 @@ min_auto  auto   hit  wrong  missed  precision
    stat → 判变（size+mtime，命中跳过读标签）→ 读标签；
 3. 结果按遍历顺序填回，语义与测试保持不变（mt-scan 16 测试通过）。
 
-### 8.3 真实 NAS 实测（Beyond 专辑集 121 文件 / 75 音频）
+### 8.3 真实 NAS 实测（Farland 专辑集 121 文件 / 75 音频）
 
 | 场景 | 耗时 | 加速 |
 |---|---|---|
@@ -192,8 +192,8 @@ pub fn pause(&self, id: i32) {
 
 - 刮削阶段：同专辑 N 首的 MB 查询聚合为 1 次（网络限速而非文件 I/O 主导后，刮削将成下一瓶颈）；
 - 指纹（fpcalc）：整个文件读取在 SMB 上很贵，仅对需要刮削的曲目按需计算，并控制并发（2–4）；
-- 依赖网络盘符映射（本机 Z: = usbshare1）即可用 mt-eval scan-dir 复测：
-  `MT_SCAN_READ_THREADS=8 target/debug/mt-eval scan-dir --dir "Z:\backup-20261121\music\Beyond"`
+- 依赖网络盘符映射（本机 Z: = <NAS_SHARE>）即可用 mt-eval scan-dir 复测：
+  `MT_SCAN_READ_THREADS=8 target/debug/mt-eval scan-dir --dir "<NAS_MUSIC>\Farland"`
 
 ### 8.5 进一步：不再单独 stat（2026-11-23）
 
@@ -227,7 +227,7 @@ pub fn pause(&self, id: i32) {
 
 | 曲目 | 结果 |
 |---|---|
-| track 6（冲开一切） | 命中 MB 候选「衝開一切」→ 1 条 title 建议（Review） |
+| track 6（一路向前） | 命中 MB 候选「一路向前」→ 1 条 title 建议（Review） |
 | track 3 / 11 | `MusicBrainz 文本搜索无结果`（真实：MB 无对应发行） |
 | track 4（交织千个心） | `MusicBrainz 文本搜索失败：... status code 503`（MB 真返回 503） |
 
@@ -251,8 +251,8 @@ pub fn pause(&self, id: i32) {
 - `lookup_with(conn, album, artist, search)`：先查 preference 缓存
   （键 `mb.release.v2.<fnv>`，30 天），未命中才 `search` 并回写。
   v1 键 `mb.release.<fnv>` 仅为历史遗留，现已不再读取（PR #188 起）。
-- 键做了归一化（小写、去空格标点），所以「乐与怒」「 乐与怒 」「beyond/"
-  Beyond」都命中同一缓存。
+- 键做了归一化（小写、去空格标点），所以「海风与火」「 海风与火 」「beyond/"
+  Farland」都命中同一缓存。
 - 只补**缺失**的专辑名：已有专辑名时不建议改（发行名可能是单曲/合集）。
 - `propose_one` 包装为 `propose_one_core` + `album_level_proposals`，
   曲目级建议优先，专辑级只补空缺字段（按 field 去重）。
@@ -304,7 +304,7 @@ MB 维护窗口会整片返回 503；一次抖动不应让整批作废，也不�
 |---|---|
 | `music` 根目录**直接子项** | **95,230 个** |
 | 只列这一层（readdir） | **237 秒**（≈400 项/s） |
-| `BEYOND` 目录（9 文件 / 6 音频），完整扫描含读标签 | **4.43 秒** |
+| `FARLAND` 目录（9 文件 / 6 音频），完整扫描含读标签 | **4.43 秒** |
 
 按 9.5 万文件外推：**完整读一遍标签要十几个小时**。
 

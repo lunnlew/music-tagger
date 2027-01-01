@@ -83,7 +83,7 @@
 **已实现：**
 
 - 归一化只有一份：全角折叠 + OpenCC t2s + 去标点/空白 + 小写（[search.rs:35](../crates/mt-core/src/search.rs#L35)），`score`/文本源/`matcher`/`fuse` 都转发；空串按缺失处理，未知维不进归一化分母（[score.rs:84](../crates/mt-core/src/score.rs#L84)）。简繁等价有 `ZH_EQUIVALENCE_FLOOR=0.95` 的固定口径（[recognize.rs:68](../crates/mt-core/src/recognize.rs#L68)）。
-- 短中文标题靠编辑距离兜底（`晴天/雨天=0.5`，不再 0）。
+- 短中文标题靠编辑距离兜底（`晚风/细雨=0.5`，不再 0）。
 - 录音版本标记（Live/Remaster/Deluxe/feat. 等）与艺术家集合进入打分（[score.rs:148](../crates/mt-core/src/score.rs#L148)、[disambiguate.rs:267](../crates/mt-core/src/disambiguate.rs#L267)）；VA 走中性/未知，不按单人艺术家硬比。
 - margin 判定进识别 seam：`MIN_SCORE=0.6`、`MIN_MARGIN=0.05`，`ambiguous` 交给人工；非有限分数 fail-closed（[recognize.rs:126](../crates/mt-core/src/recognize.rs#L126)）。
 - 手动匹配与自动刮削共用 `recognize`（手动 [matcher.rs:254](../crates/mt-server/src/matcher.rs#L254)；自动 [scrape.rs:2888](../crates/mt-server/src/routes/scrape.rs#L2888)），不再各写一套。
@@ -91,7 +91,7 @@
 **未达成：**
 
 - **多碟未实现**：`TrackMeta` 没有 `disc_no`/`album_artist`（[score.rs:11](../crates/mt-core/src/score.rs#L11)），专辑级对齐只用 `track_no` 与时长；CD1#1 与 CD2#1 在打分上等价。`TagSet` 有 `disc_no`，文件名也能推断，但没有进匹配。
-- **子串规则仍过宽**：`Love` / `Love Story` 一律 0.85，没有长度比/长度下限（[score.rs:188](../crates/mt-core/src/score.rs#L188)）。
+- **子串规则仍过宽**：`Love` / `Love Letter` 一律 0.85，没有长度比/长度下限（[score.rs:188](../crates/mt-core/src/score.rs#L188)）。
 - **年份/时长仍是粗档**：年份 ±1 否则 0；时长 `1-Δ/30` 线性，而设计文档写的是 ≤2/≤5/≤10 分级；`align` 另有 10 秒硬约束。
 - **单候选的 margin 语义偏松**：只有一个候选时 `margin = 该候选分数`（[recognize.rs:145](../crates/mt-core/src/recognize.rs#L145)），0.61 分也会被当成「不歧义」。对自动写入影响有限（自动只接受 AcoustID 高分），但对「单候选也不能无条件 Auto」的 spec 承诺不成立。
 - **专辑级对齐只接在手动批量**：`batch_propose_parallel` 会跑 `album_shadow`，后台 worker 逐曲 `propose_one_typed` 不跑 v2 对齐；默认模式仍是 `legacy`，`v2` 被评估门禁挡着（见 2.5）。
@@ -133,7 +133,7 @@
 - **按档降级只覆盖批量接受**：它需要 `source_name`，只有 `api_scrape_apply_all` 传得进；手动 patch、批量文本动作、导入都不参与。单档 30 样本的门槛在 1% 抽样下几乎达不到，机制存在但极少生效。
 - **`Field::Extra(_)` 恒判「非空」**（[patches.rs:377](../crates/mt-server/src/patches.rs#L377)），L1 永远写不了 `extra:label` / `extra:catalog_no` 等字段，且它们永远按「覆盖」闸处理。
 - **审计快照仍缺 `batch_id`、熔断状态、逐字段跳过原因**；`changes` 取的是请求里的全部字段，会把被门控跳过的字段也记进去；`accept_proposal` 的 `decision_json` 在事务提交后 `let _ =` 回写，失败静默。
-- **回退不完整**：`api_revert_track` 用 `patch_between(default, target)`，只产出「目标快照里有值」的字段（[tracks.rs:637](../crates/mt-server/src/routes/tracks.rs#L637)）；快照里为空的字段不会被清空，回退后可能残留后来写入的多余值。界面承诺的是「还原到该版本」。
+- **回退不完整**：`api_revert_track` 用 `patch_between(default, target)`，只产出「目标快照里有值」的字段（[tracks.rs:637](../crates/mt-server/src/routes/tracks.rs#L637)）；快照里为空的字段不会被清空，回退后可能残留往后写入的多余值。界面承诺的是「还原到该版本」。
 - **无整批标签回退**：整理有反向清单，标签侧只有逐曲逐版本回退。
 
 ### 2.5 评估与门禁：夹具进步了，门禁不成立（未达成）
@@ -159,7 +159,7 @@
 **已验证：**
 
 - 2026-12-10 NAS 只读：114,723 文件 / 70,772 音频 / 70,735 入库，`read_failed=0`，扫描 913 秒；9 个写文件接口全 403，601 个抽样文件 size/mtime 零变化；240 条接口用例 227 条严格通过。
-- 434 首周杰伦子集人工比对建议质量（2026-11-27）：title 0 错、year 0 错、正常专辑 album 1 条错、现场/合辑 0 条建议、artist 真实错误约 1/52≈2%。这是**建议质量**，不是自动写入精度，也不是全库。
+- 434 首顾云舟子集人工比对建议质量（2026-11-27）：title 0 错、year 0 错、正常专辑 album 1 条错、现场/合辑 0 条建议、artist 真实错误约 1/52≈2%。这是**建议质量**，不是自动写入精度，也不是全库。
 - 300 首代理抽样（2026-11-26）：字段级覆盖 29/300=9.7%；artist 可对比 22 条全一致（全部是简繁差异），album 可对比 2 条 0 一致；作者明确写「还不能给百分比精度」。
 
 **未验证/风险：**

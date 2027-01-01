@@ -329,10 +329,10 @@ test.describe("Iter 3 复核与写入闸门 [OL-12][OL-13][OL-14][OL-16]", () =>
               risk: 10,
               priority: "P2",
               reason: null,
-              current: { title: "青花磁", artist: "周杰伦", album: "七里香" },
+              current: { title: "青石巷", artist: "顾云舟", album: "九月桂" },
               proposals: [
-                { field: "title", from: "青花磁", to: "青花瓷", source: "musicbrainz" },
-                { field: "album", from: "七里香", to: "范特西", source: "discogs" },
+                { field: "title", from: "青石巷", to: "青石巷", source: "musicbrainz" },
+                { field: "album", from: "九月桂", to: "星河日记", source: "discogs" },
               ],
             },
           ],
@@ -351,10 +351,10 @@ test.describe("Iter 3 复核与写入闸门 [OL-12][OL-13][OL-14][OL-16]", () =>
     // 验收 1：每行带字段名，且与写盘确认弹窗的字段口径一致（标题/专辑，不是字段 key）
     const labels = await tid(page, "review-old-999001").locator(".rv-fld").allTextContents();
     expect(labels).toEqual(["标题", "专辑"]);
-    // 字段名与对应值在同一行：标题行是「青花磁」，专辑行是「七里香」
-    await expect(tid(page, "review-old-999001").locator('[data-field="title"]')).toContainText("青花磁");
-    await expect(tid(page, "review-old-999001").locator('[data-field="album"]')).toContainText("七里香");
-    await expect(tid(page, "review-new-999001").locator('[data-field="album"]')).toContainText("范特西");
+    // 字段名与对应值在同一行：标题行是「青石巷」，专辑行是「九月桂」
+    await expect(tid(page, "review-old-999001").locator('[data-field="title"]')).toContainText("青石巷");
+    await expect(tid(page, "review-old-999001").locator('[data-field="album"]')).toContainText("九月桂");
+    await expect(tid(page, "review-new-999001").locator('[data-field="album"]')).toContainText("星河日记");
 
     // 验收 2：图例可见、字号 ≥12px，且不再被压成 15px 圆点
     const legend = tid(page, "review-legend");
@@ -384,10 +384,10 @@ test.describe("Iter 3 复核与写入闸门 [OL-12][OL-13][OL-14][OL-16]", () =>
               risk: 10,
               priority: "P2",
               reason: null,
-              current: { title: "青花磁", artist: "周杰伦", album: "七里香" },
+              current: { title: "青石巷", artist: "顾云舟", album: "九月桂" },
               proposals: [
-                { field: "title", from: "青花磁", to: "青花瓷", source: "musicbrainz" },
-                { field: "album", from: "七里香", to: "范特西", source: "discogs" },
+                { field: "title", from: "青石巷", to: "青石巷", source: "musicbrainz" },
+                { field: "album", from: "九月桂", to: "星河日记", source: "discogs" },
                 { field: "year", from: "2003", to: "2004", source: "discogs" },
               ],
             },

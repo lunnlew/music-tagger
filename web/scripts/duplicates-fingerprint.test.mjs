@@ -19,11 +19,11 @@ const g = (over = {}) => ({
   key: "exact:1,2",
   count: 2,
   total_bytes: 3 * 1024 * 1024,
-  paths: ["lossless/晴天.flac", "mp3/晴天.mp3"],
+  paths: ["lossless/晚风.flac", "mp3/晚风.mp3"],
   track_ids: [1, 2],
   members: [],
-  title: "晴天",
-  artist: "周杰伦",
+  title: "晚风",
+  artist: "顾云舟",
   ...over,
 });
 

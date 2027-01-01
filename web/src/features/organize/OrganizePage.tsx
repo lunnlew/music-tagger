@@ -19,8 +19,8 @@ import { useLibrary } from "../../state/library";
  */
 
 /** 后端 DEFAULT_TEMPLATE（crates/mt-server/src/organize.rs），保持数据逻辑一致。
- * 年份与碟号是条件段：缺年份的专辑进「叶惠美」而不是「- 叶惠美」，缺碟号的曲目
- * 出「01 晴天」而不是「-01 晴天」（#498 验收 5）。 */
+ * 年份与碟号是条件段：缺年份的专辑进「旧时光」而不是「- 旧时光」，缺碟号的曲目
+ * 出「01 晚风」而不是「-01 晚风」（#498 验收 5）。 */
 const DEFAULT_TEMPLATE = "{album_artist}/[{year} - ]{album}/[{disc:02}-]{track:02} {title}";
 const VARS = ["{album_artist}", "{album}", "{year}", "{disc}", "{track}", "{title}", "{genre}"];
 

@@ -28,7 +28,7 @@ function payloadFor(
         score: 0.92,
         margin: 0.21,
         field_confidence: fieldConfidence,
-        current: { title: "晴天", artist: "周杰伦", album: "叶惠美" },
+        current: { title: "晚风", artist: "顾云舟", album: "旧时光" },
         proposals,
       },
     ],
@@ -37,25 +37,25 @@ function payloadFor(
 }
 
 const fourFields: Proposal[] = [
-  { field: "title", from: "晴天", to: "晴天 (Live)" },
-  { field: "artist", from: "周杰伦", to: "Jay Chou" },
-  { field: "album", from: "叶惠美", to: "叶惠美 (Deluxe)" },
+  { field: "title", from: "晚风", to: "晚风 (Live)" },
+  { field: "artist", from: "顾云舟", to: "Gu Yunzhou" },
+  { field: "album", from: "旧时光", to: "旧时光 (Deluxe)" },
   { field: "year", from: null, to: "2003" },
 ];
 
 const trackDetail = {
   track: {
     id: TRACK_ID,
-    rel_path: "m/晴天.flac",
+    rel_path: "m/晚风.flac",
     html: "",
     duration_sec: 269,
     library_id: 1,
     pending_write: false,
   },
   tags: {
-    title: "晴天",
-    artist: "周杰伦",
-    album: "叶惠美",
+    title: "晚风",
+    artist: "顾云舟",
+    album: "旧时光",
     album_artist: null,
     year: null,
     track_no: 1,

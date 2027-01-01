@@ -70,11 +70,11 @@
   "errors": {
     "theaudiodb": [],
     "musicbrainz": [
-      "Daft Punk - Get Lucky: HTTP 503",
-      "Slowdive - Alison: HTTP 503",
-      "王菲 - 红豆: HTTP 503",
-      "G.E.M. 邓紫棋 - 光年之外: HTTP 503",
-      "李志 - 关于郑州的记忆: HTTP 503"
+      "Neon Circuit - Stay Lucky: HTTP 503",
+      "Softwave - Eleanor: HTTP 503",
+      "苏晚晴 - 南国: HTTP 503",
+      "E.M.A. 林歌 - 星河之外: HTTP 503",
+      "何川 - 关于南方小城的记忆: HTTP 503"
     ],
     "itunes": []
   },
@@ -112,9 +112,9 @@
     {
       "lang": "intl",
       "pop": "common",
-      "artist": "Coldplay",
-      "title": "Yellow",
-      "album": "Parachutes",
+      "artist": "Northlight",
+      "title": "Amber Glow",
+      "album": "Drift",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -123,9 +123,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Yellow",
-          "artist": "Coldplay",
-          "album": "Parachutes",
+          "title": "Amber Glow",
+          "artist": "Northlight",
+          "album": "Drift",
           "year": null,
           "cover": true,
           "duration": 269.24
@@ -139,9 +139,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Yellow",
-          "artist": "Coldplay",
-          "album": "Star Lounge 2001 Collection",
+          "title": "Amber Glow",
+          "artist": "Northlight",
+          "album": "其他专辑 01",
           "year": "2001",
           "cover": null,
           "duration": 290.226
@@ -155,9 +155,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Yellow",
-          "artist": "Coldplay",
-          "album": "Parachutes",
+          "title": "Amber Glow",
+          "artist": "Northlight",
+          "album": "Drift",
           "year": "2000",
           "cover": true,
           "duration": 269.208
@@ -168,9 +168,9 @@
     {
       "lang": "intl",
       "pop": "common",
-      "artist": "Adele",
-      "title": "Rolling in the Deep",
-      "album": "21",
+      "artist": "Aveline",
+      "title": "Deep Current",
+      "album": "Twenty One",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -179,9 +179,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Rolling in the Deep",
-          "artist": "Adele",
-          "album": "21",
+          "title": "Deep Current",
+          "artist": "Aveline",
+          "album": "Twenty One",
           "year": null,
           "cover": true,
           "duration": 229
@@ -195,9 +195,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Rolling in the Deep",
-          "artist": "Adele",
-          "album": "Live From the Artist Den 2012",
+          "title": "Deep Current",
+          "artist": "Aveline",
+          "album": "其他专辑 02",
           "year": "2015",
           "cover": null,
           "duration": 289
@@ -211,9 +211,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Rolling in the Deep",
-          "artist": "Adele",
-          "album": "21",
+          "title": "Deep Current",
+          "artist": "Aveline",
+          "album": "Twenty One",
           "year": "2010",
           "cover": true,
           "duration": 228.093
@@ -224,9 +224,9 @@
     {
       "lang": "intl",
       "pop": "common",
-      "artist": "Ed Sheeran",
-      "title": "Shape of You",
-      "album": "Divide",
+      "artist": "Ewan Hart",
+      "title": "Shape of Us",
+      "album": "Separate",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -235,9 +235,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Shape of You",
-          "artist": "Ed Sheeran",
-          "album": "÷",
+          "title": "Shape of Us",
+          "artist": "Ewan Hart",
+          "album": "Sum",
           "year": null,
           "cover": true,
           "duration": 233.72
@@ -251,9 +251,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Shape of You",
-          "artist": "Ed Sheeran",
-          "album": "Apple Music Live: Ed Sheeran",
+          "title": "Shape of Us",
+          "artist": "Ewan Hart",
+          "album": "Apple Music Live: Ewan Hart",
           "year": null,
           "cover": null,
           "duration": 290
@@ -267,9 +267,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Shape of You",
-          "artist": "Ed Sheeran",
-          "album": "÷ (Deluxe)",
+          "title": "Shape of Us",
+          "artist": "Ewan Hart",
+          "album": "Sum (Deluxe)",
           "year": "2017",
           "cover": true,
           "duration": 233.713
@@ -280,9 +280,9 @@
     {
       "lang": "intl",
       "pop": "common",
-      "artist": "Michael Jackson",
-      "title": "Billie Jean",
-      "album": "Thriller",
+      "artist": "Marcus Jordan",
+      "title": "Jenny Lane",
+      "album": "Midnight",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -291,9 +291,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Billie Jean",
-          "artist": "Michael Jackson",
-          "album": "Thriller",
+          "title": "Jenny Lane",
+          "artist": "Marcus Jordan",
+          "album": "Midnight",
           "year": null,
           "cover": true,
           "duration": 293
@@ -307,9 +307,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Billie Jean",
-          "artist": "Michael Jackson",
-          "album": "New Year Eve In Brunei",
+          "title": "Jenny Lane",
+          "artist": "Marcus Jordan",
+          "album": "其他专辑 03",
           "year": null,
           "cover": null,
           "duration": 371.67
@@ -323,9 +323,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Billie Jean",
-          "artist": "Michael Jackson",
-          "album": "Thriller",
+          "title": "Jenny Lane",
+          "artist": "Marcus Jordan",
+          "album": "Midnight",
           "year": "1982",
           "cover": true,
           "duration": 293.802
@@ -336,9 +336,9 @@
     {
       "lang": "intl",
       "pop": "common",
-      "artist": "Queen",
-      "title": "Bohemian Rhapsody",
-      "album": "A Night at the Opera",
+      "artist": "Monarch",
+      "title": "Carnival Ballad",
+      "album": "An Evening at the Theatre",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -347,9 +347,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Bohemian Rhapsody",
-          "artist": "Queen",
-          "album": "Greatest Hits I & II",
+          "title": "Carnival Ballad",
+          "artist": "Monarch",
+          "album": "Golden Hits I & II",
           "year": null,
           "cover": true,
           "duration": 358.306
@@ -363,9 +363,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Bohemian Rhapsody",
-          "artist": "Queen",
-          "album": "Queen On Fire (Live At The Bowl)",
+          "title": "Carnival Ballad",
+          "artist": "Monarch",
+          "album": "Monarch On Fire (Live At The Bowl)",
           "year": "2005",
           "cover": null,
           "duration": null
@@ -379,9 +379,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Bohemian Rhapsody",
-          "artist": "Queen",
-          "album": "A Night At The Opera (Deluxe Edition)",
+          "title": "Carnival Ballad",
+          "artist": "Monarch",
+          "album": "An Evening At The Theatre (Deluxe Edition)",
           "year": "1975",
           "cover": true,
           "duration": 354.32
@@ -392,9 +392,9 @@
     {
       "lang": "intl",
       "pop": "common",
-      "artist": "Nirvana",
-      "title": "Smells Like Teen Spirit",
-      "album": "Nevermind",
+      "artist": "Halcyon",
+      "title": "Smells Like Summer Rain",
+      "album": "Anyway",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -403,9 +403,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Smells Like Teen Spirit",
-          "artist": "Nirvana",
-          "album": "Nevermind",
+          "title": "Smells Like Summer Rain",
+          "artist": "Halcyon",
+          "album": "Anyway",
           "year": null,
           "cover": true,
           "duration": 301
@@ -419,9 +419,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Smells Like Teen Spirit",
-          "artist": "Nirvana",
-          "album": "1991-06-17: Crest Theatre, Sacramento, CA, USA",
+          "title": "Smells Like Summer Rain",
+          "artist": "Halcyon",
+          "album": "其他专辑 04",
           "year": null,
           "cover": null,
           "duration": null
@@ -435,9 +435,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Smells Like Teen Spirit",
-          "artist": "Nirvana",
-          "album": "Nevermind",
+          "title": "Smells Like Summer Rain",
+          "artist": "Halcyon",
+          "album": "Anyway",
           "year": "1991",
           "cover": true,
           "duration": 301.096
@@ -448,9 +448,9 @@
     {
       "lang": "intl",
       "pop": "common",
-      "artist": "Radiohead",
-      "title": "Creep",
-      "album": "Pablo Honey",
+      "artist": "Signalfield",
+      "title": "Quiet Static",
+      "album": "Honeycomb",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -459,9 +459,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Creep",
-          "artist": "Radiohead",
-          "album": "Pablo Honey",
+          "title": "Quiet Static",
+          "artist": "Signalfield",
+          "album": "Honeycomb",
           "year": null,
           "cover": true,
           "duration": 235.693
@@ -475,9 +475,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Creep",
-          "artist": "Radiohead",
-          "album": "Go to Sleep",
+          "title": "Quiet Static",
+          "artist": "Signalfield",
+          "album": "其他专辑 05",
           "year": "2003",
           "cover": null,
           "duration": 259
@@ -491,9 +491,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Creep (Acoustic)",
-          "artist": "Radiohead",
-          "album": "Creep - EP",
+          "title": "Quiet Static (Acoustic)",
+          "artist": "Signalfield",
+          "album": "Quiet Static - EP",
           "year": "1992",
           "cover": true,
           "duration": 258.64
@@ -504,9 +504,9 @@
     {
       "lang": "intl",
       "pop": "common",
-      "artist": "Bruno Mars",
-      "title": "Just the Way You Are",
-      "album": "Doo-Wops & Hooligans",
+      "artist": "Leo Vega",
+      "title": "Just As You Are",
+      "album": "Neon Nights",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -515,9 +515,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Just the Way You Are",
-          "artist": "Bruno Mars",
-          "album": "Doo-Wops & Hooligans",
+          "title": "Just As You Are",
+          "artist": "Leo Vega",
+          "album": "Neon Nights",
           "year": null,
           "cover": true,
           "duration": 220
@@ -531,9 +531,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Just the Way You Are",
-          "artist": "Bruno Mars",
-          "album": "Ultimate R&B 2010",
+          "title": "Just As You Are",
+          "artist": "Leo Vega",
+          "album": "其他专辑 06",
           "year": "2010",
           "cover": null,
           "duration": 200.44
@@ -547,9 +547,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Just the Way You Are",
-          "artist": "Bruno Mars",
-          "album": "Doo-Wops & Hooligans",
+          "title": "Just As You Are",
+          "artist": "Leo Vega",
+          "album": "Neon Nights",
           "year": "2010",
           "cover": true,
           "duration": 220.734
@@ -560,9 +560,9 @@
     {
       "lang": "intl",
       "pop": "common",
-      "artist": "Billie Eilish",
-      "title": "bad guy",
-      "album": "When We All Fall Asleep, Where Do We Go?",
+      "artist": "Mira Cole",
+      "title": "bad dream",
+      "album": "When the City Sleeps, Where Do We Go?",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -571,9 +571,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "bad guy",
-          "artist": "Billie Eilish",
-          "album": "WHEN WE ALL FALL ASLEEP, WHERE DO WE GO?",
+          "title": "bad dream",
+          "artist": "Mira Cole",
+          "album": "WHEN THE CITY SLEEPS, WHERE DO WE GO?",
           "year": null,
           "cover": true,
           "duration": 194.087
@@ -587,9 +587,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "bad guy",
-          "artist": "Billie Eilish",
-          "album": "L'Intégrale de ses albums",
+          "title": "bad dream",
+          "artist": "Mira Cole",
+          "album": "其他专辑 07",
           "year": "2025",
           "cover": null,
           "duration": 194
@@ -603,9 +603,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "bad guy",
-          "artist": "Billie Eilish",
-          "album": "WHEN WE ALL FALL ASLEEP, WHERE DO WE GO?",
+          "title": "bad dream",
+          "artist": "Mira Cole",
+          "album": "WHEN THE CITY SLEEPS, WHERE DO WE GO?",
           "year": "2019",
           "cover": true,
           "duration": 194.088
@@ -616,9 +616,9 @@
     {
       "lang": "intl",
       "pop": "common",
-      "artist": "Daft Punk",
-      "title": "Get Lucky",
-      "album": "Random Access Memories",
+      "artist": "Neon Circuit",
+      "title": "Stay Lucky",
+      "album": "Electric Memories",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -627,9 +627,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Get Lucky",
-          "artist": "Daft Punk",
-          "album": "Random Access Memories",
+          "title": "Stay Lucky",
+          "artist": "Neon Circuit",
+          "album": "Electric Memories",
           "year": null,
           "cover": true,
           "duration": 367
@@ -652,9 +652,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Get Lucky",
-          "artist": "Daft Punk, Pharrell Williams & Nile Rodgers",
-          "album": "Random Access Memories",
+          "title": "Stay Lucky",
+          "artist": "Neon Circuit, Ray Monroe & Miles Hart",
+          "album": "Electric Memories",
           "year": "2013",
           "cover": true,
           "duration": 369.629
@@ -665,9 +665,9 @@
     {
       "lang": "intl",
       "pop": "common",
-      "artist": "The Weeknd",
-      "title": "Blinding Lights",
-      "album": "After Hours",
+      "artist": "Midnight Ave",
+      "title": "City Lights",
+      "album": "Late Hours",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -676,9 +676,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Blinding Lights",
-          "artist": "The Weeknd",
-          "album": "Blinding Lights",
+          "title": "City Lights",
+          "artist": "Midnight Ave",
+          "album": "City Lights",
           "year": null,
           "cover": true,
           "duration": 201
@@ -692,8 +692,8 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Blinding Lights",
-          "artist": "The Weeknd",
+          "title": "City Lights",
+          "artist": "Midnight Ave",
           "album": null,
           "year": null,
           "cover": null,
@@ -708,9 +708,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Blinding Lights (Remix)",
-          "artist": "The Weeknd & ROSALÍA",
-          "album": "Blinding Lights (Remix) - Single",
+          "title": "City Lights (Remix)",
+          "artist": "Midnight Ave & Sol Marín",
+          "album": "City Lights (Remix) - Single",
           "year": "2020",
           "cover": true,
           "duration": 216.123
@@ -721,8 +721,8 @@
     {
       "lang": "intl",
       "pop": "common",
-      "artist": "Luis Fonsi",
-      "title": "Despacito",
+      "artist": "Diego Sol",
+      "title": "Lento",
       "album": null,
       "class": "unchanged-both-ok",
       "tadb": {
@@ -732,9 +732,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Despacito",
-          "artist": "Luis Fonsi",
-          "album": "Despacito & mis grandes éxitos",
+          "title": "Lento",
+          "artist": "Diego Sol",
+          "album": "Lento & mis grandes éxitos",
           "year": null,
           "cover": true,
           "duration": 231.573
@@ -748,9 +748,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Despacito",
-          "artist": "Luis Fonsi",
-          "album": "Fun Radio Le Son Dancefloor Summer 2017",
+          "title": "Lento",
+          "artist": "Diego Sol",
+          "album": "其他专辑 08",
           "year": "2017",
           "cover": null,
           "duration": 230
@@ -764,9 +764,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Despacito",
-          "artist": "Luis Fonsi & Daddy Yankee",
-          "album": "VIDA",
+          "title": "Lento",
+          "artist": "Diego Sol & Ramón Cruz",
+          "album": "其他专辑 09",
           "year": "2017",
           "cover": true,
           "duration": 229.387
@@ -777,9 +777,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Nick Drake",
-      "title": "Pink Moon",
-      "album": "Pink Moon",
+      "artist": "Elias Grey",
+      "title": "Silver Moon",
+      "album": "Silver Moon",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -788,9 +788,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Pink Moon",
-          "artist": "Nick Drake",
-          "album": "Pink Moon",
+          "title": "Silver Moon",
+          "artist": "Elias Grey",
+          "album": "Silver Moon",
           "year": null,
           "cover": false,
           "duration": 126.786
@@ -804,9 +804,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Pink Moon",
-          "artist": "Nick Drake",
-          "album": "Il Disco del Mese: Il grande pop inglese",
+          "title": "Silver Moon",
+          "artist": "Elias Grey",
+          "album": "其他专辑 10",
           "year": "1997",
           "cover": null,
           "duration": 125.026
@@ -820,9 +820,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Pink Moon",
-          "artist": "Nick Drake",
-          "album": "A Treasury",
+          "title": "Silver Moon",
+          "artist": "Elias Grey",
+          "album": "A Collection",
           "year": "1972",
           "cover": true,
           "duration": 123.84
@@ -833,9 +833,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Jeff Buckley",
-      "title": "Lover, You Should've Come Over",
-      "album": "Grace",
+      "artist": "Noah Blake",
+      "title": "Darling, You Should've Come Home",
+      "album": "Mercy",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -844,9 +844,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Lover, You Should've Come Over",
-          "artist": "Jeff Buckley",
-          "album": "Grace",
+          "title": "Darling, You Should've Come Home",
+          "artist": "Noah Blake",
+          "album": "Mercy",
           "year": null,
           "cover": false,
           "duration": 403.6
@@ -860,9 +860,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Lover, You Should’ve Come Over",
-          "artist": "Jeff Buckley",
-          "album": "Live at Sin-É",
+          "title": "Darling, You Should’ve Come Home",
+          "artist": "Noah Blake",
+          "album": "Live at the Corner",
           "year": "2008",
           "cover": null,
           "duration": 565.866
@@ -876,9 +876,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Lover, You Should've Come Over",
-          "artist": "Jeff Buckley",
-          "album": "Grace",
+          "title": "Darling, You Should've Come Home",
+          "artist": "Noah Blake",
+          "album": "Mercy",
           "year": "1994",
           "cover": true,
           "duration": 404.213
@@ -889,9 +889,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Slowdive",
-      "title": "Alison",
-      "album": "Souvlaki",
+      "artist": "Softwave",
+      "title": "Eleanor",
+      "album": "Summer Haze",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -900,9 +900,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Alison",
-          "artist": "Slowdive",
-          "album": "Souvlaki",
+          "title": "Eleanor",
+          "artist": "Softwave",
+          "album": "Summer Haze",
           "year": null,
           "cover": false,
           "duration": 231.893
@@ -925,9 +925,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Alison",
-          "artist": "Slowdive",
-          "album": "Souvlaki",
+          "title": "Eleanor",
+          "artist": "Softwave",
+          "album": "Summer Haze",
           "year": "1993",
           "cover": true,
           "duration": 230.987
@@ -938,9 +938,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Broadcast",
-      "title": "Come On Let's Go",
-      "album": "Tender Buttons",
+      "artist": "Signalbox",
+      "title": "Come On, Let's Run",
+      "album": "Soft Keys",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -949,9 +949,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Come On Let's Go",
-          "artist": "Broadcast",
-          "album": "The Noise Made by People",
+          "title": "Come On, Let's Run",
+          "artist": "Signalbox",
+          "album": "The Sound Made by Machines",
           "year": null,
           "cover": false,
           "duration": 197.106
@@ -965,9 +965,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Come On Let's Go",
-          "artist": "Broadcast",
-          "album": "The Black Sessions: Session No. 162",
+          "title": "Come On, Let's Run",
+          "artist": "Signalbox",
+          "album": "The Late Sessions: Session No. 162",
           "year": "2006",
           "cover": null,
           "duration": 189
@@ -981,9 +981,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Come On Let's Go",
-          "artist": "Broadcast",
-          "album": "Come On Let's Go - EP",
+          "title": "Come On, Let's Run",
+          "artist": "Signalbox",
+          "album": "Come On, Let's Run - EP",
           "year": "2000",
           "cover": true,
           "duration": 197.213
@@ -994,9 +994,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Aphex Twin",
-      "title": "Xtal",
-      "album": "Selected Ambient Works 85-92",
+      "artist": "Zero Twin",
+      "title": "Quartz",
+      "album": "Selected Ambient Works 86-93",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -1005,9 +1005,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Xtal",
-          "artist": "Aphex Twin",
-          "album": "Selected Ambient Works 85â€“92",
+          "title": "Quartz",
+          "artist": "Zero Twin",
+          "album": "Selected Ambient Works 86â€“93",
           "year": null,
           "cover": false,
           "duration": 294
@@ -1021,9 +1021,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Xtal",
-          "artist": "Aphex Twin",
-          "album": "At the Controls",
+          "title": "Quartz",
+          "artist": "Zero Twin",
+          "album": "其他专辑 11",
           "year": "2006",
           "cover": null,
           "duration": 280
@@ -1037,9 +1037,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Xtal",
-          "artist": "Aphex Twin",
-          "album": "Selected Ambient Works 85-92",
+          "title": "Quartz",
+          "artist": "Zero Twin",
+          "album": "Selected Ambient Works 86-93",
           "year": "1992",
           "cover": true,
           "duration": 293.752
@@ -1050,9 +1050,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Boards of Canada",
-      "title": "Roygbiv",
-      "album": "Music Has the Right to Children",
+      "artist": "Boards of Norway",
+      "title": "Spectrum",
+      "album": "Music Has a Right to Play",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -1061,9 +1061,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Roygbiv",
-          "artist": "Boards of Canada",
-          "album": "Music Has the Right to Children",
+          "title": "Spectrum",
+          "artist": "Boards of Norway",
+          "album": "Music Has a Right to Play",
           "year": null,
           "cover": false,
           "duration": 151.36
@@ -1077,9 +1077,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Roygbiv",
-          "artist": "Boards of Canada",
-          "album": "100 Chillout Classics: The Ultimate Chillout Collection",
+          "title": "Spectrum",
+          "artist": "Boards of Norway",
+          "album": "其他专辑 12",
           "year": "2010",
           "cover": null,
           "duration": 135
@@ -1093,9 +1093,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Roygbiv",
-          "artist": "Boards of Canada",
-          "album": "Music Has the Right to Children",
+          "title": "Spectrum",
+          "artist": "Boards of Norway",
+          "album": "Music Has a Right to Play",
           "year": "1998",
           "cover": true,
           "duration": 151.52
@@ -1106,9 +1106,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Mulatu Astatke",
-      "title": "Yegelle Tezeta",
-      "album": "Ethiopiques 4",
+      "artist": "Selam Bekele",
+      "title": "Mela Tezeta",
+      "album": "Afro Sessions 4",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -1117,9 +1117,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Yegelle Tezeta",
-          "artist": "Mulatu Astatke",
-          "album": "Timeless Mulatu Astatke",
+          "title": "Mela Tezeta",
+          "artist": "Selam Bekele",
+          "album": "Timeless Selam Bekele",
           "year": null,
           "cover": false,
           "duration": 324.093
@@ -1133,9 +1133,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Yegelle Tezeta",
-          "artist": "Mulatu Astatke",
-          "album": "Keep It Unreal New Years' Eve Mix 2007/2008",
+          "title": "Mela Tezeta",
+          "artist": "Selam Bekele",
+          "album": "其他专辑 13",
           "year": "2007",
           "cover": null,
           "duration": 238.68
@@ -1149,9 +1149,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Yègellé Tezeta",
-          "artist": "Mulatu Astatke",
-          "album": "Afrobeat Experience, Vol.1",
+          "title": "Mèla Tezeta",
+          "artist": "Selam Bekele",
+          "album": "Afrobeat Sessions, Vol.1",
           "year": "2022",
           "cover": true,
           "duration": 193.489
@@ -1162,9 +1162,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Vashti Bunyan",
-      "title": "Diamond Day",
-      "album": "Just Another Diamond Day",
+      "artist": "Willa Hart",
+      "title": "Crystal Day",
+      "album": "Just Another Crystal Day",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -1173,9 +1173,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Diamond Day",
-          "artist": "Vashti Bunyan",
-          "album": "Just Another Diamond Day",
+          "title": "Crystal Day",
+          "artist": "Willa Hart",
+          "album": "Just Another Crystal Day",
           "year": null,
           "cover": false,
           "duration": 107.106
@@ -1189,9 +1189,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Diamond Day",
-          "artist": "Vashti Bunyan",
-          "album": "In the Magic Garden of Peppermint Store",
+          "title": "Crystal Day",
+          "artist": "Willa Hart",
+          "album": "其他专辑 14",
           "year": "2008",
           "cover": null,
           "duration": 107.106
@@ -1205,9 +1205,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Diamond Day",
-          "artist": "Vashti Bunyan",
-          "album": "Just Another Diamond Day",
+          "title": "Crystal Day",
+          "artist": "Willa Hart",
+          "album": "Just Another Crystal Day",
           "year": "1970",
           "cover": true,
           "duration": 107.107
@@ -1218,9 +1218,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Sibylle Baier",
-      "title": "Tonight",
-      "album": "Colour Green",
+      "artist": "Hanna Vogt",
+      "title": "This Evening",
+      "album": "Colour Jade",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -1229,9 +1229,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Tonight",
-          "artist": "Sibylle Baier",
-          "album": "Colour Green",
+          "title": "This Evening",
+          "artist": "Hanna Vogt",
+          "album": "Colour Jade",
           "year": null,
           "cover": false,
           "duration": 146.626
@@ -1245,9 +1245,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Tonight",
-          "artist": "Sibylle Baier",
-          "album": "The Other Side of Summer",
+          "title": "This Evening",
+          "artist": "Hanna Vogt",
+          "album": "其他专辑 15",
           "year": "2010",
           "cover": null,
           "duration": 146.626
@@ -1261,9 +1261,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Tonight",
-          "artist": "Sibylle Baier",
-          "album": "Colour Green",
+          "title": "This Evening",
+          "artist": "Hanna Vogt",
+          "album": "Colour Jade",
           "year": "2006",
           "cover": true,
           "duration": 146.627
@@ -1274,9 +1274,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Arthur Russell",
-      "title": "This Is How We Walk on the Moon",
-      "album": "Another Thought",
+      "artist": "Martin Flynn",
+      "title": "This Is How We Dance in the Dark",
+      "album": "Another Dream",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -1285,9 +1285,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "This Is How We Walk on the Moon",
-          "artist": "Arthur Russell",
-          "album": "Another Thought",
+          "title": "This Is How We Dance in the Dark",
+          "artist": "Martin Flynn",
+          "album": "Another Dream",
           "year": null,
           "cover": false,
           "duration": 283
@@ -1301,9 +1301,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "This Is How We Walk on the Moon",
-          "artist": "Arthur Russell",
-          "album": "Sleepwalk: A Selection by Optimo (Espacio)",
+          "title": "This Is How We Dance in the Dark",
+          "artist": "Martin Flynn",
+          "album": "其他专辑 16",
           "year": "2008",
           "cover": null,
           "duration": 283
@@ -1317,9 +1317,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "This Is How We Walk On the Moon",
-          "artist": "Arthur Russell",
-          "album": "Another Thought",
+          "title": "This Is How We Dance In the Dark",
+          "artist": "Martin Flynn",
+          "album": "Another Dream",
           "year": "1993",
           "cover": true,
           "duration": 283
@@ -1330,9 +1330,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Cocteau Twins",
-      "title": "Cherry-Coloured Funk",
-      "album": "Heaven or Las Vegas",
+      "artist": "Velvet Twins",
+      "title": "Crimson-Coloured Funk",
+      "album": "Heaven or Paradise",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -1341,9 +1341,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Cherry-Coloured Funk",
-          "artist": "Cocteau Twins",
-          "album": "Heaven or Las Vegas",
+          "title": "Crimson-Coloured Funk",
+          "artist": "Velvet Twins",
+          "album": "Heaven or Paradise",
           "year": null,
           "cover": false,
           "duration": 192.6
@@ -1357,9 +1357,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Cherry-Coloured Funk",
-          "artist": "Cocteau Twins",
-          "album": "CreamCollect: Balearic",
+          "title": "Crimson-Coloured Funk",
+          "artist": "Velvet Twins",
+          "album": "其他专辑 17",
           "year": "2002",
           "cover": null,
           "duration": 341
@@ -1373,9 +1373,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Cherry-Coloured Funk",
-          "artist": "Cocteau Twins",
-          "album": "Heaven Or Las Vegas (Remastered)",
+          "title": "Crimson-Coloured Funk",
+          "artist": "Velvet Twins",
+          "album": "Heaven Or Paradise (Remastered)",
           "year": "1990",
           "cover": true,
           "duration": 192.467
@@ -1386,9 +1386,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Fela Kuti",
-      "title": "Zombie",
-      "album": "Zombie",
+      "artist": "Kofi Adeyemi",
+      "title": "Marionette",
+      "album": "Marionette",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -1397,9 +1397,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Zombie",
-          "artist": "Fela Kuti",
-          "album": "The Best of Fela Kuti: The Black President",
+          "title": "Marionette",
+          "artist": "Kofi Adeyemi",
+          "album": "The Best of Kofi Adeyemi: The Black President",
           "year": null,
           "cover": false,
           "duration": 745.64
@@ -1413,9 +1413,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Zombie",
-          "artist": "Fela Kuti",
-          "album": "20th Century Masters: The Best of Africa",
+          "title": "Marionette",
+          "artist": "Kofi Adeyemi",
+          "album": "Classic Masters: The Best of Africa",
           "year": "2005",
           "cover": null,
           "duration": null
@@ -1429,9 +1429,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Zombie",
-          "artist": "Fela Kuti",
-          "album": "Zombie",
+          "title": "Marionette",
+          "artist": "Kofi Adeyemi",
+          "album": "Marionette",
           "year": "1976",
           "cover": true,
           "duration": 745.653
@@ -1442,9 +1442,9 @@
     {
       "lang": "intl",
       "pop": "obscure",
-      "artist": "Emahoy Tsegue-Maryam Guebrou",
-      "title": "Homesickness",
-      "album": "Ethiopiques 21",
+      "artist": "Tigist Alemayehu",
+      "title": "Longing",
+      "album": "Afro Sessions 21",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -1462,9 +1462,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Homesickness",
-          "artist": "Emahoy Tsegué-Maryam Guèbrou",
-          "album": "Early Hours",
+          "title": "Longing",
+          "artist": "Tigist Alemayehu",
+          "album": "其他专辑 18",
           "year": "2022",
           "cover": null,
           "duration": 233
@@ -1478,9 +1478,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Homesickness",
-          "artist": "Emahoy Tsege Mariam Gebru",
-          "album": "Emahoy Tsege Mariam Gebru",
+          "title": "Longing",
+          "artist": "Tigist Alemayehu",
+          "album": "Tigist Alemayehu",
           "year": "1963",
           "cover": true,
           "duration": 231.655
@@ -1491,9 +1491,9 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "周杰伦",
-      "title": "晴天",
-      "album": "叶惠美",
+      "artist": "顾云舟",
+      "title": "晚风",
+      "album": "旧时光",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -1511,9 +1511,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "晴天",
-          "artist": "周杰倫",
-          "album": "Yeh, Hwei-Mei",
+          "title": "晚风",
+          "artist": "顧雲舟",
+          "album": "Old Days (Romanized)",
           "year": "2003",
           "cover": null,
           "duration": 269.746
@@ -1527,9 +1527,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "屋頂",
-          "artist": "Landy Wen & Jay Chou",
-          "album": "愛回溫 新歌+精選",
+          "title": "屋簷",
+          "artist": "Xu Qinglan & Gu Yunzhou",
+          "album": "其他专辑 19",
           "year": "2001",
           "cover": true,
           "duration": 319.04
@@ -1540,9 +1540,9 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "周杰伦",
-      "title": "七里香",
-      "album": "七里香",
+      "artist": "顾云舟",
+      "title": "九月桂",
+      "album": "九月桂",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -1560,9 +1560,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "七里香",
-          "artist": "周杰倫",
-          "album": "七里香",
+          "title": "九月桂",
+          "artist": "顧雲舟",
+          "album": "九月桂",
           "year": "2008",
           "cover": null,
           "duration": 303
@@ -1576,9 +1576,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "七里香 (女声版)",
-          "artist": "吉拉朵",
-          "album": "七里香 (女声版) - Single",
+          "title": "九月桂 (女声版)",
+          "artist": "奇拉朵",
+          "album": "九月桂 (女声版) - Single",
           "year": "2022",
           "cover": true,
           "duration": 261.847
@@ -1589,9 +1589,9 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "陈奕迅",
-      "title": "十年",
-      "album": "黑白灰",
+      "artist": "陈北屿",
+      "title": "多年",
+      "album": "黑白间",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -1609,9 +1609,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "十年",
-          "artist": "陳奕迅",
-          "album": "80后的青春回忆",
+          "title": "多年",
+          "artist": "陳北嶼",
+          "album": "旧日青春回忆",
           "year": null,
           "cover": null,
           "duration": 206
@@ -1625,9 +1625,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "十年",
-          "artist": "Eason Chan",
-          "album": "你的陳奕迅國語精選",
+          "title": "多年",
+          "artist": "Chen Beiyu",
+          "album": "你的陳北嶼國語精選",
           "year": "2003",
           "cover": true,
           "duration": 205.424
@@ -1638,9 +1638,9 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "陈奕迅",
-      "title": "浮夸",
-      "album": "U87",
+      "artist": "陈北屿",
+      "title": "喧哗",
+      "album": "U88",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -1658,9 +1658,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "浮誇",
-          "artist": "陳奕迅",
-          "album": "紅館40系列 - DUO 陳奕迅2010演唱會 3CD",
+          "title": "喧嘩",
+          "artist": "陳北嶼",
+          "album": "紅館40系列 - DUO 陳北嶼2010演唱會 3CD",
           "year": "2023",
           "cover": null,
           "duration": 275
@@ -1674,9 +1674,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "浮誇",
-          "artist": "Eason Chan",
-          "album": "U 87",
+          "title": "喧嘩",
+          "artist": "Chen Beiyu",
+          "album": "U 88",
           "year": "2005",
           "cover": true,
           "duration": 283.52
@@ -1687,9 +1687,9 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "五月天",
-      "title": "突然好想你",
-      "album": "后青春期的诗",
+      "artist": "极光乐队",
+      "title": "忽然想起你",
+      "album": "远方的诗",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -1698,9 +1698,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "突然好想你",
-          "artist": "五月天",
-          "album": "後青春期的詩",
+          "title": "忽然想起你",
+          "artist": "极光乐队",
+          "album": "遠方的詩",
           "year": null,
           "cover": false,
           "duration": 266
@@ -1714,9 +1714,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "突然好想你",
-          "artist": "五月天",
-          "album": "「創造」小巨蛋DNA LIVE！！演唱會影音全紀錄",
+          "title": "忽然想起你",
+          "artist": "极光乐队",
+          "album": "其他专辑 20",
           "year": "2009",
           "cover": null,
           "duration": 268
@@ -1730,9 +1730,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "突然好想你",
-          "artist": "Mayday",
-          "album": "後 青春期的詩",
+          "title": "忽然想起你",
+          "artist": "Aurora Band",
+          "album": "遠方的詩",
           "year": "2008",
           "cover": true,
           "duration": 265.867
@@ -1743,9 +1743,9 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "王菲",
-      "title": "红豆",
-      "album": "唱游",
+      "artist": "苏晚晴",
+      "title": "南国",
+      "album": "漫游",
       "class": "unchanged-both-miss",
       "tadb": {
         "source": "theaudiodb",
@@ -1772,9 +1772,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "紅豆",
-          "artist": "Faye Wong",
-          "album": "唱遊",
+          "title": "南國",
+          "artist": "Su Wanqing",
+          "album": "漫遊",
           "year": "1998",
           "cover": true,
           "duration": 256.027
@@ -1785,9 +1785,9 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "李荣浩",
-      "title": "模特",
-      "album": "模特",
+      "artist": "程野",
+      "title": "橱窗",
+      "album": "橱窗",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -1805,9 +1805,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "模特",
-          "artist": "李荣浩",
-          "album": "模特",
+          "title": "橱窗",
+          "artist": "程野",
+          "album": "橱窗",
           "year": "2013",
           "cover": null,
           "duration": 307
@@ -1821,9 +1821,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Model",
-          "artist": "Li Ronghao",
-          "album": "Model",
+          "title": "Window Display",
+          "artist": "Cheng Ye",
+          "album": "Window Display",
           "year": "2013",
           "cover": true,
           "duration": 306.24
@@ -1834,8 +1834,8 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "毛不易",
-      "title": "消愁",
+      "artist": "白川",
+      "title": "解忧",
       "album": null,
       "class": "unchanged-both-ok",
       "tadb": {
@@ -1845,9 +1845,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "消愁",
-          "artist": "毛不易",
-          "album": "平凡的一天",
+          "title": "解忧",
+          "artist": "白川",
+          "album": "简单的一天",
           "year": null,
           "cover": false,
           "duration": 261
@@ -1861,9 +1861,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "消愁",
-          "artist": "毛不易",
-          "album": "平凡的一天",
+          "title": "解忧",
+          "artist": "白川",
+          "album": "简单的一天",
           "year": "2018",
           "cover": null,
           "duration": 261.346
@@ -1877,9 +1877,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "消愁",
-          "artist": "Mao Bu Yi",
-          "album": "平凡的一天",
+          "title": "解忧",
+          "artist": "Bai Chuan",
+          "album": "简单的一天",
           "year": "2018",
           "cover": true,
           "duration": 261.347
@@ -1890,9 +1890,9 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "薛之谦",
-      "title": "演员",
-      "album": "绅士",
+      "artist": "沈亦",
+      "title": "观众",
+      "album": "旅客",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -1901,9 +1901,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "演员",
-          "artist": "薛之谦",
-          "album": "初学者",
+          "title": "观众",
+          "artist": "沈亦",
+          "album": "启程",
           "year": null,
           "cover": false,
           "duration": 0
@@ -1917,9 +1917,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "演员",
-          "artist": "薛之谦",
-          "album": "初學者 Beginner",
+          "title": "观众",
+          "artist": "沈亦",
+          "album": "啟程 Beginner",
           "year": null,
           "cover": null,
           "duration": 262
@@ -1933,9 +1933,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "演员",
-          "artist": "Joker Xue",
-          "album": "绅士 - Single",
+          "title": "观众",
+          "artist": "Shen Yi",
+          "album": "旅客 - Single",
           "year": "2015",
           "cover": true,
           "duration": 261.25
@@ -1946,9 +1946,9 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "张学友",
-      "title": "吻别",
-      "album": "吻别",
+      "artist": "秦岳",
+      "title": "挥别",
+      "album": "挥别",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -1966,9 +1966,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "吻別",
-          "artist": "張學友",
-          "album": "張學友1/2世紀演唱會",
+          "title": "揮別",
+          "artist": "秦岳",
+          "album": "秦岳1/2世紀演唱會",
           "year": "2013",
           "cover": null,
           "duration": 252.826
@@ -1982,9 +1982,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "吻別",
-          "artist": "Jacky Cheung",
-          "album": "吻別",
+          "title": "揮別",
+          "artist": "Qin Yue",
+          "album": "揮別",
           "year": "1993",
           "cover": true,
           "duration": 302.093
@@ -1995,9 +1995,9 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "刘若英",
-      "title": "后来",
-      "album": "我等你",
+      "artist": "苏念",
+      "title": "往后",
+      "album": "等你回来",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -2015,9 +2015,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "後來",
-          "artist": "劉若英",
-          "album": "Rock Records 30th Anniversary Collection (7CD)",
+          "title": "往後",
+          "artist": "蘇念",
+          "album": "其他专辑 21",
           "year": "2010",
           "cover": null,
           "duration": null
@@ -2031,9 +2031,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "後來",
-          "artist": "Rene Liu",
-          "album": "滾石香港黃金十年 - 劉若英精選",
+          "title": "往後",
+          "artist": "Su Nian",
+          "album": "滾石香港黃金多年 - 蘇念精選",
           "year": "2000",
           "cover": true,
           "duration": 339.28
@@ -2044,9 +2044,9 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "林俊杰",
-      "title": "江南",
-      "album": "第二天堂",
+      "artist": "江辰",
+      "title": "水乡",
+      "album": "第二个梦",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -2064,9 +2064,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "江南",
-          "artist": "林俊傑",
-          "album": "2006就是俊傑世界巡迴演唱會",
+          "title": "水乡",
+          "artist": "江辰",
+          "album": "其他专辑 22",
           "year": "2006",
           "cover": null,
           "duration": null
@@ -2080,9 +2080,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "江南",
-          "artist": "JJ Lin",
-          "album": "第二天堂(江南)",
+          "title": "水乡",
+          "artist": "Jiang Chen",
+          "album": "第二个梦(水乡)",
           "year": "2004",
           "cover": true,
           "duration": 267.947
@@ -2093,8 +2093,8 @@
     {
       "lang": "zh",
       "pop": "common",
-      "artist": "G.E.M. 邓紫棋",
-      "title": "光年之外",
+      "artist": "E.M.A. 林歌",
+      "title": "星河之外",
       "album": null,
       "class": "unchanged-both-miss",
       "tadb": {
@@ -2122,9 +2122,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Light Years Away (Theme from Movie \"Passengers\")",
-          "artist": "G.E.M.",
-          "album": "Light Years Away (\"Passengers\" Movie Theme Song) - Single",
+          "title": "Beyond the Stars (Theme from Movie \"Passengers\")",
+          "artist": "E.M.A.",
+          "album": "Beyond the Stars (\"Passengers\" Movie Theme Song) - Single",
           "year": "2016",
           "cover": true,
           "duration": 235.505
@@ -2135,9 +2135,9 @@
     {
       "lang": "zh",
       "pop": "obscure",
-      "artist": "陈粒",
-      "title": "小半",
-      "album": "小梦大半",
+      "artist": "叶青",
+      "title": "半个",
+      "album": "半梦半醒",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -2155,9 +2155,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "小半",
-          "artist": "陈粒",
-          "album": "小夢大半 (Reams of Dream)",
+          "title": "半个",
+          "artist": "叶青",
+          "album": "半夢半醒 (Reams of Dream)",
           "year": "2016",
           "cover": null,
           "duration": 297.24
@@ -2171,9 +2171,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "小半",
-          "artist": "Chen Li",
-          "album": "小梦大半",
+          "title": "半个",
+          "artist": "Ye Qing",
+          "album": "半梦半醒",
           "year": "2016",
           "cover": true,
           "duration": 297.24
@@ -2184,9 +2184,9 @@
     {
       "lang": "zh",
       "pop": "obscure",
-      "artist": "万能青年旅店",
-      "title": "杀死那个石家庄人",
-      "album": "万能青年旅店",
+      "artist": "北方旅店",
+      "title": "告别那座北方小城",
+      "album": "北方旅店",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -2204,9 +2204,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "杀死那个石家庄人",
-          "artist": "万能青年旅店",
-          "album": "万能青年旅店",
+          "title": "告别那座北方小城",
+          "artist": "北方旅店",
+          "album": "北方旅店",
           "year": "2022",
           "cover": null,
           "duration": 344.253
@@ -2220,9 +2220,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "杀死那个石家庄人",
-          "artist": "Omnipotent Youth Society",
-          "album": "万能青年旅店",
+          "title": "告别那座北方小城",
+          "artist": "Northern Inn",
+          "album": "北方旅店",
           "year": "2010",
           "cover": true,
           "duration": 344.253
@@ -2233,9 +2233,9 @@
     {
       "lang": "zh",
       "pop": "obscure",
-      "artist": "草东没有派对",
-      "title": "大风吹",
-      "album": "丑奴儿",
+      "artist": "海边没有派对",
+      "title": "海风吹",
+      "album": "小人物",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -2253,9 +2253,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "大風吹",
-          "artist": "草東沒有派對",
-          "album": "The Servile",
+          "title": "海風吹",
+          "artist": "海邊沒有派對",
+          "album": "其他专辑 23",
           "year": "2016",
           "cover": null,
           "duration": 236
@@ -2269,9 +2269,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Simon Says",
-          "artist": "No Party for Cao Dong",
-          "album": "The Servile",
+          "title": "Say It Twice",
+          "artist": "No Party by the Sea",
+          "album": "其他专辑 23",
           "year": "2016",
           "cover": true,
           "duration": 236.08
@@ -2282,9 +2282,9 @@
     {
       "lang": "zh",
       "pop": "obscure",
-      "artist": "落日飞车",
-      "title": "My Jinji",
-      "album": "Bossa Nova",
+      "artist": "落日飞行",
+      "title": "My Lullaby",
+      "album": "Bossa Blue",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -2302,9 +2302,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "My Jinji",
-          "artist": "落日飛車",
-          "album": "Jinji Kikko",
+          "title": "My Lullaby",
+          "artist": "落日飛行",
+          "album": "Kumquat Island",
           "year": "2016",
           "cover": null,
           "duration": 400.56
@@ -2318,9 +2318,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "My Jinji",
-          "artist": "Sunset Rollercoaster",
-          "album": "JINJI KIKKO - Single",
+          "title": "My Lullaby",
+          "artist": "Sunset Glider",
+          "album": "KUMQUAT ISLAND - Single",
           "year": "2016",
           "cover": true,
           "duration": 400.56
@@ -2331,9 +2331,9 @@
     {
       "lang": "zh",
       "pop": "obscure",
-      "artist": "deca joins",
-      "title": "海浪",
-      "album": "Cassiopeia",
+      "artist": "deca stays",
+      "title": "潮汐",
+      "album": "Andromeda",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -2351,9 +2351,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "海浪",
-          "artist": "deca joins",
-          "album": "Go Slow (LP Version)",
+          "title": "潮汐",
+          "artist": "deca stays",
+          "album": "其他专辑 24",
           "year": "2019",
           "cover": null,
           "duration": 322.333
@@ -2367,9 +2367,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Wave",
-          "artist": "deca joins",
-          "album": "Go Slow - EP",
+          "title": "Tides",
+          "artist": "deca stays",
+          "album": "其他专辑 25",
           "year": "2018",
           "cover": true,
           "duration": 322.333
@@ -2380,9 +2380,9 @@
     {
       "lang": "zh",
       "pop": "obscure",
-      "artist": "椅子乐团",
-      "title": "Rollin' On",
-      "album": "Lovely Sunday",
+      "artist": "木椅乐团",
+      "title": "Moving On",
+      "album": "Lovely Morning",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -2400,9 +2400,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Rollin’ On",
-          "artist": "椅子樂團",
-          "album": "Audiotree Live",
+          "title": "Moving On",
+          "artist": "木椅樂團",
+          "album": "其他专辑 26",
           "year": "2020",
           "cover": null,
           "duration": 232.232
@@ -2416,9 +2416,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Rollin' On",
-          "artist": "The Chairs",
-          "album": "LOVELY SUNDAY",
+          "title": "Moving On",
+          "artist": "The Stools",
+          "album": "LOVELY MORNING",
           "year": "2018",
           "cover": true,
           "duration": 234.6
@@ -2429,8 +2429,8 @@
     {
       "lang": "zh",
       "pop": "obscure",
-      "artist": "房东的猫",
-      "title": "云烟成雨",
+      "artist": "窗台的猫",
+      "title": "云散成霞",
       "album": null,
       "class": "unchanged-both-ok",
       "tadb": {
@@ -2440,9 +2440,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "云烟成雨",
-          "artist": "房东的猫",
-          "album": "云烟成雨",
+          "title": "云散成霞",
+          "artist": "窗台的猫",
+          "album": "云散成霞",
           "year": null,
           "cover": false,
           "duration": 240
@@ -2456,9 +2456,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "云烟成雨",
-          "artist": "房东的猫",
-          "album": "云烟成雨",
+          "title": "云散成霞",
+          "artist": "窗台的猫",
+          "album": "云散成霞",
           "year": "2017",
           "cover": null,
           "duration": 240
@@ -2472,9 +2472,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "云烟成雨",
-          "artist": "The Landlord's Cats",
-          "album": "云烟成雨 - Single",
+          "title": "云散成霞",
+          "artist": "The Window Cats",
+          "album": "云散成霞 - Single",
           "year": "2017",
           "cover": true,
           "duration": 240.791
@@ -2485,9 +2485,9 @@
     {
       "lang": "zh",
       "pop": "obscure",
-      "artist": "郭顶",
-      "title": "水星记",
-      "album": "飞行器的执行周期",
+      "artist": "陆野",
+      "title": "金星记",
+      "album": "飞行器的休眠周期",
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
@@ -2496,9 +2496,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "水星记",
-          "artist": "郭顶",
-          "album": "飞行器的执行周期",
+          "title": "金星记",
+          "artist": "陆野",
+          "album": "飞行器的休眠周期",
           "year": null,
           "cover": false,
           "duration": 325.266
@@ -2512,9 +2512,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "水星记",
-          "artist": "郭顶",
-          "album": "飛行器的執行週期",
+          "title": "金星记",
+          "artist": "陆野",
+          "album": "飛行器的休眠週期",
           "year": "2016",
           "cover": null,
           "duration": 325
@@ -2528,9 +2528,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "水星记 (Live)",
-          "artist": "陈明",
-          "album": "蒙面唱将猜猜猜第二季 第10期",
+          "title": "金星记 (Live)",
+          "artist": "陈晨",
+          "album": "其他专辑 27",
           "year": "2017",
           "cover": true,
           "duration": 220.859
@@ -2541,9 +2541,9 @@
     {
       "lang": "zh",
       "pop": "obscure",
-      "artist": "李志",
-      "title": "关于郑州的记忆",
-      "album": "你好，郑州",
+      "artist": "何川",
+      "title": "关于南方小城的记忆",
+      "album": "你好，小城",
       "class": "unchanged-both-miss",
       "tadb": {
         "source": "theaudiodb",
@@ -2570,9 +2570,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "關於鄭州的記憶 (2016不插電版)",
-          "artist": "Li Zhi",
-          "album": "李志北京不插電現場",
+          "title": "關於南方小城的記憶 (2016不插電版)",
+          "artist": "He Chuan",
+          "album": "何川北京不插電現場",
           "year": "2016",
           "cover": true,
           "duration": 287.349
@@ -2583,9 +2583,9 @@
     {
       "lang": "zh",
       "pop": "obscure",
-      "artist": "宋冬野",
-      "title": "董小姐",
-      "album": "安和桥北",
+      "artist": "陆远",
+      "title": "林小姐",
+      "album": "梧桐街北",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -2603,9 +2603,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "董小姐",
-          "artist": "宋冬野",
-          "album": "安河桥",
+          "title": "林小姐",
+          "artist": "陆远",
+          "album": "梧桐街南",
           "year": null,
           "cover": null,
           "duration": 310.213
@@ -2619,9 +2619,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "Miss Dong",
-          "artist": "Yajing",
-          "album": "Late Sequence",
+          "title": "Miss Lin",
+          "artist": "Yaqing",
+          "album": "其他专辑 28",
           "year": "2023",
           "cover": true,
           "duration": 273.421
@@ -2632,9 +2632,9 @@
     {
       "lang": "zh",
       "pop": "obscure",
-      "artist": "刺猬",
-      "title": "火车驶向云外，梦安魂于九霄",
-      "album": "生之响往",
+      "artist": "海胆",
+      "title": "列车驶向天边，梦留在故乡",
+      "album": "生之向往",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -2652,9 +2652,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "火车驶向云外，梦安魂于九霄",
-          "artist": "刺猬",
-          "album": "生之响往",
+          "title": "列车驶向天边，梦留在故乡",
+          "artist": "海胆",
+          "album": "生之向往",
           "year": "2018",
           "cover": null,
           "duration": 325
@@ -2668,9 +2668,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "火車駛向雲外, 夢安魂於九霄",
-          "artist": "Hedgehog",
-          "album": "火車駛向雲外, 夢安魂於九霄 - Single",
+          "title": "列車駛向天邊, 夢留在故鄉",
+          "artist": "Sea Urchin",
+          "album": "列車駛向天邊, 夢留在故鄉 - Single",
           "year": "2018",
           "cover": true,
           "duration": 326.415
@@ -2681,9 +2681,9 @@
     {
       "lang": "zh",
       "pop": "obscure",
-      "artist": "声音玩具",
-      "title": "爱是昂贵的",
-      "album": "爱是昂贵的",
+      "artist": "声音积木",
+      "title": "爱是奢侈的",
+      "album": "爱是奢侈的",
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
@@ -2701,9 +2701,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "爱是昂贵的",
-          "artist": "声音玩具",
-          "album": "劳动之余",
+          "title": "爱是奢侈的",
+          "artist": "声音积木",
+          "album": "闲暇之余",
           "year": "2021",
           "cover": null,
           "duration": 398
@@ -2717,9 +2717,9 @@
         "err": null,
         "any": true,
         "cand": {
-          "title": "爱是昂贵的",
-          "artist": "Soundtoy",
-          "album": "劳动之余",
+          "title": "爱是奢侈的",
+          "artist": "Soundblocks",
+          "album": "闲暇之余",
           "year": "2021",
           "cover": true,
           "duration": 398

@@ -55,8 +55,8 @@
   "expected": {
     "release_mbid": "…",
     "source": "musicbrainz",
-    "album": "叶惠美",
-    "album_artist": "周杰伦",
+    "album": "旧时光",
+    "album_artist": "顾云舟",
     "year": [2003],
     "tracks": [
       {
@@ -64,9 +64,9 @@
         "duration_ms": 342000,
         "recording_mbid": "…",
         "accept": {
-          "title": ["以父之名"],
-          "artist": ["周杰伦"],
-          "album": ["叶惠美"],
+          "title": ["长夜将明"],
+          "artist": ["顾云舟"],
+          "album": ["旧时光"],
           "track": [1],
           "year": [2003]
         }

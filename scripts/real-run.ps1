@@ -1,6 +1,6 @@
 # 真实库试跑：只读扫描 + 限量刮削 + 报告
 # 用法：
-#   .\scripts\real-run.ps1 -Music "\\192.168.3.10\usbshare1\backup-20261121\music" -Limit 200
+#   .\scripts\real-run.ps1 -Music "<NAS_MUSIC>" -Limit 200
 # 说明：
 #   - 音乐目录只读使用，不写、不改名、不删除
 #   - 数据写在 -Data 指定的目录（默认 target/realrun）

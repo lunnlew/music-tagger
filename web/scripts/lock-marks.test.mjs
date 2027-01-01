@@ -79,7 +79,7 @@ test("库 / 目录 / 专辑作用域不在行上标（列表拿不到行归属�
   const ids = lockedTrackIds([
     lock("library", "3"),
     lock("dir", "D:/music/rock", { track_id: 4 }),
-    lock("album", "叶惠美", { track_id: 5 }),
+    lock("album", "旧时光", { track_id: 5 }),
   ]);
   assert.equal(ids.size, 0);
 });

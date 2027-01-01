@@ -143,7 +143,7 @@ assets/i18n/
 └─ 20261121/
    └─ <op_id>/
       ├─ manifest.json
-      └─ 周杰伦/叶惠美/01.flac        ← 保留原相对路径
+      └─ 顾云舟/旧时光/01.flac        ← 保留原相对路径
 ```
 
 `manifest.json`：
@@ -154,7 +154,7 @@ assets/i18n/
   "created_at": "2026-11-21T14:02:11Z",
   "reason": "duplicate_cleanup",
   "items": [
-    { "rel": "周杰伦/叶惠美/01.flac", "size": 38123456, "sha256": "…", "orig_path": "/music/…" }
+    { "rel": "顾云舟/旧时光/01.flac", "size": 38123456, "sha256": "…", "orig_path": "/music/…" }
   ]
 }
 ```

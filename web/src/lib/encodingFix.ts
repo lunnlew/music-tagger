@@ -51,7 +51,7 @@ export function rowKey(row: Pick<EncRowLike, "track_id" | "field">): string {
  * 文本里自带的冒号原样保留。
  *
  * 容忍三种输入，坏数据一律丢掉而不是编一个：
- * - 字符串（当前后端）：`"GB18030: 晴天"`；
+ * - 字符串（当前后端）：`"GB18030: 晚风"`；
  * - 对象（将来后端结构化时不用再改前端）：`{encoding, text}`；
  * - 其它（`undefined` / `null` / 数字）：整体返回空数组。
  */

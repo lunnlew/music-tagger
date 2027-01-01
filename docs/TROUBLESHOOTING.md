@@ -81,7 +81,7 @@ custom-protocol = ["tauri/custom-protocol"]
 
 | 程序放在哪 | 能不能写 AppData / Temp |
 |---|---|
-| `D:\workspace\...`（工作区、构建目录） | ❌ 被拦 |
+| `<LOCAL_WORK>\...`（工作区、构建目录） | ❌ 被拦 |
 | `C:\Users\<用户名>\Downloads` | ✅ |
 | `%LOCALAPPDATA%\Programs` | ✅ |
 | `%LOCALAPPDATA%\Music Shelf` | ✅ |
@@ -101,7 +101,7 @@ custom-protocol = ["tauri/custom-protocol"]
 
 ```bash
 cargo run -p mt-db --example probe_open -- "$env:LOCALAPPDATA/MusicShelf/music-shelf.db"
-# 同一个文件：程序在 D:\workspace 下跑 -> 打开失败
+# 同一个文件：程序在 <LOCAL_WORK> 下跑 -> 打开失败
 # 程序拷到 %LOCALAPPDATA% 下跑 -> 打开成功 -> 就是位置被拦
 ```
 

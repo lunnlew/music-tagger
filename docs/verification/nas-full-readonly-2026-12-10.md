@@ -1,7 +1,7 @@
 # NAS 全量数据功能测试报告（只读，不写音频文件）
 
 - 被测对象：`mt-server` v0.2.4，源码 HEAD `4a6f83f9`（2026-12-10 20:30），本轮**按 HEAD 重新编译**（21:17），只读模式启动
-- 数据：NAS `\\192.168.6.172\usbshare1\backup-20261121\music`（NAS 换网段后 IP 从 192.168.3.10 变为 192.168.6.172）
+- 数据：NAS `<NAS_MUSIC>`（NAS 换网段后 IP 从 <NAS_IP> 变为 <NAS_IP_NEW>）
 - 约束：**排除最终写入**——不写标签、不嵌封面、不移动/删除文件；只验证「写文件」类接口是否被 403 拦住
 - 方式：真实服务 + 全量扫描 + HTTP 接口级功能/边界/异常/并发/性能测试；结果明细见 `cases.csv`（240 条）
 - 测试时间：2026-12-10 20:40–21:40
@@ -87,7 +87,7 @@
 |---|---|
 | 首屏 500 行 | 66 ms（响应 181 KB） |
 | 深翻页 offset=60,000 | 203 ms（p50 188 ms） |
-| 搜索「周杰伦」500 行 | 55 ms |
+| 搜索「顾云舟」500 行 | 55 ms |
 | 库计数 | 1 ms（100 次 p95=1ms） |
 | 库统计 + 艺术家 Top20 | 42 ms |
 | 缺口总览（20 类） | 265 ms |
@@ -102,7 +102,7 @@
 
 ### D1【P1｜严重】搜索含常见字符直接 500（FTS5 语法错误）
 
-- **现象**：`GET /api/tracks?q=...` 对 `Don't Stop`、`AC/DC`、`Jay-Z`、`R.E.M.`、`' OR 1=1--` 等返回 **500**，消息 `fts5: syntax error near "'"` / `no such column: Z`
+- **现象**：`GET /api/tracks?q=...` 对 `Don't Wait`、`AB/CD`、`Ray-Z`、`S.E.A.`、`' OR 1=1--` 等返回 **500**，消息 `fts5: syntax error near "'"` / `no such column: Z`
 - **复现**：
   ```bash
   curl -H "Authorization: Bearer $TOK" \
@@ -121,7 +121,7 @@
   GET /api/tracks/439/cover/embedded?refresh=1
   -> 500 {"message":"读取失败: 系统找不到指定的路径。 (os error 3)"}
   ```
-  （439 是 TFBOYS 根下的 mp3，文件实际存在）
+  （439 是 NOVA Boys 根下的 mp3，文件实际存在）
 - **根因**：`crates/mt-server/src/patches.rs:150-161`，`resolve_path` 取 `library_root ... ORDER BY id LIMIT 1`，永远只用第一个根拼 `rel_path`。
 - **影响**：多根库中，除首根外的所有曲目在**补标签、指纹、封面、写盘预演、整理**上都会「文件不存在」；单根库不受影响。桌面端「库与根」明确支持多根，属于可触发的真实场景。
 - **建议**：扫描时把 `root_id`（或根的绝对前缀）落到 track 行；`resolve_path` 用该根解析，失败再按「所有根 + rel_path 存在性」兜底；并补多根单测。
@@ -241,8 +241,8 @@
 
 | 场景 | 修复前 | 修复后 |
 |---|---|---|
-| `q=Don't Stop` / `AC/DC` / `Jay-Z` / `R.E.M.` | 500 | **200**（`周杰伦` 408、`天台` 4、`Live` 234 不变） |
-| 多根库 TFBOYS 曲目封面 | 500 `os error 3` | **200 cover_front=1**；重扫后 `root_id` = 26/43/308/434 与各根一致 |
+| `q=Don't Wait` / `AB/CD` / `Ray-Z` / `S.E.A.` | 500 | **200**（`顾云舟` 408、`楼顶` 4、`Live` 234 不变） |
+| 多根库 NOVA Boys 曲目封面 | 500 `os error 3` | **200 cover_front=1**；重扫后 `root_id` = 26/43/308/434 与各根一致 |
 | 无标签 WMA 封面（434 首） | 500 | **200 `cover_front=0`** |
 | 补标签状态（811 首子集） | `done=0 / pending=811` | **`done=24 / pending=787`**（24 为 NoEmbeddedTags） |
 | `watch.interval_sec=abc` | 200 且落库 | **400**，不落库 |

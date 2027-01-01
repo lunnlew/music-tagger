@@ -24,7 +24,7 @@
    - 3b-2：`fuse_candidates` 接入多源融合 + 置信度分档（≥0.85 高置信 / ≥0.7 建议核对 / <0.5 未匹配，
      对齐 LenoMusic `tier`）。
 3. **第 4 片**：mt-eval `replay-gate` 评估/阈值校准 + 集成测试 + 文档（重设多源融合阈值）。
-   - ✅ 后半（2027-01-01，`lunnlew/eval-gate`）：融合门禁改为信任校准口径（`replay-gate --engine fusion`），
+   - ✅ 后半（2027-01-01，`impl/eval-gate`）：融合门禁改为信任校准口径（`replay-gate --engine fusion`），
      新增 `FUSION_MIN_SUPPORT` / `FUSION_MIN_WINNER_TRUST` / `FUSION_MAX_CONFLICT_MISADOPT` /
      `FUSION_MIN_TIER_AGREEMENT`，19 张融合夹具（新增 11 张 `c-calibrated-trust.jsonl`），
      train 15/15 全对、危险误配 0、冲突误采纳率 0.000、高置信档一致率 1.000；集成测试

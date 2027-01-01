@@ -94,7 +94,7 @@ function recorder({ confirm = true, written = 1 } = {}) {
 const input = (ids) => ({
   ids,
   title: "写入文件",
-  body: "把「晴天」的标签写进音频文件？会改动音频文件；写盘前会先留快照，可回退。",
+  body: "把「晚风」的标签写进音频文件？会改动音频文件；写盘前会先留快照，可回退。",
   okText: "写入文件",
 });
 

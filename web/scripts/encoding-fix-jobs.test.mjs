@@ -15,7 +15,7 @@ const repairRow = {
   track_id: 1,
   field: "title",
   current: "ÇçÌì",
-  proposed: "晴天",
+  proposed: "晚风",
   status: "repair",
   candidates: [],
 };
@@ -33,12 +33,12 @@ const ambiguousRow = {
 };
 
 test("接口的 `编码: 文本` 拆成结构化候选（只切第一处冒号）", () => {
-  assert.deepEqual(mod.parseCandidates(["GB18030: 晴天", "BIG5: 晴天"]), [
-    { encoding: "GB18030", text: "晴天" },
-    { encoding: "BIG5", text: "晴天" },
+  assert.deepEqual(mod.parseCandidates(["GB18030: 晚风", "BIG5: 晚风"]), [
+    { encoding: "GB18030", text: "晚风" },
+    { encoding: "BIG5", text: "晚风" },
   ]);
-  assert.deepEqual(mod.parseCandidates(["GB18030: 晴天: 现场版"]), [
-    { encoding: "GB18030", text: "晴天: 现场版" },
+  assert.deepEqual(mod.parseCandidates(["GB18030: 晚风: 现场版"]), [
+    { encoding: "GB18030", text: "晚风: 现场版" },
   ]);
 });
 
@@ -60,14 +60,14 @@ test("已经结构化的候选原样接受（后端将来改成对象时前端�
 test("repair 行恒进计划，歧义行未选时一条都不写", () => {
   const jobs = mod.buildFixJobs([repairRow, ambiguousRow]);
   assert.deepEqual(jobs, [
-    { track_id: 1, field: "title", from: "ÇçÌì", to: "晴天" },
+    { track_id: 1, field: "title", from: "ÇçÌì", to: "晚风" },
   ]);
 });
 
 test("选中候选后，歧义行按该候选解出的文本写入", () => {
   const jobs = mod.buildFixJobs([repairRow, ambiguousRow], { "2:album": "BIG5" });
   assert.deepEqual(jobs, [
-    { track_id: 1, field: "title", from: "ÇçÌì", to: "晴天" },
+    { track_id: 1, field: "title", from: "ÇçÌì", to: "晚风" },
     { track_id: 2, field: "album", from: "ab", to: "專輯乙" },
   ]);
 });

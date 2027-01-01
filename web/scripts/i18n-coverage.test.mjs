@@ -86,8 +86,8 @@ test("zhconv 词级规则放过的字形也判为简体（库裡 / 天後）", (
   assert.equal(isTraditional("刪除的文件 {n} 天后自動清理", toHant), false);
   assert.equal(isTraditional("刪除的文件 {n} 天後自動清理", toHant), true);
 
-  // 专有名词不能被牵连：仓库里是「周杰倫」，zhconv 会转「杰」但这里本来就对
-  assert.equal(isTraditional("周杰倫 · 2003 · 11 首", toHant), true);
+  // 专有名词不能被牵连：词典里是「顧雲舟」，整串已是繁体字形，不该被误报
+  assert.equal(isTraditional("顧雲舟 · 2003 · 11 首", toHant), true);
 });
 
 test("语境相关的「里/后」按词判，不报假阳性（#638）", () => {
@@ -370,5 +370,5 @@ test("AST 收集覆盖「字段标签表」与「标签收集器」两种形态"
   // 标签收集器实参：push("已补", "applied")
   assert.equal(keys.has("已补"), true, "任务中心的「已补」没被收到");
   // 假数据不该进来：mockTracks.ts 的示例曲名不是界面文案
-  assert.equal(keys.has("晴天"), false, "假数据里的示例曲名不该算界面文案");
+  assert.equal(keys.has("晚风"), false, "假数据里的示例曲名不该算界面文案");
 });

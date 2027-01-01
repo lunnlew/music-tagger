@@ -297,7 +297,7 @@ button { font: inherit; color: inherit; }
 .trow.selected { background: var(--color-primary-tint); box-shadow: inset 3px 0 0 var(--color-primary); }
 .trow .title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* title 里还会嵌一层 span（封面占位 + 文本）。外层的 ellipsis 管不到内层，
-   长标题会直接画到相邻的「艺术家」格上（实测 UNLOCKED_TITLE_… 压住 Beyond）。 */
+   长标题会直接画到相邻的「艺术家」格上（实测 UNLOCKED_TITLE_… 压住 Farland）。 */
 .trow .title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trow .title > span:first-child { flex: none; overflow: visible; }
 .trow .muted { color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

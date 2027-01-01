@@ -61,7 +61,7 @@ const LEGACY = ["artist-list", "artist-row", "artist-name", "artist-count", "art
 
 test("艺术家视图渲染 bv-* 卡片皮肤", () => {
   const html = renderBrowse("artists", [
-    { name: "周杰伦", count: 42, scraped: 42, coverage: 1 },
+    { name: "顾云舟", count: 42, scraped: 42, coverage: 1 },
   ]);
   for (const cls of MODERN) {
     assert.ok(html.includes(`"${cls}"`) || html.includes(`${cls} `), `艺术家视图应渲染 .${cls}`);
@@ -71,7 +71,7 @@ test("艺术家视图渲染 bv-* 卡片皮肤", () => {
 
 test("专辑视图渲染 bv-* 卡片皮肤", () => {
   const html = renderBrowse("albums", [
-    { name: "叶惠美", count: 10, scraped: 10, coverage: 0.9 },
+    { name: "旧时光", count: 10, scraped: 10, coverage: 0.9 },
   ]);
   assert.ok(html.includes("bv-card"), "专辑视图按卡片渲染");
   assert.ok(html.includes("bv-name"), "专辑视图渲染 bv-name");

@@ -63,7 +63,7 @@ for (const [design, route] of PAIRS) {
   const p1 = await ctx.newPage();
   let designPng = null;
   try {
-    await p1.goto("file:///D:/workspace/music-tagger/design/" + design, { waitUntil: "load" });
+    await p1.goto("file:///<LOCAL_WORK>/music-tagger/design/" + design, { waitUntil: "load" });
     await p1.waitForTimeout(500);
     designPng = PNG.sync.read(await p1.screenshot());
   } catch (e) {

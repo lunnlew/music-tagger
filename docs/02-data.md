@@ -213,7 +213,7 @@ CREATE INDEX idx_lock_scope ON lock(scope);
 
 **决策：不做 SQLite FTS5，改用内存索引 + 模糊匹配。**
 
-理由：5 万首的标题/艺术家/专辑字符串总量约 2–3MB，常驻内存完全可接受；`nucleo` 这类模糊匹配器能在 10ms 内完成全量过滤，且天然支持中文子串（"周杰" 命中 "周杰伦"）、拼音首字母（可选）、错字容错。FTS5 的分词器对 CJK 都不理想（`trigram` 要求 ≥3 字符，`unicode61` 不切中文词）。
+理由：5 万首的标题/艺术家/专辑字符串总量约 2–3MB，常驻内存完全可接受；`nucleo` 这类模糊匹配器能在 10ms 内完成全量过滤，且天然支持中文子串（"云舟" 命中 "顾云舟"）、拼音首字母（可选）、错字容错。FTS5 的分词器对 CJK 都不理想（`trigram` 要求 ≥3 字符，`unicode61` 不切中文词）。
 
 实现：`LibraryIndex { tracks: Vec<TrackRow>, haystack: Vec<SharedString> }`，搜索时对 haystack 做 `nucleo::Pattern::parse` + `match_list`，结果按得分排序返回 `Vec<usize>`。曲库 > 50 万首时再引入 FTS5 作为降级路径。
 
@@ -292,12 +292,12 @@ mtime 变了                      → 读标签 → 算 tags_hash
 
 ### 21.4 diff 的三层呈现
 
-不要用文本行 diff（`- artist: 周杰伦` / `+ artist: 周杰倫` 看起来对，但字段语义丢失了）。做**结构化 diff**：
+不要用文本行 diff（`- artist: 顾云舟` / `+ artist: 顧雲舟` 看起来对，但字段语义丢失了）。做**结构化 diff**：
 
 | 层 | 呈现 |
 |---|---|
 | 字段 | 并排两列，`changed / added / removed / unchanged` 四态，值级高亮 |
-| 多值字段 | 集合 diff：`artist: [周杰伦] → [周杰伦, 方文山]`，标出新增项 |
+| 多值字段 | 集合 diff：`artist: [顾云舟] → [顾云舟, 方远山]`，标出新增项 |
 | 图片 | 缩略图并排 + 尺寸/大小/哈希；哈希相同显示"未变化" |
 | 批量 commit | `238 files changed · 1,204 fields · +87 / -12`（用字段数计，不用行数） |
 
@@ -308,8 +308,8 @@ mtime 变了                      → 读标签 → 算 tags_hash
 每个字段可回答三个问题：**谁写的、什么时候、多可信**。
 
 ```
-artist        周杰伦        ← 2026-11-20 09:11 刮削 MusicBrainz (0.993)
-album         叶惠美        ← 2026-11-19 22:40 手动编辑
+artist        顾云舟        ← 2026-11-20 09:11 刮削 MusicBrainz (0.993)
+album         旧时光        ← 2026-11-19 22:40 手动编辑
 genre         华语流行      ← 2026-10-02 08:00 刮削 网易云 (0.71)  ⚠ 低置信
 ```
 

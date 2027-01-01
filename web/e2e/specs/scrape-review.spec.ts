@@ -63,7 +63,7 @@ test.describe("#493 复核口径在界面上的解释 [OL-12]", () => {
         score: 0.17,
         reason:
           "本地 .mt.json（用户维护，最高可信）（综合 0.17，分差 0.17）；本地侧车与现标签不一致，按「进复核」处理，不自动写入",
-        proposals: [{ field: "title", from: track.title, to: "晴天 (Live)", source: "mt.json" }],
+        proposals: [{ field: "title", from: track.title, to: "晚风 (Live)", source: "mt.json" }],
       });
 
       await page.goto(`/track/${track.id}`);
@@ -71,7 +71,7 @@ test.describe("#493 复核口径在界面上的解释 [OL-12]", () => {
       await tid(page, "track-scrape").click();
 
       // 建议值必须显示：ok=false 不代表「没有建议」
-      await expect(tid(page, "track-proposal-title")).toContainText("晴天 (Live)");
+      await expect(tid(page, "track-proposal-title")).toContainText("晚风 (Live)");
       // 口径必须可解释：进复核 + 不自动写入
       const msg = tid(page, "track-scrape-msg");
       await expect(msg).toBeVisible();

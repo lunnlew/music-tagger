@@ -17,7 +17,7 @@ cargo build -p mt-server
 #    -Report 写到 target\ 下**别指向 tasks\evidence\**——那是入库证据，
 #    覆盖了就把可核的证据弄没了（要更新证据时才刻意覆盖）。
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-scrape-batch.ps1 `
-  -Music "\\192.168.3.10\usbshare1\backup-20261121\music\豆瓣音乐TOP榜 无损音乐合集\002 Viva La Vida - Coldplay 2008" `
+  -Music "<NAS_MUSIC>\云端音乐TOP榜 无损音乐合集\002 Long Live Today - Northlight 2008" `
   -Tracks 10 -Report target\bench-scrape-batch\report.json
 ```
 
@@ -38,8 +38,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-scrape-batch.p
 
 ## 实测数字
 
-数据源：`\\192.168.3.10\usbshare1\backup-20261121\music\豆瓣音乐TOP榜 无损音乐合集\002 Viva La Vida - Coldplay 2008`
-（只读），专辑组 `Viva La Vida|Coldplay`，10 首，`min_score=0.90`（产品默认）。
+数据源：`<NAS_MUSIC>\云端音乐TOP榜 无损音乐合集\002 Long Live Today - Northlight 2008`
+（只读），专辑组 `Long Live Today|Northlight`，10 首，`min_score=0.90`（产品默认）。
 
 | 轮次 | 逐曲（10 × propose） | 聚合（1 × batch） | 倍数 | 报告 |
 |---|---|---|---|---|
@@ -67,12 +67,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-scrape-batch.p
    逐曲路径串行走完 N 首要 N × 1.1s；批量路径并行，但 MB 出网次数几乎没少，所以两条路径的
    MB 耗时几乎一样。
    去重**不是**由 `preference` 表干的（先前的说法有误，此处更正）：`albumsource.rs:173` 只在
-   `pick_best_release` 选中候选后才 `store(...)`；本轮 `Viva La Vida` 没选出候选，跑完三遍后
+   `pick_best_release` 选中候选后才 `store(...)`；本轮 `Long Live Today` 没选出候选，跑完三遍后
    `preference` 表里只有 `scrape.enabled` 一行，没有任何 `mb.release.v2.*`。
    真正在去重的是 **mt-sources 的进程级 1 小时 MB 响应 TTL 缓存**（按 URL 命中，
    `crates/mt-sources/src/musicbrainz.rs:83` 的 `TtlCache::new(Duration::from_hours(1))`）——
    同一条专辑查询在 1 小时内第二次就走缓存，所以逐曲路径的 N 首实际上也只出网一次。
-   （量到的残余差异：专辑级 `Viva La Vida` 发行查询在逐曲臂 2 次尝试／聚合臂 1 次——逐曲臂多了
+   （量到的残余差异：专辑级 `Long Live Today` 发行查询在逐曲臂 2 次尝试／聚合臂 1 次——逐曲臂多了
    一次 503 重试；MB release 总尝试 13 vs 10，逐曲臂每首还各多 1 次。）
 3. 于是批量路径真正省下的只有「非 MB 部分的重叠等待」，而在当前源状态下这部分本身在抖。
 

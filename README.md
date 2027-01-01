@@ -70,7 +70,7 @@ powershell -ExecutionPolicy Bypass -File scripts/ctest.ps1 mt-server
 # 前端
 cd web; npm run build            # tsc + vite
 # 注意：esbuild 在沙箱下需要项目内 TMP
-$env:TMP="D:\workspace\music-tagger\web\.tmp"; $env:TEMP=$env:TMP
+$env:TMP="<LOCAL_WORK>\music-tagger\web\.tmp"; $env:TEMP=$env:TMP
 
 # 金标门禁 / 版本一致性
 cargo run -p mt-eval -- gate

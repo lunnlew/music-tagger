@@ -330,7 +330,7 @@ tick 因锁新鲜而退出，这是设计内的，不要为了「每轮都有产
 | 改动 | 文件 |
 |---|---|
 | 契约入 git、精简重写 | [`docs/automation/README.md`](./README.md) |
-| 外部契约文件改为一行指针 | `D:\workspace\.dsh-automation\music-tagger-contract.md` |
+| 外部契约文件改为一行指针 | `<LOCAL_WORK>\.dsh-automation\music-tagger-contract.md` |
 | 本机四道门禁 + Docker 预检 | [`docs/automation/gates.md`](./gates.md) |
 | 测试策略：禁源码断言、改 lint + 三层测试 | [`docs/automation/testing.md`](./testing.md) |
 | PR 前全新会话验证协议（含 3 轮上限） | [`docs/automation/verification.md`](./verification.md) |

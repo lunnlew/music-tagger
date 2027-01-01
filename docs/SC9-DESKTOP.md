@@ -138,7 +138,7 @@ cc-rs 恰好靠管道收集 cl 输出，会报 zstd-sys / libsqlite3-sys 编译�
 
 解法（任选）：
 1. 管理员跑 scripts\fix-desktop-perms.cmd（已含 Defender 排除 mt-app.exe/target 与数据目录）；
-2. 在第三方安全软件里把 D:\workspace\music-tagger\target 与 mt-app.exe 加白；
+2. 在第三方安全软件里把 <LOCAL_WORK>\music-tagger\target 与 mt-app.exe 加白；
 3. 立即绕行：build-desktop.cmd 会复制为 C:\tmp\mt-app-run.exe 并从 Explorer 启动；
 4. 长期：对发布 exe 签名，可显著降低此类拦截概率。
 

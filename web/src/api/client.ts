@@ -632,7 +632,7 @@ export const sourcesApi = {
 /**
  * 数据源页凭据的展示口径（#496 验收 3）。
  *
- * 后端只回 `key_hint`（`…JXPW`）与 `source`。以前这两条被塞进输入框 placeholder，
+ * 后端只回 `key_hint`（`…AB12`）与 `source`。以前这两条被塞进输入框 placeholder，
  * 与「留空表示不修改」叠在一起，用户看不出这是哪一个 token、从哪来的
  * （`artifacts/ux/inventory.md` §数据源页）。现在统一算成「尾号 + 来源」一行说明，
  * placeholder 只回答「要不要改」。
@@ -641,7 +641,7 @@ export const sourcesApi = {
  */
 export interface CredentialConfig {
   has_key: boolean;
-  /** 已是 `…JXPW` 形状；空串表示没有或太短 */
+  /** 已是 `…AB12` 形状；空串表示没有或太短 */
   key_hint: string;
   source: "env" | "db";
 }
@@ -660,7 +660,7 @@ export interface CredentialLines {
   summary: string;
   /** 输入框 placeholder */
   placeholder: string;
-  /** 已保存的尾号（`…JXPW`），没有凭据时为空串 */
+  /** 已保存的尾号（`…AB12`），没有凭据时为空串 */
   tail: string;
 }
 

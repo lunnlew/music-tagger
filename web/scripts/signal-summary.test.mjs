@@ -30,7 +30,7 @@ test("顶层只有一个来源、但冲突备选里有第二个来源 → 数到
 
 /**
  * 第 2 轮验证的阻塞项回归：融合规则把**同值**候选记进 `alternatives`（一致证据），
- * 只有异值才进 `conflict_alternatives`。只读后者时，「两个源都说是晴天」会被判成
+ * 只有异值才进 `conflict_alternatives`。只读后者时，「两个源都说是晚风」会被判成
  * 单来源、界面说出「没有独立来源信号」——与第 1 轮同类错误。
  *
  * 形状对照后端 `merge_agreement_keeps_consensus_evidence`（tests.rs:539）：
@@ -41,11 +41,11 @@ test("两源同值（一致证据在 alternatives 里）→ 2 个来源、0 个�
     proposals: [
       {
         field: "title",
-        from: "晴天 (Live)",
-        to: "晴天",
+        from: "晚风 (Live)",
+        to: "晚风",
         source: "musicbrainz",
         script_only: false,
-        alternatives: [{ source: "qq", to: "晴天" }],
+        alternatives: [{ source: "qq", to: "晚风" }],
         conflict_alternatives: [],
       },
     ],
@@ -55,7 +55,7 @@ test("两源同值（一致证据在 alternatives 里）→ 2 个来源、0 个�
 
 test("真单来源（没有冲突备选）→ 1 个来源、0 个冲突", () => {
   const item = {
-    proposals: [{ field: "title", from: "晴天", to: "晴天 (Live)", source: "nfo", script_only: false }],
+    proposals: [{ field: "title", from: "晚风", to: "晚风 (Live)", source: "nfo", script_only: false }],
   };
   assert.deepEqual(signalSummary(item), { sourceCount: 1, conflictCount: 0 });
 });
@@ -94,11 +94,11 @@ test("简繁差异（script_only）不算来源也不算冲突：它本来就不
     proposals: [
       {
         field: "artist",
-        from: "周杰倫",
-        to: "周杰伦",
+        from: "顧雲舟",
+        to: "顾云舟",
         source: "mb",
         script_only: true,
-        conflict_alternatives: [{ source: "qq", value: "周杰倫" }],
+        conflict_alternatives: [{ source: "qq", value: "顧雲舟" }],
       },
     ],
   };
@@ -107,7 +107,7 @@ test("简繁差异（script_only）不算来源也不算冲突：它本来就不
 
 test("旧记录缺 conflict_alternatives 键时按「没有冲突」处理，不崩", () => {
   const item = {
-    proposals: [{ field: "album", from: "叶惠美", to: "葉惠美", source: "mb" }],
+    proposals: [{ field: "album", from: "旧时光", to: "舊時光", source: "mb" }],
   };
   assert.deepEqual(signalSummary(item), { sourceCount: 1, conflictCount: 0 });
 });
@@ -130,8 +130,8 @@ test("evidence 不进来源口径：条目顶层带了别的源，来源数也�
     proposals: [
       {
         field: "title",
-        from: "晴天",
-        to: "晴天 (Live)",
+        from: "晚风",
+        to: "晚风 (Live)",
         source: "musicbrainz",
         script_only: false,
         conflict_alternatives: [],
