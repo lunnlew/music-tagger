@@ -139,6 +139,15 @@ re-export；口径说明见 `tests/golden/fusion/v1/README.md`）：
 才允许自动写，否则降为 review（`ok=false`、自动写入门控留待人工复核；旧 payload 缺该字段按 `none` fail-closed）。
 单源（含单源 AcoustID 指纹）、低质源多数、信任冲突、未知源/非有限 trust 一律不得 auto。
 
+**迭代 12（打分口径对齐，2027-01-02）**：`source_trust` 打分路径统一取共享信任表、`duration_sim`/指纹文档与实现对齐后，CI 四条门禁复跑结果全部保持不变：
+answer gate `total=21 train=14 holdout=7 ok=14 auto_recall=1.000`；候选专辑 replay-gate
+`train auto=43 auto_correct=43 precision=1.000 wilson_lb=0.918 dangerous=0 failures=0` /
+`holdout auto=9 auto_correct=9 precision=1.000 wilson_lb=0.701`；track engine
+`train tracks=461 auto=205 precision=1.0 coverage=1.0; holdout auto=49 wilson_lb=0.927`；fusion
+`train total=15 expected_auto=7 auto=7 auto_correct=7 auto_recall=1.0 review=7 none=1 pass=15 dangerous=0`。
+整专辑轨号权重 0.25 的试验实现使候选专辑 train 2 条 auto 退化为 review（auto recall 1.0→0.9535），
+故按「不强行改权重」原则回退、保留原权重与上述基线；原因见 `docs/04-matching.md` §7.4 规则 2。
+
 **抗抖动**：连续跑 3 次取中位数；若 3 次结果不一致，说明有非确定性，先修确定性再加门禁。
 
 ### 25.6 线上精度监控

@@ -3319,7 +3319,7 @@ fn acoustid_hit(
             duration_sec: 0,
             track_no: None,
             year: hit.year,
-            source_trust: 1.0,
+            source_trust: mt_sources::trust::source_trust("acoustid"),
             album_artist: None,
             disc_no: None,
         },

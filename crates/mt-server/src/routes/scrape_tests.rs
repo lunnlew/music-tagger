@@ -3878,20 +3878,20 @@ fn script_only_sidecar_difference_does_not_flood_review() {
 
 /// #100 四类之一（生产路径）：本地 NFO 与网络源（QQ）同字段不同值。
 ///
-/// 统一识别按来源可信度排序：NFO（TRUST_NFO=0.9）压过 QQ（0.7），
+/// 统一识别按来源可信度排序：NFO（TRUST_NFO=0.95）压过 QQ（共享信任表 0.55），
 /// 顶层写盘集合取 NFO 的值；QQ 的异值必须保留为 alternatives；
 /// 低可信网络源排在输入最前：若实现退化成「第一个候选赢」，本用例 RED。
 ///
 /// R299-M1：两源候选的年份统一设为 2003（与本地 2002 差 1 年按同年计分），
 /// 让「源信任度」成为唯一差异维度。旧 fixture 里 QQ 候选给 1999，
-/// year_sim 的 0.04 权重贡献 0.040 分差，盖过信任度的 0.06×(0.9−0.7)=0.012，
+/// year_sim 的 0.04 权重贡献 0.040 分差，盖过信任度的 0.06×(0.95−0.55)=0.024，
 /// 把 NFO 信任度降到 0.5（低于 QQ）用例仍绿——等于没守住这条规则。
 ///
 /// 自动写盘的事实口径：**非 AcoustID 源的提案一律不进自动写盘**
 /// （`ok=false` → `status=pending`）；冲突值保留在 alternatives。
 /// `ok` 的判定是 `accepted && !ambiguous && source=="acoustid" && !fingerprint_miss`
 /// 叠加迭代 8 的融合信任校准 `auto`（本用例单源支持数 1 → review）：
-/// 本用例里胜者源不是 AcoustID，且两源分差 0.012 < MIN_MARGIN 0.05（ambiguous），
+/// 本用例里胜者源不是 AcoustID，且两源分差 0.024 < MIN_MARGIN 0.05（ambiguous），
 /// **每个条件各自都足以让 ok=false**——都与「冲突」本身无关；
 /// `status=pending` 也只因为提案非空。
 #[test]
@@ -3903,7 +3903,7 @@ fn nfo_vs_network_conflict_keeps_alternatives_and_review_mark() {
     // 候选 meta 年份与 NFO 相同（提案值仍是 1999）：meta 只喂七维打分，
     // 年份维度对两源同分，胜负只剩信任度一个变量。
     qq.meta.year = Some(2003);
-    qq.meta.source_trust = 0.7;
+    qq.meta.source_trust = mt_sources::trust::source_trust("qq");
     qq.proposals = vec![proposal("year", "2002", "1999", "qq")];
 
     let mut nfo = hit("nfo", "晚风", "陆云舟", false);
@@ -3940,23 +3940,23 @@ fn nfo_vs_network_conflict_keeps_alternatives_and_review_mark() {
         "非 AcoustID 源的提案要落到待确认队列"
     );
     // 手算（七维全已知，den=1.0）：其余五维两源同为 1.0（合计 0.90），
-    // 年份同为 2003（0.04），分差只能来自信任度 0.06×(0.9−0.7)=0.012。
-    // 若胜者其实靠年份等别的维度赢，这里会立刻偏出 0.012。
+    // 年份同为 2003（0.04），分差只能来自信任度 0.06×(0.95−0.55)=0.024。
+    // 若胜者其实靠年份等别的维度赢，这里会立刻偏出 0.024。
     let margin = out.top_score.expect("胜者必须有 top_score")
         - out.second_score.expect("两源在场必须有 second_score");
     assert!(
-        (margin - 0.012).abs() < 1e-4,
-        "分差必须恰为信任度差 0.06×(0.9-0.7)=0.012，实际 {margin}"
+        (margin - 0.024).abs() < 1e-4,
+        "分差必须恰为信任度差 0.06×(0.95-0.55)=0.024，实际 {margin}"
     );
 }
 
 /// R299-M1 镜像自证：fixture 与上一用例完全一致，只把两源信任度对调
-/// （QQ 拿走 TRUST_NFO=0.9，NFO 降到 0.7）→ 胜者必须翻转成 QQ，分差不变。
+/// （QQ 拿走 TRUST_NFO=0.95，NFO 降到共享信任表 QQ 值 0.55）→ 胜者必须翻转成 QQ，分差不变。
 /// 若上一用例其实靠年份等别的维度取胜，对调信任度不会翻转胜者，本用例 RED。
 ///
 /// 自动写盘的事实口径同上一用例：**非 AcoustID 源的提案一律不进自动写盘**
 /// （`ok=false` → `status=pending`）；冲突值保留在 alternatives。
-/// 谁赢都一样：胜者源不是 AcoustID，且分差 0.012 < MIN_MARGIN 0.05（ambiguous）。
+/// 谁赢都一样：胜者源不是 AcoustID，且分差 0.024 < MIN_MARGIN 0.05（ambiguous）。
 #[test]
 fn nfo_vs_network_winner_flips_when_trust_swapped() {
     let mut local = local();
@@ -3970,7 +3970,7 @@ fn nfo_vs_network_winner_flips_when_trust_swapped() {
 
     let mut nfo = hit("nfo", "晚风", "陆云舟", false);
     nfo.meta.year = Some(2003);
-    nfo.meta.source_trust = 0.7;
+    nfo.meta.source_trust = mt_sources::trust::source_trust("qq");
     nfo.proposals = vec![proposal("year", "2002", "2003", "nfo")];
 
     let out = outcome_from_hits(&local, vec![qq, nfo], None, false);
@@ -4001,12 +4001,12 @@ fn nfo_vs_network_winner_flips_when_trust_swapped() {
         "pending",
         "非 AcoustID 源的提案要落到待确认队列"
     );
-    // 对调只交换两源的信任度，不改变 0.06×(0.9−0.7) 的分差绝对值。
+    // 对调只交换两源的信任度，不改变 0.06×(0.95−0.55) 的分差绝对值。
     let margin = out.top_score.expect("胜者必须有 top_score")
         - out.second_score.expect("两源在场必须有 second_score");
     assert!(
-        (margin - 0.012).abs() < 1e-4,
-        "分差绝对值应仍为 0.012，实际 {margin}"
+        (margin - 0.024).abs() < 1e-4,
+        "分差绝对值应仍为 0.024，实际 {margin}"
     );
 }
 

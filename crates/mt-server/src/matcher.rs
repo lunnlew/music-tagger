@@ -229,8 +229,8 @@ pub fn score_detail(
         duration_sec: 0,
         track_no: None,
         year: cand_year,
-        // MusicBrainz 的可信度（比本地推断高，比指纹低）
-        source_trust: 0.9,
+        // 来源可信度统一取共享信任表 `mt_sources::trust`（MusicBrainz = 0.9）
+        source_trust: mt_sources::trust::source_trust("musicbrainz"),
         album_artist: None,
         disc_no: None,
     };
@@ -393,8 +393,8 @@ where
             duration_sec: 0,
             track_no: None,
             year: c.year,
-            // MusicBrainz 的可信度（比本地推断高，比指纹低）
-            source_trust: 0.9,
+            // 来源可信度统一取共享信任表 `mt_sources::trust`（MusicBrainz = 0.9）
+            source_trust: mt_sources::trust::source_trust("musicbrainz"),
             album_artist: None,
             disc_no: None,
         })
@@ -567,8 +567,8 @@ pub fn search_text_against(
             duration_sec: duration_sec.unwrap_or(0),
             track_no: None,
             year: None,
-            // 文本源不如指纹可信
-            source_trust: 0.8,
+            // 来源可信度统一取共享信任表：netease 0.6 / qq 0.55（低于指纹与发行库）
+            source_trust: mt_sources::trust::source_trust(source),
             album_artist: None,
             disc_no: None,
         });
@@ -751,13 +751,9 @@ where
                 .get("track_no")
                 .and_then(|v| v.as_u64())
                 .and_then(|v| u32::try_from(v).ok());
-            // 文本源不如指纹可信（0.8 保持不变）；本地侧车沿用既有引擎口径
-            // （album.nfo 0.9 / .mt.json 1.0）；融合信任校准另由 source_id 查共享信任表。
-            let source_trust = match c.source_id.as_str() {
-                "nfo" => mt_sources::nfo::TRUST_NFO,
-                "mt.json" => mt_sources::nfo::TRUST_MT_JSON,
-                _ => 0.8,
-            };
+            // 来源可信度统一取共享信任表 `mt_sources::trust`：
+            // netease 0.6 / qq 0.55 / nfo 0.95 / mt.json 1.0（未知源 0.0 fail-closed）。
+            let source_trust = mt_sources::trust::source_trust(&c.source_id);
             metas.push(TrackMeta {
                 title: meta_title,
                 artist: c.artist.clone(),
@@ -1186,6 +1182,80 @@ mod tests {
         );
     }
 
+    /// 迭代 12：文本源与本地 sidecar 候选进入打分时，`source_trust` 必须取共享
+    /// 信任表 `mt_sources::trust::source_trust`，不再各路径硬编码 0.7/0.8/0.9/1.0。
+    #[test]
+    fn registry_text_candidates_source_trust_uses_shared_table() {
+        for (source_id, expected) in [
+            ("netease", 0.6_f32),
+            ("qq", 0.55),
+            ("nfo", 0.95),
+            ("mt.json", 1.0),
+        ] {
+            let local = TrackMeta {
+                title: Some("占位曲目".into()),
+                artist: Some("占位歌手".into()),
+                album: Some("占位专辑".into()),
+                duration_sec: 269,
+                track_no: None,
+                year: Some(2003),
+                source_trust: 1.0,
+                album_artist: None,
+                disc_no: None,
+            };
+            let outcomes = vec![(
+                source_id.to_string(),
+                Ok(vec![SourceCandidate {
+                    source_id: source_id.to_string(),
+                    external_id: "ext-1".into(),
+                    title: Some("占位曲目".into()),
+                    artist: Some("占位歌手".into()),
+                    album: Some("占位专辑".into()),
+                    year: Some(2003),
+                    track_count: None,
+                    duration_sec: Some(269),
+                    isrc: None,
+                    cover_urls: Vec::new(),
+                    score_hint: 0.0,
+                    raw: serde_json::Value::Null,
+                }]),
+            )];
+            let cands = registry_text_candidates_with(
+                &local,
+                "占位曲目",
+                Some("占位歌手"),
+                move |_| outcomes,
+            );
+            assert_eq!(cands.len(), 1, "{source_id} 候选应保留：{cands:?}");
+            assert_eq!(cands[0].source, source_id);
+            let breakdown = cands[0].breakdown.as_ref().expect("候选必须带 breakdown");
+            assert_eq!(
+                breakdown.trust, expected,
+                "{source_id} 打分可信度应取共享信任表"
+            );
+            assert_eq!(
+                breakdown.trust,
+                mt_sources::trust::source_trust(source_id),
+                "{source_id} 必须与共享信任表逐值一致"
+            );
+        }
+    }
+
+    /// `score_detail`（MB 发行候选打分入口）的 `source_trust` 同样来自共享信任表。
+    #[test]
+    fn score_detail_source_trust_uses_shared_table() {
+        let q = ReleaseQuery {
+            title: "晚风".into(),
+            artist: Some("陆云舟".into()),
+        };
+        let (_, breakdown) = score_detail("晚风", Some("陆云舟"), None, &q);
+        assert_eq!(
+            breakdown.trust,
+            mt_sources::trust::source_trust("musicbrainz"),
+            "MB 打分可信度必须取共享信任表（0.9）"
+        );
+    }
+
     /// issue #102 AC1：`/api/match` 的 **MB 发行搜索**在 MB 被关掉后必须零请求。
     ///
     /// 观测方式是注入的计数 fake（与本仓 `albumsource::lookup_with` 的 disabled 用例
@@ -1253,6 +1323,12 @@ mod tests {
         assert!(
             !got.is_empty(),
             "对照组必须真的拿到候选（否则也算真空）：{got:?}"
+        );
+        let breakdown = got[0].breakdown.as_ref().expect("MB 候选必须带 breakdown");
+        assert_eq!(
+            breakdown.trust,
+            mt_sources::trust::source_trust("musicbrainz"),
+            "MB 发行搜索候选的打分可信度必须取共享信任表（0.9）"
         );
     }
 

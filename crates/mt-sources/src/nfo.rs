@@ -84,8 +84,11 @@ pub fn read_mt_json(path: impl AsRef<Path>) -> Result<TagSet, SourceError> {
 }
 
 /// sidecar 的可信度（§6.5）：.mt.json 最高，nfo 次之。
+///
+/// 与共享信任表 `mt_sources::trust::source_trust` 同值（`mt.json` 1.0 / `nfo` 0.95），
+/// 打分路径与融合信任校准共用同一口径；一致性由 `trust.rs` 的单测守卫。
 pub const TRUST_MT_JSON: f32 = 1.0;
-pub const TRUST_NFO: f32 = 0.9;
+pub const TRUST_NFO: f32 = 0.95;
 
 /// 本地侧车源的注册 id（开关/清单/派发用的统一 id，对应 `/api/sources` 的 `nfo` 行）。
 ///

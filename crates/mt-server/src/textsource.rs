@@ -247,7 +247,7 @@ fn maybe_fallback_with_busy(
             duration_sec: 0,
             track_no: None,
             year: cand.year,
-            source_trust: 1.0,
+            source_trust: mt_sources::trust::source_trust("musicbrainz"),
             album_artist: None,
             disc_no: None,
         },
@@ -353,6 +353,11 @@ mod tests {
             panic!("应有兜底建议: {out:?}");
         };
         assert!(hit.score < 0.85, "文本兜底源内置信度必须是 Review 级");
+        assert_eq!(
+            hit.meta.source_trust,
+            mt_sources::trust::source_trust("musicbrainz"),
+            "MB 文本兜底的打分可信度必须取共享信任表（0.9）"
+        );
         assert!(
             hit.proposals
                 .iter()

@@ -176,7 +176,9 @@ fn remote_metas(album: &str, source_tracks: &[SourceTrack]) -> Vec<TrackMeta> {
             duration_sec: 0,
             track_no: track.track_no.or_else(|| u32::try_from(i + 1).ok()),
             year: None,
-            source_trust: 0.9,
+            // 源曲目表只来自 Discogs 详情（见 `routes::scrape::album_shadow_entry`），
+            // 可信度取共享信任表而非硬编码。
+            source_trust: mt_sources::trust::source_trust("discogs"),
             album_artist: track.artist.clone(),
             disc_no: track.disc_no,
         })
@@ -477,6 +479,11 @@ mod tests {
             metas[0].album_artist.as_deref(),
             Some("Various Artists"),
             "源发行艺术家要进 album_artist，VA 才能参与消歧"
+        );
+        assert_eq!(
+            metas[0].source_trust,
+            mt_sources::trust::source_trust("discogs"),
+            "Discogs 源曲目表的打分可信度必须取共享信任表（0.9）"
         );
     }
 

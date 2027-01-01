@@ -32,7 +32,7 @@
 //! |---|---|---|
 //! | `acoustid` | 1.0 | 声纹指纹命中，生产 `source_trust_for` 也是 1.0 |
 //! | `mt.json` | 1.0 | 本地无损侧车（`nfo::TRUST_MT_JSON`） |
-//! | `nfo` | 0.95 | 本地 `album.nfo`（评估夹具口径；写入门控 `TRUST_NFO` 为 0.9，两者均 ≥ 0.85） |
+//! | `nfo` | 0.95 | 本地 `album.nfo`（评估夹具与 `nfo::TRUST_NFO` 同值；写入门控 `source_trust_for` 另为 0.9，两者均 ≥ 0.85） |
 //! | `musicbrainz` | 0.9 | 发行库权威源（夹具 0.9，与 `source_trust_for` 默认 0.9 一致） |
 //! | `discogs` | 0.9 | 发行库（评估夹具 0.9；写入门控 `source_trust_for` 为 0.85，两者均 ≥ 0.85） |
 //! | `deezer` | 0.85 | 夹具 0.85（刚过信任下限；与 `TIER_HIGH_MIN` 同值） |
@@ -41,8 +41,10 @@
 //! | `qq` / `qqmusic` | 0.55 | 中文文本源，噪声高（夹具 0.55，低于下限） |
 //! | 其它（未知源） | [`UNKNOWN_SOURCE_TRUST`] = 0.0 | 保守默认：等同评估侧「缺映射按 0」，未知源既不能把建议抬到 auto，也不会伪造高信任反对票 |
 //!
-//! 注意：这张表是**融合信任校准**专用的，不替换 `mt-server::patches::source_trust_for`
-//! （后者服务写入闸门，未知来源沿用 0.9 的旧行为以免误拦既有自动写入）。两侧用途不同，
+//! 注意：这张表同时用于**融合信任校准**与**打分路径的来源可信度**（`mt-server::matcher` /
+//! `textsource` / `qqsource` / `nfosource` 的 `TrackMeta.source_trust` 均从本表取值）；
+//! 但不替换 `mt-server::patches::source_trust_for`（后者服务写入闸门，未知来源沿用 0.9 的
+//! 旧行为以免误拦既有自动写入，文本源 0.45 / nfo 0.9 也是独立的写入口径）。两侧用途不同，
 //! 但已知源在关键阈值 0.85 两侧的判定一致：高质源（mb/discogs/nfo/mt.json/acoustid/deezer）
 //! 过线，中低质源（itunes/netease/qq）不过线。
 
@@ -323,6 +325,13 @@ mod tests {
         assert_eq!(source_trust("unknown-source"), UNKNOWN_SOURCE_TRUST);
         assert_eq!(source_trust(""), UNKNOWN_SOURCE_TRUST);
         assert_eq!(source_trust("   "), UNKNOWN_SOURCE_TRUST);
+    }
+
+    /// sidecar 常量与共享信任表是同一口径（`nfo::TRUST_*` 不再另立一套 0.9/1.0）。
+    #[test]
+    fn nfo_constants_match_shared_trust_table() {
+        assert_eq!(crate::nfo::TRUST_MT_JSON, source_trust("mt.json"));
+        assert_eq!(crate::nfo::TRUST_NFO, source_trust("nfo"));
     }
 
     #[test]
