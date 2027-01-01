@@ -46,7 +46,7 @@
 
 ## Acceptance
 
-- `Beyond - 冲开一切.flac` → artist=Beyond, title=冲开一切
+- `Echowave - 划破长夜.flac` → artist=Echowave, title=划破长夜
 - `Album/01 Song.flac` → album=Album, track_no=1, title=Song
 - `A - B - C.mp3` → artist=A, album=B, title=C
 - 解析结果出现在曲库「缺失标签」筛选里，来源标 `filename`

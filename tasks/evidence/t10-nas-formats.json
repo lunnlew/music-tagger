@@ -1,7 +1,7 @@
 {
   "任务": "T10 m-tagger 读取映射（改用 NAS 上真实存在的格式）",
   "日期": "2026-11-24",
-  "来源": "Z:\\backup-20261121\\music = \\\\192.168.3.10\\usbshare1（SMB）",
+  "来源": "<NAS_MUSIC> = <NAS_SHARE>（SMB）",
 
   "格式盘点": {
     "方法": "只 readdir 不 stat（SMB 上逐文件 stat 约 255ms/个）",

@@ -20,14 +20,14 @@ try:
 except Exception:
     pass
 
-NAS = r"\\192.168.3.10\usbshare1\backup-20261121\music"
-BIN = r"D:\workspace\music-tagger\target\release\mt-server.exe"
-ROOT = r"D:\workspace\music-tagger\target"
+NAS = r"<NAS_MUSIC>"
+BIN = r"<LOCAL_WORK>\music-tagger\target\release\mt-server.exe"
+ROOT = r"<LOCAL_WORK>\music-tagger\target"
 
 DIRS = [
-    ("wma 回归", r"02.周杰伦 29张 wma 320kbps (转存即听)"),
-    ("flac+mp3+ape", r"凤凰传奇"),
-    ("mp3+flac", r"TFBOYS"),
+    ("wma 回归", r"02.顾云舟 29张 wma 320kbps (转存即听)"),
+    ("flac+mp3+ape", r"飞鸟传奇"),
+    ("mp3+flac", r"NOVA Boys"),
 ]
 WAIT_S = int(os.environ.get("MW_WAIT", "180"))
 

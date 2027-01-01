@@ -49,6 +49,6 @@ for (const [repo, q] of repos) {
   console.log(repo, out[repo].length);
 }
 
-const file = "D:/workspace/music-tagger/research/data/issues-raw.json";
+const file = "<LOCAL_WORK>/music-tagger/research/data/issues-raw.json";
 await fs.writeFile(file, JSON.stringify(out, null, 1), "utf8");
 console.log("wrote", file);

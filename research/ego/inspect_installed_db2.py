@@ -9,8 +9,8 @@ try:
 except Exception:
     pass
 
-DB = "C:/Users/liuqiang/AppData/Local/MusicShelf/music-shelf.db"
-TMP = "D:/workspace/music-tagger/target/_inst2.db"
+DB = "%USERPROFILE%/AppData/Local/MusicShelf/music-shelf.db"
+TMP = "<LOCAL_WORK>/music-tagger/target/_inst2.db"
 src = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=30)
 dst = sqlite3.connect(TMP)
 src.backup(dst)

@@ -11,8 +11,8 @@ try:
 except Exception:
     pass
 
-DB = Path(r"C:\Users\liuqiang\AppData\Local\MusicShelf\music-shelf.db")
-TMP = Path(r"D:\workspace\music-tagger\target\_installed.db")
+DB = Path(r"%USERPROFILE%\AppData\Local\MusicShelf\music-shelf.db")
+TMP = Path(r"<LOCAL_WORK>\music-tagger\target\_installed.db")
 TMP.parent.mkdir(parents=True, exist_ok=True)
 
 src = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=30)

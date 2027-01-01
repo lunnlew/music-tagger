@@ -15,7 +15,7 @@ BASE = f"http://127.0.0.1:{PORT}"
 NAV = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
 # 资源名带内容哈希，别写死：从前端产物目录里自动发现
-DIST_ASSETS = r"D:\workspace\music-tagger\web\dist\assets"
+DIST_ASSETS = r"<LOCAL_WORK>\music-tagger\web\dist\assets"
 js = css = None
 if os.path.isdir(DIST_ASSETS):
     for name in sorted(os.listdir(DIST_ASSETS)):

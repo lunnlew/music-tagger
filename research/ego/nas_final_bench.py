@@ -22,10 +22,10 @@ try:
 except Exception:
     pass
 
-NAS = r"\\192.168.3.10\usbshare1\backup-20261121\music"
-SRC = r"D:\workspace\music-tagger\target\nas-validate"
-DATA = r"D:\workspace\music-tagger\target\nas-final-" + str(int(time.time()))
-BIN = r"D:\workspace\music-tagger\target\release\mt-server.exe"
+NAS = r"<NAS_MUSIC>"
+SRC = r"<LOCAL_WORK>\music-tagger\target\nas-validate"
+DATA = r"<LOCAL_WORK>\music-tagger\target\nas-final-" + str(int(time.time()))
+BIN = r"<LOCAL_WORK>\music-tagger\target\release\mt-server.exe"
 PORT = 8655
 BASE = f"http://127.0.0.1:{PORT}"
 MINUTES = int(os.environ.get("SP_MINUTES", "12"))
@@ -136,7 +136,7 @@ def main():
         r = d / el
         print(f"  {label}: +{d} → {r:.3f}/s（改前 {base}）×{r/max(base,0.001):.1f}")
     print(f"  建议状态: pending={after['prop_pending']} noop={after['prop_noop']} failed={after['prop_failed']}")
-    with open(r"D:\workspace\music-tagger\target\nas-final.json", "w", encoding="utf-8") as f:
+    with open(r"<LOCAL_WORK>\music-tagger\target\nas-final.json", "w", encoding="utf-8") as f:
         json.dump({"before": before, "after": after, "elapsed_s": el,
                    "data_dir": DATA}, f, ensure_ascii=False, indent=2)
     proc.terminate()

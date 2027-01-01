@@ -26,14 +26,14 @@ try:
 except Exception:
     pass
 
-NAS = r"\\192.168.3.10\usbshare1\backup-20261121\music"
-SRC = r"D:\workspace\music-tagger\target\nas-validate"
-DATA = r"D:\workspace\music-tagger\target\nas-acc-" + str(int(time.time()))
-BIN = r"D:\workspace\music-tagger\target\release\mt-server.exe"
+NAS = r"<NAS_MUSIC>"
+SRC = r"<LOCAL_WORK>\music-tagger\target\nas-validate"
+DATA = r"<LOCAL_WORK>\music-tagger\target\nas-acc-" + str(int(time.time()))
+BIN = r"<LOCAL_WORK>\music-tagger\target\release\mt-server.exe"
 PORT = 8656
 BASE = f"http://127.0.0.1:{PORT}"
 N = int(os.environ.get("ACC_N", "300"))
-OUT = r"D:\workspace\music-tagger\target\nas-accuracy-fast.json"
+OUT = r"<LOCAL_WORK>\music-tagger\target\nas-accuracy-fast.json"
 
 
 def api(path, body=None, method="GET", cookie="", timeout=300):

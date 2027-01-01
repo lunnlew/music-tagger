@@ -16,11 +16,11 @@ try:
 except Exception:
     pass
 
-NAS = r"\\192.168.3.10\usbshare1\backup-20261121\music"
+NAS = r"<NAS_MUSIC>"
 # 可选：只对某个范围取样（argv[2]），默认整个 NAS 根。
 # 范围化更有说服力：证明「这次操作真正碰过的目录」零改动。
 SCOPE = sys.argv[2] if len(sys.argv) > 2 else NAS
-BASE = Path(r"D:\workspace\music-tagger\target\nas-write-proof.json")
+BASE = Path(r"<LOCAL_WORK>\music-tagger\target\nas-write-proof.json")
 PER_DIR = 15
 DIRS = 25
 

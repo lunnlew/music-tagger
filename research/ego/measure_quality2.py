@@ -1,13 +1,13 @@
 """刮削建议质量（口径修正版）。
 
 album 的真值要分三类，否则会把「源更准」算成错：
-  A 正常专辑目录（如 叶惠美、魔天伦演唱会）→ 源应给出同一个专辑；
+  A 正常专辑目录（如 旧时光、星海演唱会）→ 源应给出同一个专辑；
     现场/合辑/演唱会目录属此类但**不应采用源录音室专辑**（本项目的规矩）
   B 杂项目录（其他单曲 / 未分类 / 单曲 / 杂）→ 目录本身不是专辑，源更准，
     不算错
   C 无法判断 → 跳过
 
-artist 的真值 = 库根目录推出来的歌手（这个库是「周杰伦」）。
+artist 的真值 = 库根目录推出来的歌手（这个库是「顾云舟」）。
 """
 import io
 import json
@@ -43,8 +43,8 @@ def simp(s):
     return buf[:n]
 
 
-DB = sys.argv[1] if len(sys.argv) > 1 else r"D:\workspace\music-tagger\target\verify-final\music-shelf.db"
-TRUE_ARTIST = "周杰伦"
+DB = sys.argv[1] if len(sys.argv) > 1 else r"<LOCAL_WORK>\music-tagger\target\verify-final\music-shelf.db"
+TRUE_ARTIST = "顾云舟"
 CATCHALL = ("其他单曲", "未分类", "单曲", "杂项", "其他", "unknown")
 LIVE = ("live", "concert", "演唱会", "现场", "合辑", "精选", "巡回", "纪念")
 

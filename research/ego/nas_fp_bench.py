@@ -19,7 +19,7 @@ try:
 except Exception:
     pass
 
-NAS = r"\\192.168.3.10\usbshare1\backup-20261121\music"
+NAS = r"<NAS_MUSIC>"
 CHUNK = 16 * 1024 * 1024
 
 
@@ -30,7 +30,7 @@ def find_fpcalc():
     w = shutil.which("fpcalc")
     if w:
         return w
-    for base in (r"D:\workspace\music-tagger", r"C:\Program Files"):
+    for base in (r"<LOCAL_WORK>\music-tagger", r"C:\Program Files"):
         for root, dirs, files in os.walk(base):
             for f in files:
                 if f.lower() == "fpcalc.exe":

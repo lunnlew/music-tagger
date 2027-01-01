@@ -63,7 +63,7 @@ for (const [repo, n] of targets) {
   }
 }
 
-const file = "D:/workspace/music-tagger/research/data/issues-bodies.json";
+const file = "<LOCAL_WORK>/music-tagger/research/data/issues-bodies.json";
 await fs.writeFile(file, JSON.stringify(out, null, 1), "utf8");
 console.log("wrote", file);
 console.log(JSON.stringify(out.debug).slice(0, 1500));

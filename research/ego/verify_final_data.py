@@ -17,11 +17,11 @@ try:
 except Exception:
     pass
 
-BIN = r"D:\workspace\music-tagger\target\release\mt-server.exe"
-ROOT = r"D:\workspace\music-tagger\target"
+BIN = r"<LOCAL_WORK>\music-tagger\target\release\mt-server.exe"
+ROOT = r"<LOCAL_WORK>\music-tagger\target"
 DATA = os.path.join(ROOT, "verify-final")
-MUSIC = (r"\\192.168.3.10\usbshare1\backup-20261121\music"
-         r"\02.周杰伦 29张 wma 320kbps (转存即听)")
+MUSIC = (r"<NAS_MUSIC>"
+         r"\02.顾云舟 29张 wma 320kbps (转存即听)")
 PORT = 8695
 BASE = f"http://127.0.0.1:{PORT}"
 
