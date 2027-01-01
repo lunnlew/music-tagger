@@ -526,6 +526,7 @@ fn fake_recheck_outcome(track_id: i64) -> ProposeOutcome {
         second_score: None,
         known: None,
         field_confidence: None,
+        fusion: Vec::new(),
     }
 }
 
@@ -1524,6 +1525,7 @@ fn batch_propose_emits_one_completion_event_per_track() {
                     second_score: None,
                     known: None,
                     field_confidence: None,
+                    fusion: Vec::new(),
                 })
             },
         );
@@ -5215,6 +5217,7 @@ fn ok_outcome(score: f64) -> ProposeOutcome {
         second_score: None,
         known: None,
         field_confidence: None,
+        fusion: Vec::new(),
     }
 }
 

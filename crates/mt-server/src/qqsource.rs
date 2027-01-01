@@ -49,21 +49,8 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
         return Fallback::Failed(format!("QQ 音乐暂时不可用，{left} 秒后重试"));
     }
     rate_guard::pace("qq");
-    maybe_with(conn, track_id, "qq", |q, limit| {
-        mt_sources::QQMusic::default()
-            .search_tracks(q, limit)
-            .map(|hits| {
-                hits.into_iter()
-                    .map(|h| Cand {
-                        title: h.title,
-                        artists: h.artists,
-                        album: h.album,
-                        year: h.year,
-                        duration_sec: h.duration_sec,
-                    })
-                    .collect()
-            })
-            .map_err(|e| e.to_string())
+    maybe_with(conn, track_id, "qq", |q, _limit| {
+        registry_search(conn, "qq", q)
     })
 }
 
@@ -81,26 +68,13 @@ pub fn maybe_netease(conn: &Connection, track_id: i64) -> Fallback {
         return Fallback::Failed(format!("网易云暂时不可用（疑似限流），{left} 秒后重试"));
     }
     rate_guard::pace("netease");
-    let out = maybe_with(conn, track_id, "netease", |q, limit| {
-        mt_sources::NetEase::default()
-            .search_tracks(q, limit)
-            .map(|hits| {
-                hits.into_iter()
-                    .map(|h| Cand {
-                        title: h.title,
-                        artists: h.artists,
-                        album: h.album,
-                        year: None,
-                        duration_sec: h.duration_sec,
-                    })
-                    .collect()
-            })
-            .map_err(|e| e.to_string())
+    let out = maybe_with(conn, track_id, "netease", |q, _limit| {
+        registry_search(conn, "netease", q)
     });
     // 空结果可能是「真没有」也可能是「被限流」。连续空到阈值就发一条**已知能搜到的**
     // 查询做探针：探针也空 → 判定为限流，进冷却；探针有结果 → 只是这首歌没有。
     if matches!(out, Fallback::NoHit) && rate_guard::note_empty("netease") {
-        if rate_guard::canary_blocked("netease") {
+        if rate_guard::canary_blocked(conn, "netease") {
             rate_guard::set_cooldown("netease", rate_guard::default_cooldown_secs());
             tracing::warn!(target: "mt_server::fallback", track_id,
                 "fallback: 探针也搜不到，判定网易云被限流，冷却 15 分钟");
@@ -111,6 +85,47 @@ pub fn maybe_netease(conn: &Connection, track_id: i64) -> Fallback {
         rate_guard::reset_empty("netease");
     }
     out
+}
+
+/// #1031 第 3b-1 片：后台刮削的 QQ/网易云文本源统一走 `SourceRegistry` 派发。
+///
+/// `term` 已由 `maybe_with` 的查询假设拼好（`title + " " + artist`），这里作为
+/// `SearchQuery.title` 传入；适配器的 `term_from_query` 在 artist 为空时原样返回，
+/// 与旧实现逐字一致。返回的 `SourceCandidate` 映射回 `Cand` 供 `textsearch::pick_best`
+/// 打分——原有选优/分差/歌手守卫/专辑规则全部保持不变。
+fn registry_search(conn: &Connection, id: &'static str, term: &str) -> Result<Vec<Cand>, String> {
+    let q = mt_sources::SearchQuery {
+        title: term.to_string(),
+        ..Default::default()
+    };
+    let outcomes = crate::source_registry::search_all(conn, &q, &[id]);
+    match outcomes.into_iter().find(|(sid, _)| sid == id) {
+        Some((_, Ok(hits))) => Ok(hits.into_iter().map(cand_from_source).collect()),
+        Some((_, Err(e))) => Err(e.to_string()),
+        // 被熔断或配置同步关掉：按「暂时不可用」处理，不能当成「这首歌没有」。
+        None => Err(format!("{id} 暂时不可用（未派发或熔断中）")),
+    }
+}
+
+/// `SourceCandidate` → 文本源统一候选。适配器把多个艺术家用 ` & ` 连接，
+/// 这里拆回列表（`textsearch` 的集合语义需要每个艺术家独立）。
+fn cand_from_source(c: mt_sources::SourceCandidate) -> Cand {
+    let artists = c
+        .artist
+        .map(|a| {
+            a.split(" & ")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    Cand {
+        title: c.title.unwrap_or_default(),
+        artists,
+        album: c.album,
+        year: c.year,
+        duration_sec: c.duration_sec,
+    }
 }
 
 /// 文本源的节奏与熔断：限流保护。
@@ -207,17 +222,10 @@ pub(crate) mod rate_guard {
     }
 
     /// 探针：用一个**几乎必然有结果**的查询去问源。返回 true 表示源已不可用。
-    pub fn canary_blocked(src: &'static str) -> bool {
+    pub fn canary_blocked(conn: &rusqlite::Connection, src: &'static str) -> bool {
         pace(src);
         // 中文流行里覆盖最广的几首之一，正常时一定有结果
-        let empty = match src {
-            "netease" => mt_sources::NetEase::default()
-                .search_tracks("周杰伦 稻香", 3)
-                .map(|h| h.is_empty()),
-            _ => mt_sources::QQMusic::default()
-                .search_tracks("周杰伦 稻香", 3)
-                .map(|h| h.is_empty()),
-        };
+        let empty = super::registry_search(conn, src, "周杰伦 稻香").map(|h| h.is_empty());
         // 网络错误不算「被限流」，交给上层当失败处理
         matches!(empty, Ok(true))
     }

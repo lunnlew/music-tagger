@@ -529,12 +529,33 @@ pub(crate) struct MatchReq {
 /// U3：额外给每个候选一个 `score_breakdown`——逐维相似度、权重、实际贡献和证据。
 /// 只暴露既有打分结果（`mt_core::score::ScoreBreakdown` + `Weights::default()`），
 /// 不重新算分、不改算法；没有构成的候选（指纹置信度）显式为 null。
+///
+/// #1031 第 3b-2 片：每个候选带 `fusion`（多源投票置信度 + 分档 + 字段证据），
+/// 顶层带 `fusion`（全部融合字段 + 总体档位）。置信度只作展示，不改变 `pick`
+/// 与采纳判定（安全阈值 0.85 / `MIN_MARGIN` 保持原样）。
 pub(crate) fn match_payload(cands: Vec<matcher::MatchCand>) -> serde_json::Value {
+    match_payload_with_current(cands, &mt_sources::fuse::Current::default())
+}
+
+/// 带本地当前标签的 `/api/match` 响应体：融合时按 `current` 过滤掉与现值
+/// 相同的字段（与 `fuse_candidates` 的提案语义一致）。
+pub(crate) fn match_payload_with_current(
+    mut cands: Vec<matcher::MatchCand>,
+    current: &mt_sources::fuse::Current,
+) -> serde_json::Value {
     let pick = matcher::pick(&cands);
     let evidence: Vec<_> = cands
         .iter()
         .map(|c| matcher::field_evidence(c, &cands))
         .collect();
+    let fused = matcher::fuse_match_candidates(&cands, current);
+    for cand in &mut cands {
+        if cand.fusion.is_none() {
+            cand.fusion = Some(matcher::candidate_fusion_for(cand, &fused));
+        }
+    }
+    let fusion_fields = matcher::merge_candidate_fusion_fields(&cands);
+    let overall_tier = matcher::overall_fusion_tier(&fusion_fields);
     let mut items = Vec::with_capacity(cands.len());
     for (cand, ev) in cands.into_iter().zip(evidence) {
         let breakdown = score_breakdown(&cand, &ev);
@@ -554,6 +575,11 @@ pub(crate) fn match_payload(cands: Vec<matcher::MatchCand>) -> serde_json::Value
     serde_json::json!({
         "candidates": items,
         "pick": { "best": pick.best, "ambiguous": pick.ambiguous, "margin": pick.margin },
+        "fusion": {
+            "tier": overall_tier.as_str(),
+            "tier_label": overall_tier.label_zh(),
+            "fields": fusion_fields,
+        },
     })
 }
 
@@ -805,23 +831,14 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
                     .as_ref()
                     .map(|c| matcher::local_meta(c, track_id))
                     .unwrap_or_default();
-                // #1031 第 3b-2b 片：文本源候选统一走 SourceRegistry（多源派发 seam）。
-                // 开库成功时用 registry 版；开库失败时回落既有 search_text_against。
+                // #1031 第 3b-1 片：文本源候选统一走 SourceRegistry（多源派发 seam）。
+                // 开库失败时 fail-closed 返回空候选（与 #102「无法核对开关按关闭处理」同口径），
+                // 不再回落绕过 registry 的旧 search_text_against 路径。
                 let text = match (conn.as_ref(), title.as_deref()) {
                     (Some(c), Some(t)) => {
                         matcher::registry_text_candidates(c, &local, t, artist.as_deref())
                     }
-                    _ => title
-                        .as_deref()
-                        .map(|t| {
-                            matcher::search_text_against(
-                                conn.as_ref(),
-                                &local,
-                                t,
-                                artist.as_deref(),
-                            )
-                        })
-                        .unwrap_or_default(),
+                    _ => Vec::new(),
                 };
                 if text.is_empty() && fp.is_none() {
                     return other;

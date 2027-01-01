@@ -32,7 +32,7 @@ pub struct Current {
 }
 
 /// 一条融合后的建议。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct FusedProposal {
     pub field: String,
     pub value: String,
@@ -66,6 +66,66 @@ fn norm(s: &str) -> String {
 struct Group {
     value: String,
     sources: Vec<String>,
+}
+
+/// 融合置信度分档下限（#1031 第 3b-2 片，对齐 LenoMusic `tier`）。
+///
+/// 只用于**展示/解释**多源融合置信度，不改变采纳判定（采纳仍由
+/// `/api/match` 的 `MIN_SCORE`/`MIN_MARGIN` 与后台刮削的 `MIN_SCORE` 决定）。
+/// LenoMusic 的四档：≥85 高置信 / 70–84 建议核对 / 50–69 低分 / <50 未匹配。
+pub const TIER_HIGH_MIN: f32 = 0.85;
+pub const TIER_REVIEW_MIN: f32 = 0.70;
+pub const TIER_LOW_MIN: f32 = 0.50;
+
+/// 融合置信度档位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfidenceTier {
+    /// ≥ 0.85：多源一致/多数支持，高置信。
+    High,
+    /// ≥ 0.70：建议核对。
+    Review,
+    /// ≥ 0.50：低分。
+    Low,
+    /// < 0.50：未匹配。
+    Unmatched,
+}
+
+impl ConfidenceTier {
+    /// API 契约里的稳定字符串（前端按它分档，不解析文案）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConfidenceTier::High => "high",
+            ConfidenceTier::Review => "review",
+            ConfidenceTier::Low => "low",
+            ConfidenceTier::Unmatched => "unmatched",
+        }
+    }
+
+    /// 中文展示文案。
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            ConfidenceTier::High => "高置信",
+            ConfidenceTier::Review => "建议核对",
+            ConfidenceTier::Low => "低置信",
+            ConfidenceTier::Unmatched => "未匹配",
+        }
+    }
+}
+
+/// 把融合置信度映射到档位（对齐 LenoMusic `tier`）。
+///
+/// `NaN` 与小于 0.50 的值都落到 `Unmatched`（比较为 false，安全兜底）。
+pub fn confidence_tier(confidence: f32) -> ConfidenceTier {
+    if confidence >= TIER_HIGH_MIN {
+        ConfidenceTier::High
+    } else if confidence >= TIER_REVIEW_MIN {
+        ConfidenceTier::Review
+    } else if confidence >= TIER_LOW_MIN {
+        ConfidenceTier::Low
+    } else {
+        ConfidenceTier::Unmatched
+    }
 }
 
 /// 融合候选，按字段产出建议（只产出「与现值不同」的字段）。
@@ -188,6 +248,30 @@ mod tests {
             score_hint: 0.0,
             raw: serde_json::Value::Null,
         }
+    }
+
+    /// #1031 第 3b-2 片：置信度分档对齐 LenoMusic `tier`（≥0.85 高置信 /
+    /// ≥0.70 建议核对 / ≥0.50 低置信 / <0.50 未匹配），且只用于展示。
+    #[test]
+    fn confidence_tier_matches_lenomusic_bands() {
+        assert_eq!(confidence_tier(1.0), ConfidenceTier::High);
+        assert_eq!(confidence_tier(0.85), ConfidenceTier::High);
+        assert_eq!(confidence_tier(0.849), ConfidenceTier::Review);
+        assert_eq!(confidence_tier(0.80), ConfidenceTier::Review);
+        assert_eq!(confidence_tier(0.70), ConfidenceTier::Review);
+        assert_eq!(confidence_tier(0.699), ConfidenceTier::Low);
+        assert_eq!(confidence_tier(0.50), ConfidenceTier::Low);
+        assert_eq!(confidence_tier(0.499), ConfidenceTier::Unmatched);
+        assert_eq!(confidence_tier(0.0), ConfidenceTier::Unmatched);
+        assert_eq!(confidence_tier(f32::NAN), ConfidenceTier::Unmatched);
+        // 契约字符串与中文文案互不混淆。
+        assert_eq!(ConfidenceTier::High.as_str(), "high");
+        assert_eq!(ConfidenceTier::Review.as_str(), "review");
+        assert_eq!(ConfidenceTier::Low.as_str(), "low");
+        assert_eq!(ConfidenceTier::Unmatched.as_str(), "unmatched");
+        assert_eq!(ConfidenceTier::High.label_zh(), "高置信");
+        assert_eq!(ConfidenceTier::Review.label_zh(), "建议核对");
+        assert_eq!(ConfidenceTier::Unmatched.label_zh(), "未匹配");
     }
 
     #[test]
