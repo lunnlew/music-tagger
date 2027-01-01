@@ -272,14 +272,17 @@ export function ReviewPage() {
             changes: realChanges(p).map((x) => ({ field: x.field, from: x.from, to: x.to })),
             source: { kind: "User" },
             request_id: `review-${p.track_id}-${Date.now()}`,
-            // 手动接受：不走分级自动化，置信度不适用
-            confidence: null,
+            // 迭代 11 / P1-2：交互式接受与「全部接受」/后台自动写同走一道写入门控。
+            // source=User 只标记发起者（审计），不再豁免分级/置信度/锁；
+            // 置信度以库里提案 score 为准（后端权威，防客户端自报高分绕过），这里带上仅作兜底。
+            confidence: p.score ?? null,
             // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
             origin: "review",
           })
         : null;
-    // #1018：字段锁/引擎锁把这次写入拦下时，后端返回 outcome=skipped。
-    // 继续 mark-accepted 会让建议从队列消失、实际一个字节没写。
+    // #1018：字段锁/引擎锁/分级把这次写入拦下时，后端返回 outcome=skipped，
+    // 或部分写入但仍有被门控码拦下的字段。继续 mark-accepted 会让建议从队列消失，
+    // 被拦下的字段一个字节没写却也没人再看到。
     if (!acceptSucceeded(res)) {
       const why = (res?.skipped ?? [])
         .map((s) => `${s.field}: ${reasonLabel(s.reason, t)}`)

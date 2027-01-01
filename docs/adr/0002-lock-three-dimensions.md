@@ -56,7 +56,7 @@ CREATE TABLE lock (
 ## 后果
 
 - schema 需要迁移（新增 `effect` 列、把旧 `kind` 值迁移到 `effect`），旧数据按「business + readonly」这类组合映射。
-- 写入准入（`patches::write_admission`）要按「谁持有」与「禁止什么」分别判定：engine/selfprotect 的锁直接拦；business 的锁拦自动流程与批量动作，不拦用户手动改单个字段。
+- 写入准入（`patches::write_admission` / `write_admission_for`）要按「谁持有」与「禁止什么」分别判定：engine/selfprotect 的锁直接拦；business 的锁拦自动流程与批量动作，不拦用户手动改单个字段。**迭代 11（P1-2）澄清**：从提案接受的交互式写入（复核页/单曲页/队列条/详情面板/批量刮削的「接受」，`origin` ∈ `review` / `scrape-batch`）与批量接受同属「机器驱动的批量动作」形状，业务锁生效；`source=User` 只是发起者标记，不是豁免票。真正的手动单字段编辑（`origin=null`，如曲目页保存）仍按 Q14 放行。
 - 扫描与整理归档的准入同样要查 scope 链（库 → 目录 → 专辑 → 曲目 → 字段）。
 - 界面只暴露业务锁（用户主动加的）；工程锁与自保锁是内部概念，不与用户沟通。
 - 锁抽屉/锁列表要显示「谁持有 + 禁止什么 + 作用在哪」三列信息。

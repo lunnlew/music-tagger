@@ -15,6 +15,9 @@ type Translate = (key: string) => string;
 /** 固定门控码 → 中文 i18n 键（中文是源语言，dict.en / dict.zh-hant 提供译文） */
 const REASON_KEY: Record<string, string> = {
   low_confidence: "置信度不足",
+  // 交互式接受与自动/批量走同一道闸门后，低分文本兜底提案也会以这个码被拦下。
+  no_confidence: "未带置信度",
+  "policy:L0": "L0 只建议",
   "policy:L1_fill_only": "L1 只补空，不覆盖已有值",
   "policy:overwrite_not_allowed": "当前级别不允许覆盖已有值",
   // #823 / #461 残余 1：这一维有两个来源说法不同，必须先裁决再谈覆盖。
@@ -53,8 +56,14 @@ const FIELD_LOW_CONFIDENCE_PREFIX = "policy:field_low_confidence:";
  */
 const LOW_MARGIN_PREFIX = "policy:low_margin:";
 
+/** 锁码带作用域后缀（`locked:field` / `locked:track` / `locked:library` …），按前缀识别。 */
+const LOCKED_PREFIX = "locked:";
+
 export function reasonLabel(reason: string | null | undefined, t: Translate): string {
   if (reason === null || reason === undefined) return "";
+  if (reason === "locked:field") return t("字段已锁定");
+  if (reason === "locked:track") return t("曲目已锁定");
+  if (reason.startsWith(LOCKED_PREFIX)) return t("已锁定");
   if (reason.startsWith(BELOW_FLOOR_PREFIX)) return t("置信度不足");
   if (reason.startsWith(BAND_DEGRADED_PREFIX)) return t("本档抽检精度失准，已降级为建议");
   if (reason.startsWith(FIELD_LOW_CONFIDENCE_PREFIX))

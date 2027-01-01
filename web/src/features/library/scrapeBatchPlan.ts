@@ -77,6 +77,35 @@ export interface ScrapeBatchItem {
   track_id: number;
   ok: boolean;
   proposals: unknown[];
+  /** 整条建议的置信度：交互式写入与「全部接受」共用同一道闸门，提交时必须带上 */
+  score?: number | null;
+}
+
+/** `POST /api/patches` 的写入结果里本模块关心的字段（与 `WriteResultDto` 一致）。 */
+export interface ScrapePatchOutcome {
+  outcome?: string | null;
+  skipped?: readonly { field: string; reason: string }[];
+}
+
+/**
+ * 这次补丁写入是否被门控拦下（需要计「跳过」而不是「已刮削」）。
+ *
+ * 口径与 `acceptTargets.acceptSucceeded` / 后端 `patches::is_gate_code` 相同：
+ * `outcome=skipped` 整条没写；`outcome=written` 但仍有被 `policy:*` /
+ * `low_confidence` / `no_confidence` 拦下的字段时，那些字段留在复核队列，
+ * 不能算整首已接受。纯字段锁跳过的部分写入仍按成功计（与全部接受一致）。
+ * 这里不直接 import acceptTargets：`node --test` 直接加载本文件时，无扩展名的
+ * 运行时 import 在 ESM 下解析不了；改动口径时两处与后端一起改。
+ */
+function patchBlocked(res: ScrapePatchOutcome | void | null): boolean {
+  if (res == null) return false;
+  if (res.outcome === "skipped") return true;
+  return (res.skipped ?? []).some(
+    (s) =>
+      s.reason.startsWith("policy:") ||
+      s.reason === "low_confidence" ||
+      s.reason === "no_confidence",
+  );
 }
 
 /** 批量刮削的运行闸：可暂停、可继续，停止不可逆（#755）。 */
@@ -134,8 +163,8 @@ export function createScrapeGate(): ScrapeGate {
 /** 跑一块要用的外部动作（真实实现走 `scrapeApi.batch` / `tracksApi.patch`）。 */
 export interface ScrapePlanDeps {
   scrape(ids: readonly number[]): Promise<{ items: ScrapeBatchItem[]; album_shadow?: AlbumShadowSummary }>;
-  /** 把一首的建议写进库；抛错即算这一首写入失败 */
-  patch(item: ScrapeBatchItem): Promise<void>;
+  /** 把一首的建议写进库；抛错算写入失败；返回被门控拦下的结果算跳过（不是已刮削） */
+  patch(item: ScrapeBatchItem): Promise<ScrapePatchOutcome | void>;
   /** 每块结束后回报累计进度（暂停期间不回报——没有新结果） */
   onProgress?(runs: readonly ScrapeRun[], summary: ScrapeSummary): void;
 }
@@ -166,16 +195,18 @@ export async function runScrapePlan(
     const r = await deps.scrape(batch);
     let applied = 0;
     let failed = 0;
+    let blocked = 0;
     for (const it of r.items) {
       if (!it.ok || it.proposals.length === 0) continue;
       try {
-        await deps.patch(it);
-        applied += 1;
+        const res = await deps.patch(it);
+        if (patchBlocked(res)) blocked += 1;
+        else applied += 1;
       } catch {
         failed += 1;
       }
     }
-    runs.push({ sent: batch, items: r.items, applied, failed, album_shadow: r.album_shadow });
+    runs.push({ sent: batch, items: r.items, applied, failed, blocked, album_shadow: r.album_shadow });
     deps.onProgress?.(runs, summarizeScrapeRuns(runs, planned));
   }
   return {
@@ -193,6 +224,8 @@ export interface ScrapeRun {
   /** 写入成功后计入 applied 的曲目；写入失败计入 failed */
   applied: number;
   failed: number;
+  /** 写入被写入门控拦下（字段留在复核队列）的曲目；计入 summary.skipped，不冒充 applied */
+  blocked?: number;
   /** 这一块的响应带来的影子跨组汇总；`legacy` 档没有（`undefined`） */
   album_shadow?: AlbumShadowSummary;
 }
@@ -200,7 +233,7 @@ export interface ScrapeRun {
 export interface ScrapeSummary {
   /** 有建议且写成功的曲目数 */
   applied: number;
-  /** 无建议 / 置信度不足 / 服务端 ok=false / 请求没回来的曲目数 */
+  /** 无建议 / 置信度不足 / 服务端 ok=false / 写入被门控拦下 / 请求没回来的曲目数 */
   skipped: number;
   /** 有建议但补丁写入失败的曲目数 */
   failed: number;
@@ -226,6 +259,9 @@ export function summarizeScrapeRuns(runs: readonly ScrapeRun[], planned: number)
   for (const run of runs) {
     applied += run.applied;
     failed += run.failed;
+    // 写入被门控拦下的曲目（ok=true 且有建议，但写入门控没放行）：计 skipped，
+    // 不能因为「请求成功返回」就冒充已刮削。
+    skipped += run.blocked ?? 0;
     processed += run.items.length;
     // 发出去但没返回的曲目：没有建议可写，计 skipped（不是写入失败）。
     skipped += Math.max(0, run.sent.length - run.items.length);

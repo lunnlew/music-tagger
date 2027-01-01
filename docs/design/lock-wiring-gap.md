@@ -86,8 +86,8 @@
 
 **注意**：现有 `apply_patch` 的调用方有的期待「直接写」（如 `/api/patches` 手动编辑）。
 所以**准入判断要能区分自动与手动**：
-- 手动（`ConfirmSource::User`）→ 绕过自动分级，但**仍然尊重业务锁**（锁是用户自己设的，手动编辑自己的曲子也不该被锁挡住）
-- 自动（Policy/Import）→ 走完整准入
+- 手动（`ConfirmSource::User`，**且不是从提案派生**：单曲页手改字段等）→ 绕过自动分级，业务锁按 Q14 动作形状也不挡单个字段；engine/selfprotect 锁仍挡
+- 自动（Policy/Import）与**提案派生的交互式接受**（迭代 11 / P1-2 起：`origin` ∈ `review` / `scrape-batch` / `scrape`）→ 走完整准入；`source=User` 只标记发起者，不再豁免分级或锁
 
 **测试**：
 - 加业务锁 → 自动写回被跳过，回报含 `locked`

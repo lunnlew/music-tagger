@@ -5,6 +5,8 @@ import { t } from "../../i18n";
 import { Btn } from "../../components/ui";
 import { confirmDialog, runWriteFile } from "../../components/Dialog";
 import { ApiError, coverApi, fileWriteApi, scrapeApi, tracksApi } from "../../api/client";
+import { acceptSucceeded } from "../review/acceptTargets";
+import { reasonLabel } from "../review/reasonLabel";
 import { useReadOnly } from "./useReadOnly";
 import { FIELD_LABEL } from "./fieldLabels";
 
@@ -149,20 +151,30 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
   const accept = async () => {
     if (!pending) return;
     setBusy(true);
-    // 先写入，成功才标记已处理
+    // 先写入，成功才标记已处理（迭代 11 / P1-2：与全部接受同一道写入门控）
+    let res: Awaited<ReturnType<typeof tracksApi.patch>> | null = null;
     try {
-      await tracksApi.patch({
+      res = await tracksApi.patch({
         track_id: trk.id,
         changes: realChanges.map((p) => ({ field: p.field, from: p.from, to: p.to })),
         source: { kind: "User" },
         request_id: `detail-${trk.id}-${Date.now()}`,
-        // 手动写入：不走分级自动化，置信度不适用
-        confidence: null,
+        // 置信度以库里提案 score 为准（后端权威，防绕过），这里带上仅作兜底。
+        confidence: pending.score ?? null,
         // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
         origin: "review",
       });
     } catch (e) {
       setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}（建议已保留）` : "写入失败：后端不可达（建议已保留）");
+      setBusy(false);
+      return;
+    }
+    // 被字段锁/引擎锁/分级/置信度拦下：不能标已接受，建议保留在复核队列并给出原因。
+    if (!acceptSucceeded(res)) {
+      const why = (res?.skipped ?? [])
+        .map((s) => `${s.field}: ${reasonLabel(s.reason, t)}`)
+        .join("；");
+      setMsg(why ? `${t("写入被拦下，建议已保留")}：${why}` : t("写入被拦下，建议已保留"));
       setBusy(false);
       return;
     }

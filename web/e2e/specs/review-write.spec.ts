@@ -46,19 +46,27 @@ async function dropLibrary(api: TestApi, id: number) {
   await writeApi<unknown>(api, `/api/libraries/${id}`, "DELETE").catch(() => undefined);
 }
 
-/** 低置信度 Policy 写：不落库，但会把字段转进复核队列（无需外部源）。 */
+/**
+ * 造一条待复核提案：不落库，但把字段转进复核队列（无需外部源）。
+ *
+ * 迭代 11 / P1-2：交互式接受不再因 source=User 豁免写入门控，与「全部接受」
+ * 走同一道闸。以前这里用 0.5 分入队，复核页点「接受」会被置信度闸拦下（这正是
+ * 统一后应有的行为）。为了继续验证「接受 → 写库」路径，改用高分提案：
+ * 全局级别留 L2，以 Policy level=1 覆盖已有标题 → 被 `policy:L1_fill_only`
+ * 拦下并入队（score 0.96，足够后续交互式接受在 L2 放行）。
+ */
 async function queueProposal(api: TestApi, track: TrackRow, to: string) {
   // 别的 spec 可能把全局自动化级别留在 L0；L0 会在闸门口直接拦住，
-  // 不会转复核队列。这里确保级别 ≥ L1（一次性 server，用完即弃）。
+  // 不会转复核队列。这里确保级别 ≥ L2（覆盖已有标题 + 交互式接受都够用）。
   const cfg = await api.get<{ level: number }>("/api/automation/config");
-  if (cfg.level === 0) {
-    await writeApi<{ ok: boolean }>(api, "/api/automation/config", "PUT", { level: 1 });
+  if (cfg.level < 2) {
+    await writeApi<{ ok: boolean }>(api, "/api/automation/config", "PUT", { level: 2 });
   }
   const r = await writeApi<PatchResult>(api, "/api/patches", "POST", {
     track_id: track.id,
     changes: [{ field: "title", from: track.title, to }],
     source: { kind: "Policy", level: 1 },
-    confidence: 0.5,
+    confidence: 0.96,
     request_id: `e2e-propose-${track.id}-${Date.now()}`,
   });
   expect(r.outcome).toBe("skipped");

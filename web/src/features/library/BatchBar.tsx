@@ -365,15 +365,18 @@ export function BatchBar({
       const out = await runScrapePlan(plan, gate, {
         scrape: (ids) => scrapeApi.batch([...ids]),
         patch: async (it) => {
-          await tracksApi.patch({
+          // 迭代 11 / P1-2：批量刮削写入与复核页/全部接受走**同一道**写入门控。
+          // source=User 只标记发起者（审计）；origin=scrape-batch 让后端挂上该曲提案的
+          // score/分差/来源/冲突证据（以库里提案行为准，防绕过）。
+          return tracksApi.patch({
             track_id: it.track_id,
             changes: (it.proposals as Array<{ field: string; from: string | null; to: string | null }>).map(
               (p) => ({ field: p.field, from: p.from, to: p.to }),
             ),
             source: { kind: "User" },
             request_id: `scrape-${it.track_id}-${Date.now()}`,
-            // 手动写入：不走分级自动化，置信度不适用
-            confidence: null,
+            // 置信度以库里提案 score 为准（后端权威），这里带上仅作兜底。
+            confidence: it.score ?? null,
             // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
             origin: "scrape-batch",
           });

@@ -304,6 +304,44 @@ test("#755 全程不暂停、不停止：行为和旧循环一致（每批都发
   assert.equal(out.summary.applied, 12);
 });
 
+// ---- 迭代 11 / P1-2：写入被门控拦下要计 skipped，不冒充已刮削 --------------------
+
+test("写入被门控拦下的曲目计 skipped，不冒充 applied", async () => {
+  const plan = planScrapeBatches(ids(3), new Set());
+  const gate = createScrapeGate();
+  const deps = {
+    scrape: async (batch) => ({
+      items: batch.map((id) => ({ track_id: id, ok: true, score: 0.95, proposals: [{ field: "title" }] })),
+    }),
+    patch: async (it) => {
+      if (it.track_id === 1) return { outcome: "skipped", skipped: [{ field: "title", reason: "policy:L1_fill_only" }] };
+      if (it.track_id === 2)
+        return { outcome: "written", skipped: [{ field: "title", reason: "policy:below_floor:0.90" }] };
+      // 第 3 首只有字段锁跳过：与「全部接受」同口径，仍算已接受。
+      return { outcome: "written", skipped: [{ field: "album", reason: "locked:field" }] };
+    },
+  };
+  const out = await withTimeout(runScrapePlan(plan, gate, deps), 2000, "被门控的写入应正常收尾");
+  assert.equal(out.summary.applied, 1, "只有字段锁跳过的第 3 首算已刮削");
+  assert.equal(out.summary.skipped, 2, "整条 skipped 与带门控码的部分写入计 skipped");
+  assert.equal(out.summary.failed, 0, "门控拦下不是写入失败");
+  assert.equal(out.summary.processed, 3);
+});
+
+test("patch 仍不返回结果时按成功计（旧调用方兼容）", async () => {
+  const plan = planScrapeBatches(ids(2), new Set());
+  const gate = createScrapeGate();
+  const deps = {
+    scrape: async (batch) => ({
+      items: batch.map((id) => ({ track_id: id, ok: true, proposals: [{ field: "title" }] })),
+    }),
+    patch: async () => undefined,
+  };
+  const out = await withTimeout(runScrapePlan(plan, gate, deps), 2000, "旧调用方应正常收尾");
+  assert.equal(out.summary.applied, 2);
+  assert.equal(out.summary.skipped, 0);
+});
+
 // ---------- 影子汇总（#15 AC2：批量完成提示里给「会改变多少条」） ----------
 
 /** 造一块结果：`items` 是服务端返回的曲目，`shadow` 是响应里的跨组汇总（可省）。 */

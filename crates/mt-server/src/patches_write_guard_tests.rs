@@ -2000,10 +2000,11 @@ fn low_margin_overwrite_is_queued_with_margin_preserved() {
     assert_eq!(p["top_score"], 0.99, "其它顶层字段也要原样保留");
 }
 
-/// #1017：`ambiguous=true` 的提案在 Policy 来源下必须整体转复核；
-/// 人工逐条接受（User）仍可写——用户已经看到两个候选并显式选了这一条。
+/// #1017 / 迭代 11 P1-2：`ambiguous=true` 的提案在 Policy 与交互式接受
+/// （User + origin=review）下**结果一致**：整体转复核、库值不动。
+/// 用户确实要采用其中一个值，走单曲页的手动字段编辑（origin=None）。
 #[test]
-fn ambiguous_proposal_is_not_auto_written_but_manual_accept_works() {
+fn ambiguous_proposal_is_not_auto_written_but_manual_edit_works() {
     let e = env("ambiguous-gate");
     e.conn
         .execute(
@@ -2042,6 +2043,35 @@ fn ambiguous_proposal_is_not_auto_written_but_manual_accept_works() {
         .unwrap_or_default();
     assert_eq!(tags.title, None, "被拦下时库值必须保持不变");
 
+    // 交互式接受（复核页/单曲页）与 Policy 自动写入结果必须一致：也拦。
+    let interactive = PatchRequest {
+        track_id: 1,
+        changes: vec![mt_api::FieldChangeDto {
+            field: "title".into(),
+            from: None,
+            to: Some("晚风".into()),
+        }],
+        source: ConfirmSourceDto::User,
+        request_id: Some("ambiguous-interactive".into()),
+        confidence: None,
+        margin: None,
+        origin: Some("review".into()),
+        batch_id: None,
+    };
+    let out = accept_proposal(&e.conn, &interactive, Some("review")).unwrap();
+    assert_eq!(out.outcome, "skipped", "交互式接受也要过歧义闸");
+    assert!(
+        out.skipped.iter().any(|s| s.reason == "policy:ambiguous"),
+        "跳过原因应指出歧义：{:?}",
+        out.skipped
+    );
+    let tags = mt_db::repo::current_tags_from_tag_row(&e.conn, mt_core::TrackId(1))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    assert_eq!(tags.title, None, "被拦下时库值必须保持不变");
+
+    // 真正的用户手动编辑字段（不是接受建议）仍走 Q14 的放行路径。
     let manual = PatchRequest {
         track_id: 1,
         changes: vec![mt_api::FieldChangeDto {
@@ -2053,11 +2083,11 @@ fn ambiguous_proposal_is_not_auto_written_but_manual_accept_works() {
         request_id: Some("ambiguous-manual".into()),
         confidence: None,
         margin: None,
-        origin: Some("review".into()),
+        origin: None,
         batch_id: None,
     };
-    let out = accept_proposal(&e.conn, &manual, Some("review")).unwrap();
-    assert_eq!(out.outcome, "written", "人工逐条接受不受歧义闸影响");
+    let out = accept_proposal(&e.conn, &manual, None).unwrap();
+    assert_eq!(out.outcome, "written", "手动编辑字段不受歧义闸影响");
     let tags = mt_db::repo::current_tags_from_tag_row(&e.conn, mt_core::TrackId(1))
         .ok()
         .flatten()
@@ -3869,4 +3899,607 @@ fn policy_skip_is_audited() {
         .unwrap();
     assert!(n >= 1, "分级拦下应留审计，实际 {n} 条");
     let _ = std::fs::remove_dir_all(&e.dir);
+}
+
+// —— 迭代 11 P1-2：交互式接受与「全部接受」/Policy 同一套写入门控 ——
+
+fn parity_change(field: &str, from: Option<&str>, to: &str) -> FieldChangeDto {
+    FieldChangeDto {
+        field: field.into(),
+        from: from.map(str::to_string),
+        to: Some(to.to_string()),
+    }
+}
+
+fn parity_seed_proposal(conn: &Connection, score: f64, payload: serde_json::Value) {
+    conn.execute("DELETE FROM scrape_proposal", []).unwrap();
+    conn.execute(
+        "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+         VALUES (1, 'pending', ?1, ?2, unixepoch())",
+        params![score, payload.to_string()],
+    )
+    .unwrap();
+}
+
+fn parity_set_level(conn: &Connection, level: &str) {
+    conn.execute(
+        "INSERT INTO preference (key, value) VALUES ('automation_level', ?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![level],
+    )
+    .unwrap();
+}
+
+fn parity_tags(conn: &Connection) -> mt_core::TagSet {
+    mt_db::repo::current_tags_from_tag_row(conn, mt_core::TrackId(1))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// 同一场景分别走交互式接受（`User` + `origin=review`，生产复核页/单曲页请求）
+/// 与「全部接受」同款 `Policy` 请求，并断言两边结果一致（结果、跳过原因、
+/// 库值、待复核提案行）。
+fn parity_run(
+    case: &str,
+    seed: impl Fn(&Connection),
+    changes: Vec<FieldChangeDto>,
+) -> (Env, Env, WriteResultDto, WriteResultDto) {
+    let a = env(&format!("parity-{case}-interactive"));
+    let b = env(&format!("parity-{case}-policy"));
+    seed(&a.conn);
+    seed(&b.conn);
+
+    let interactive_req = PatchRequest {
+        track_id: 1,
+        changes: changes.clone(),
+        source: ConfirmSourceDto::User,
+        request_id: Some(format!("parity-{case}-interactive")),
+        // 生产交互式请求可以不带 confidence：后端以提案行 score 为准。
+        confidence: None,
+        margin: None,
+        origin: Some("review".into()),
+        batch_id: None,
+    };
+    let interactive = accept_proposal(&a.conn, &interactive_req, None).unwrap();
+
+    let score: f64 = b
+        .conn
+        .query_row(
+            "SELECT score FROM scrape_proposal WHERE track_id=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0.0);
+    let policy_req = batch_accept_patch_request(&b.conn, 1, changes, score, None);
+    let policy =
+        accept_proposal_with_conflicts(&b.conn, &policy_req, Some("scrape"), &[], None).unwrap();
+
+    assert_eq!(
+        interactive.outcome, policy.outcome,
+        "{case}: 交互式接受与全部接受的结果必须一致"
+    );
+    assert_eq!(
+        interactive.fields, policy.fields,
+        "{case}: 写入字段数必须一致"
+    );
+    assert_eq!(
+        interactive.skipped, policy.skipped,
+        "{case}: 跳过字段与原因必须一致"
+    );
+    assert_eq!(
+        parity_tags(&a.conn),
+        parity_tags(&b.conn),
+        "{case}: 两条路径写完后的库值必须一致"
+    );
+    let proposal_row = |conn: &Connection| -> Option<(String, String)> {
+        conn.query_row(
+            "SELECT status, payload FROM scrape_proposal WHERE track_id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()
+    };
+    assert_eq!(
+        proposal_row(&a.conn),
+        proposal_row(&b.conn),
+        "{case}: 待复核提案行（收窄后的 payload）必须一致"
+    );
+    (a, b, interactive, policy)
+}
+
+fn assert_skipped_reason(out: &WriteResultDto, reason: &str, case: &str) {
+    assert_eq!(
+        out.outcome, "skipped",
+        "{case}: 应被拦下：{:?}",
+        out.skipped
+    );
+    assert_eq!(
+        out.skipped.first().map(|s| s.reason.as_str()),
+        Some(reason),
+        "{case}: 跳过原因必须是 {reason}：{:?}",
+        out.skipped
+    );
+}
+
+fn assert_skipped_prefix(out: &WriteResultDto, prefix: &str, case: &str) {
+    assert_eq!(
+        out.outcome, "skipped",
+        "{case}: 应被拦下：{:?}",
+        out.skipped
+    );
+    let reason = out
+        .skipped
+        .first()
+        .map(|s| s.reason.as_str())
+        .unwrap_or_default();
+    assert!(
+        reason.starts_with(prefix),
+        "{case}: 跳过原因应以 {prefix} 开头：{:?}",
+        out.skipped
+    );
+}
+
+/// 字段锁 / 业务锁：交互式接受不再豁免业务锁，与全部接受同样被拦。
+#[test]
+fn interactive_accept_matches_policy_under_locks() {
+    let changes = vec![parity_change("title", Some("旧标题"), "新标题")];
+    let (_a, _b, i, p) = parity_run(
+        "track-lock",
+        |c| {
+            parity_set_level(c, "2");
+            c.execute("INSERT INTO tag (track_id, title) VALUES (1, '旧标题')", [])
+                .unwrap();
+            parity_seed_proposal(
+                c,
+                0.99,
+                serde_json::json!({
+                    "margin": 0.5,
+                    "proposals": [{"field": "title", "from": "旧标题", "to": "新标题", "source": "discogs"}],
+                }),
+            );
+            lock_with(c, "business", "readonly", "track", Some("1"));
+        },
+        changes.clone(),
+    );
+    assert_skipped_reason(&i, "locked:track", "交互式-曲目锁");
+    assert_skipped_reason(&p, "locked:track", "Policy-曲目锁");
+    assert_eq!(parity_tags(&_a.conn).title.as_deref(), Some("旧标题"));
+    assert_eq!(parity_tags(&_b.conn).title.as_deref(), Some("旧标题"));
+
+    // 字段锁（nooverwrite）：覆盖被拦、补空放行，两条路径结果一致。
+    let (a, _b, i, p) = parity_run(
+        "field-lock-overwrite",
+        |c| {
+            parity_set_level(c, "2");
+            c.execute("INSERT INTO tag (track_id, title) VALUES (1, '旧标题')", [])
+                .unwrap();
+            parity_seed_proposal(
+                c,
+                0.99,
+                serde_json::json!({
+                    "margin": 0.5,
+                    "proposals": [{"field": "title", "from": "旧标题", "to": "新标题", "source": "discogs"}],
+                }),
+            );
+            lock_with(c, "business", "nooverwrite", "field", Some("1:title"));
+        },
+        changes,
+    );
+    assert_skipped_reason(&i, "locked:field", "交互式-字段锁-覆盖");
+    assert_skipped_reason(&p, "locked:field", "Policy-字段锁-覆盖");
+    assert_eq!(parity_tags(&a.conn).title.as_deref(), Some("旧标题"));
+
+    let (a, _b, i, p) = parity_run(
+        "field-lock-fill",
+        |c| {
+            parity_set_level(c, "2");
+            parity_seed_proposal(
+                c,
+                0.99,
+                serde_json::json!({
+                    "margin": 0.5,
+                    "proposals": [{"field": "album", "from": null, "to": "新专辑", "source": "discogs"}],
+                }),
+            );
+            lock_with(c, "business", "nooverwrite", "field", Some("1:album"));
+        },
+        vec![parity_change("album", None, "新专辑")],
+    );
+    assert_eq!(i.outcome, "written");
+    assert_eq!(p.outcome, "written");
+    assert_eq!(parity_tags(&a.conn).album.as_deref(), Some("新专辑"));
+}
+
+/// 生效级别与置信度：L1 覆盖被拦/补空放行、置信度不足、低分差、冲突、
+/// 低可信来源、歧义、按档降级 —— 交互式接受与 Policy 同一结果。
+#[test]
+fn interactive_accept_matches_policy_across_level_and_confidence_gates() {
+    let overwrite_changes = vec![parity_change("title", Some("旧标题"), "新标题")];
+    let fill_changes = vec![parity_change("album", None, "新专辑")];
+
+    // L1 只补空：覆盖被拦、补空放行。
+    let (a, _b, i, p) = parity_run(
+        "l1-overwrite",
+        |c| {
+            parity_set_level(c, "1");
+            c.execute("INSERT INTO tag (track_id, title) VALUES (1, '旧标题')", [])
+                .unwrap();
+            parity_seed_proposal(
+                c,
+                0.99,
+                serde_json::json!({
+                    "margin": 0.5,
+                    "proposals": [{"field": "title", "from": "旧标题", "to": "新标题", "source": "discogs"}],
+                }),
+            );
+        },
+        overwrite_changes.clone(),
+    );
+    assert_skipped_reason(&i, "policy:L1_fill_only", "交互式-L1-覆盖");
+    assert_skipped_reason(&p, "policy:L1_fill_only", "Policy-L1-覆盖");
+    assert_eq!(parity_tags(&a.conn).title.as_deref(), Some("旧标题"));
+
+    let (a, _b, i, p) = parity_run(
+        "l1-fill",
+        |c| {
+            parity_set_level(c, "1");
+            parity_seed_proposal(
+                c,
+                0.99,
+                serde_json::json!({
+                    "proposals": [{"field": "album", "from": null, "to": "新专辑", "source": "discogs"}],
+                }),
+            );
+        },
+        fill_changes.clone(),
+    );
+    assert_eq!(i.outcome, "written");
+    assert_eq!(p.outcome, "written");
+    assert_eq!(parity_tags(&a.conn).album.as_deref(), Some("新专辑"));
+
+    // 置信度不足（L2 门槛 0.90）。
+    let (_a, _b, i, p) = parity_run(
+        "low-confidence",
+        |c| {
+            parity_set_level(c, "2");
+            c.execute("INSERT INTO tag (track_id, title) VALUES (1, '旧标题')", [])
+                .unwrap();
+            parity_seed_proposal(
+                c,
+                0.86,
+                serde_json::json!({
+                    "margin": 0.5,
+                    "proposals": [{"field": "title", "from": "旧标题", "to": "新标题", "source": "discogs"}],
+                }),
+            );
+        },
+        overwrite_changes.clone(),
+    );
+    assert_skipped_prefix(&i, "policy:below_floor:", "交互式-置信度不足");
+    assert_skipped_prefix(&p, "policy:below_floor:", "Policy-置信度不足");
+
+    // 低于生效级别阈值（L3 门槛 0.85，score 0.80）。
+    let (_a, _b, i, p) = parity_run(
+        "l3-threshold",
+        |c| {
+            parity_set_level(c, "3");
+            c.execute("INSERT INTO tag (track_id, title) VALUES (1, '旧标题')", [])
+                .unwrap();
+            parity_seed_proposal(
+                c,
+                0.80,
+                serde_json::json!({
+                    "margin": 0.5,
+                    "proposals": [{"field": "title", "from": "旧标题", "to": "新标题", "source": "discogs"}],
+                }),
+            );
+        },
+        overwrite_changes.clone(),
+    );
+    assert_skipped_reason(&i, "low_confidence", "交互式-L3 阈值");
+    assert_skipped_reason(&p, "low_confidence", "Policy-L3 阈值");
+
+    // 覆盖分差不足（L2 允许覆盖，但 margin 0.03 < 0.10）。
+    let (_a, _b, i, p) = parity_run(
+        "low-margin",
+        |c| {
+            parity_set_level(c, "2");
+            c.execute("INSERT INTO tag (track_id, title) VALUES (1, '旧标题')", [])
+                .unwrap();
+            parity_seed_proposal(
+                c,
+                0.99,
+                serde_json::json!({
+                    "margin": 0.03,
+                    "proposals": [{"field": "title", "from": "旧标题", "to": "新标题", "source": "discogs"}],
+                }),
+            );
+        },
+        overwrite_changes.clone(),
+    );
+    assert_skipped_reason(&i, "policy:low_margin:0.03<0.10", "交互式-低分差");
+    assert_skipped_reason(&p, "policy:low_margin:0.03<0.10", "Policy-低分差");
+
+    // 多源冲突未解决：覆盖被拦。
+    let (_a, _b, i, p) = parity_run(
+        "conflict",
+        |c| {
+            parity_set_level(c, "2");
+            c.execute("INSERT INTO tag (track_id, title) VALUES (1, '旧标题')", [])
+                .unwrap();
+            parity_seed_proposal(
+                c,
+                0.99,
+                serde_json::json!({
+                    "margin": 0.5,
+                    "proposals": [{
+                        "field": "title",
+                        "from": "旧标题",
+                        "to": "新标题",
+                        "source": "discogs",
+                        "alternatives": [{"source": "qq", "to": "另一标题"}],
+                    }],
+                }),
+            );
+        },
+        overwrite_changes.clone(),
+    );
+    assert_skipped_reason(&i, "policy:conflict_pending", "交互式-冲突");
+    assert_skipped_reason(&p, "policy:conflict_pending", "Policy-冲突");
+
+    // 低可信来源（文本源）不许覆盖已有值。
+    let (_a, _b, i, p) = parity_run(
+        "low-trust",
+        |c| {
+            parity_set_level(c, "2");
+            c.execute("INSERT INTO tag (track_id, title) VALUES (1, '旧标题')", [])
+                .unwrap();
+            parity_seed_proposal(
+                c,
+                0.99,
+                serde_json::json!({
+                    "margin": 0.5,
+                    "proposals": [{"field": "title", "from": "旧标题", "to": "新标题", "source": "qq"}],
+                }),
+            );
+        },
+        overwrite_changes.clone(),
+    );
+    assert_skipped_reason(&i, "policy:low_trust", "交互式-低可信来源");
+    assert_skipped_reason(&p, "policy:low_trust", "Policy-低可信来源");
+
+    // 歧义提案：即使补空也不写（以前 User 来源会绕过）。
+    let (_a, _b, i, p) = parity_run(
+        "ambiguous",
+        |c| {
+            parity_set_level(c, "2");
+            parity_seed_proposal(
+                c,
+                0.99,
+                serde_json::json!({
+                    "ambiguous": true,
+                    "proposals": [{"field": "album", "from": null, "to": "新专辑", "source": "discogs"}],
+                }),
+            );
+        },
+        fill_changes.clone(),
+    );
+    assert_skipped_reason(&i, "policy:ambiguous", "交互式-歧义");
+    assert_skipped_reason(&p, "policy:ambiguous", "Policy-歧义");
+
+    // 按档降级（源 × 置信度段 × 文件类型）：交互式接受与自动写入同档。
+    let (_a, _b, i, p) = parity_run(
+        "band-degraded",
+        |c| {
+            parity_set_level(c, "2");
+            c.execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES ('discogs|0.95-0.99|other', 30, 10, unixepoch())",
+                [],
+            )
+            .unwrap();
+            parity_seed_proposal(
+                c,
+                0.97,
+                serde_json::json!({
+                    "margin": 0.5,
+                    "proposals": [{"field": "album", "from": null, "to": "新专辑", "source": "discogs"}],
+                }),
+            );
+        },
+        fill_changes,
+    );
+    assert_eq!(i.outcome, "skipped", "交互式-按档降级：{:?}", i.skipped);
+    assert_eq!(p.outcome, "skipped", "Policy-按档降级：{:?}", p.skipped);
+    assert!(
+        i.skipped[0].reason.starts_with("policy:band_degraded:"),
+        "原因应指出按档降级：{:?}",
+        i.skipped
+    );
+    assert_eq!(i.skipped, p.skipped);
+}
+
+/// 请求声明的等级永远不超过库/生效级别：Policy 自报 L3 在每库 L2 下仍按 L2
+/// 判定，与交互式接受（没有声明等级，同样取生效 L2）结果一致。
+#[test]
+fn request_declared_level_is_capped_by_effective_library_level() {
+    let a = env("parity-cap-interactive");
+    let b = env("parity-cap-policy");
+    for e in [&a, &b] {
+        crate::libraries::set_level(&e.conn, 1, "L2").unwrap();
+        e.conn
+            .execute("INSERT INTO tag (track_id, title) VALUES (1, '旧标题')", [])
+            .unwrap();
+        // 0.86：L2 门槛 0.90 拦下；若请求自报的 L3 生效（门槛 0.85）就会放行。
+        parity_seed_proposal(
+            &e.conn,
+            0.86,
+            serde_json::json!({
+                "margin": 0.5,
+                "proposals": [{"field": "title", "from": "旧标题", "to": "新标题", "source": "discogs"}],
+            }),
+        );
+    }
+    let changes = vec![parity_change("title", Some("旧标题"), "新标题")];
+    let interactive_req = PatchRequest {
+        track_id: 1,
+        changes: changes.clone(),
+        source: ConfirmSourceDto::User,
+        request_id: Some("cap-interactive".into()),
+        confidence: None,
+        margin: None,
+        origin: Some("review".into()),
+        batch_id: None,
+    };
+    let i = accept_proposal(&a.conn, &interactive_req, None).unwrap();
+    let policy_req = PatchRequest {
+        track_id: 1,
+        changes,
+        source: ConfirmSourceDto::Policy { level: 3 },
+        request_id: Some("cap-policy".into()),
+        confidence: Some(0.86),
+        margin: Some(0.5),
+        origin: None,
+        batch_id: None,
+    };
+    let p =
+        accept_proposal_with_conflicts(&b.conn, &policy_req, Some("scrape"), &[], None).unwrap();
+    assert_skipped_prefix(&i, "policy:below_floor:", "交互式-库级别封顶");
+    assert_skipped_prefix(&p, "policy:below_floor:", "Policy-请求 L3 被库 L2 封顶");
+    assert_eq!(i.skipped, p.skipped);
+}
+
+/// 没有提案证据 / 没带置信度时两边都必须拦（`no_confidence`），不能因为
+/// 交互式来源是 `User` 就写下去；客户端自报高分也不能抬高提案行里的分数。
+#[test]
+fn interactive_accept_cannot_forge_confidence() {
+    let a = env("parity-no-confidence-interactive");
+    let b = env("parity-no-confidence-policy");
+    for e in [&a, &b] {
+        parity_set_level(&e.conn, "1");
+    }
+    let changes = vec![parity_change("album", None, "新专辑")];
+    let interactive_req = PatchRequest {
+        track_id: 1,
+        changes: changes.clone(),
+        source: ConfirmSourceDto::User,
+        request_id: Some("no-confidence-interactive".into()),
+        confidence: None,
+        margin: None,
+        origin: Some("review".into()),
+        batch_id: None,
+    };
+    let i = accept_proposal(&a.conn, &interactive_req, None).unwrap();
+    let policy_req = PatchRequest {
+        track_id: 1,
+        changes,
+        source: ConfirmSourceDto::Policy { level: 1 },
+        request_id: Some("no-confidence-policy".into()),
+        confidence: None,
+        margin: None,
+        origin: Some("review".into()),
+        batch_id: None,
+    };
+    let p = accept_proposal_with_conflicts(&b.conn, &policy_req, None, &[], None).unwrap();
+    assert_skipped_reason(&i, "no_confidence", "交互式-无置信度");
+    assert_skipped_reason(&p, "no_confidence", "Policy-无置信度");
+    assert_eq!(i.skipped, p.skipped);
+
+    // 提案行 score=0.50，交互式请求自报 confidence=0.99：不得绕过（以库里分数为准）。
+    let c = env("parity-forged-confidence");
+    parity_set_level(&c.conn, "1");
+    parity_seed_proposal(
+        &c.conn,
+        0.50,
+        serde_json::json!({
+            "proposals": [{"field": "album", "from": null, "to": "新专辑", "source": "discogs"}],
+        }),
+    );
+    let forged = PatchRequest {
+        track_id: 1,
+        changes: vec![parity_change("album", None, "新专辑")],
+        source: ConfirmSourceDto::User,
+        request_id: Some("forged-confidence".into()),
+        confidence: Some(0.99),
+        margin: Some(0.5),
+        origin: Some("review".into()),
+        batch_id: None,
+    };
+    let out = accept_proposal(&c.conn, &forged, None).unwrap();
+    assert_skipped_prefix(&out, "policy:below_floor:", "交互式-自报高分无效");
+}
+
+/// 可写时交互式接受与 Policy 结果一致，但审计仍能区分发起人：
+/// 字段来源 `user` vs `policy-L2`、commit actor `user` vs `policy`、
+/// 决策快照的 source / requested_level 不同，生效级别与门槛相同。
+#[test]
+fn interactive_and_policy_accept_agree_when_writable_and_audit_stays_distinguishable() {
+    let changes = vec![parity_change("title", Some("旧标题"), "新标题")];
+    let (a, b, i, p) = parity_run(
+        "writable-audit",
+        |c| {
+            parity_set_level(c, "2");
+            c.execute("INSERT INTO tag (track_id, title) VALUES (1, '旧标题')", [])
+                .unwrap();
+            parity_seed_proposal(
+                c,
+                0.99,
+                serde_json::json!({
+                    "margin": 0.5,
+                    "proposals": [{"field": "title", "from": "旧标题", "to": "新标题", "source": "discogs"}],
+                    "known": {"title": true},
+                    "field_confidence": {"title": 0.97},
+                }),
+            );
+        },
+        changes,
+    );
+    assert_eq!(i.outcome, "written");
+    assert_eq!(p.outcome, "written");
+    assert_eq!(parity_tags(&a.conn).title.as_deref(), Some("新标题"));
+    assert_eq!(parity_tags(&b.conn).title.as_deref(), Some("新标题"));
+
+    let field_source = |conn: &Connection| -> String {
+        conn.query_row(
+            "SELECT source FROM tag_field_source WHERE track_id=1 AND field='title'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(field_source(&a.conn), "user", "交互式接受的字段来源是 user");
+    assert_eq!(
+        field_source(&b.conn),
+        "policy-L2",
+        "全部接受的字段来源是 policy-L2"
+    );
+
+    let actor = |conn: &Connection| -> String {
+        conn.query_row(
+            "SELECT c.actor FROM tag_version v JOIN commit_log c ON c.id=v.commit_id
+             WHERE v.track_id=1 ORDER BY v.id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(actor(&a.conn), "user", "交互式接受的审计 actor 是发起人");
+    assert_eq!(actor(&b.conn), "policy", "全部接受的审计 actor 是 policy");
+
+    let di = latest_decision(&a.conn);
+    let dp = latest_decision(&b.conn);
+    assert_eq!(di["source"], "user", "交互式快照标记发起人：{di}");
+    assert_eq!(di["requested_level"], serde_json::Value::Null);
+    assert_eq!(di["level"], 2, "交互式接受按库生效级别 L2 判定：{di}");
+    assert_eq!(di["threshold"], dp["threshold"], "同一套门槛：{di} vs {dp}");
+    assert_eq!(di["floor"], dp["floor"], "同一套地板：{di} vs {dp}");
+    assert_eq!(
+        di["confidence"], dp["confidence"],
+        "同一份置信度：{di} vs {dp}"
+    );
+    assert_eq!(di["margin"], dp["margin"], "同一份分差证据：{di} vs {dp}");
+    assert_eq!(dp["source"], "policy-L2");
+    assert_eq!(dp["requested_level"], 2);
+    assert_eq!(dp["level"], 2);
 }

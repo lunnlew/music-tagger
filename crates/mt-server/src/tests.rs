@@ -4016,25 +4016,41 @@ async fn lyrics_apply_writes_database_not_files() {
 ///
 /// 这是「接受建议族」的代表：库里改了、文件没动——只读挂载唯一做不到的
 /// 是让改动落到文件上。base 上这里 403，所以本用例在 base 上是红的。
+///
+/// 迭代 11 起交互式接受与「全部接受」过同一套闸门：库里先存一条高置信度、
+/// 补空字段的提案（L1 默认只补空），接受才会写进库。
 #[tokio::test]
 async fn accept_suggestion_is_allowed_in_read_only_mode() {
     let (dir, st) = readonly_state("mt-readonly-accept");
     seed_track_with_title(&st, 1, "旧标题");
+    st.db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (1, 'pending', 0.99, ?1, unixepoch())",
+            rusqlite::params![r#"{"proposals":[{"field":"album","from":null,"to":"新专辑"}]}"#],
+        )
+        .unwrap();
     let app = crate::routes::build(st.clone());
     let res = post_json(
         app,
         "/api/patches",
-        r#"{"track_id":1,"changes":[{"field":"title","from":"旧标题","to":"新标题"}],"source":{"kind":"User"},"origin":"review"}"#,
+        r#"{"track_id":1,"changes":[{"field":"album","from":null,"to":"新专辑"}],"source":{"kind":"User"},"origin":"review"}"#,
     )
     .await;
     assert_eq!(res.status(), StatusCode::OK, "只读挂载下接受建议不得 403");
-    let title: String = st
+    let album: String = st
         .db
         .lock()
         .unwrap()
-        .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+        .query_row(
+            "SELECT coalesce(album,'') FROM tag WHERE track_id=1",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert_eq!(title, "新标题", "接受建议必须真的落库（只写库，不写文件）");
+    assert_eq!(album, "新专辑", "接受建议必须真的落库（只写库，不写文件）");
     // 文件没被动过：只读挂载的意义就是「改动只落在库里」。
     assert!(
         !dir.join("track-1.wav").exists(),
@@ -4232,7 +4248,7 @@ async fn revert_clears_fields_that_were_empty_in_snapshot() {
     let res = post_json(
         app.clone(),
         "/api/patches",
-        r#"{"track_id":1,"changes":[{"field":"title","from":"旧标题","to":"中标题"}],"source":{"kind":"User"},"origin":"review"}"#,
+        r#"{"track_id":1,"changes":[{"field":"title","from":"旧标题","to":"中标题"}],"source":{"kind":"User"}}"#,
     )
     .await;
     assert_eq!(res.status(), StatusCode::OK, "前置：第一次写入应成功");
@@ -4240,7 +4256,7 @@ async fn revert_clears_fields_that_were_empty_in_snapshot() {
     let res = post_json(
         app.clone(),
         "/api/patches",
-        r#"{"track_id":1,"changes":[{"field":"album","from":null,"to":"专辑"}],"source":{"kind":"User"},"origin":"review"}"#,
+        r#"{"track_id":1,"changes":[{"field":"album","from":null,"to":"专辑"}],"source":{"kind":"User"}}"#,
     )
     .await;
     assert_eq!(res.status(), StatusCode::OK, "前置：第二次写入应成功");
@@ -4499,7 +4515,7 @@ async fn revert_track_is_allowed_in_read_only_mode() {
     let res = post_json(
         app_rw.clone(),
         "/api/patches",
-        r#"{"track_id":1,"changes":[{"field":"title","from":"旧标题","to":"中标题"}],"source":{"kind":"User"},"origin":"review"}"#,
+        r#"{"track_id":1,"changes":[{"field":"title","from":"旧标题","to":"中标题"}],"source":{"kind":"User"}}"#,
     )
     .await;
     assert_eq!(
@@ -4520,7 +4536,7 @@ async fn revert_track_is_allowed_in_read_only_mode() {
     let res = post_json(
         app_rw.clone(),
         "/api/patches",
-        r#"{"track_id":1,"changes":[{"field":"title","from":"中标题","to":"新标题"}],"source":{"kind":"User"},"origin":"review"}"#,
+        r#"{"track_id":1,"changes":[{"field":"title","from":"中标题","to":"新标题"}],"source":{"kind":"User"}}"#,
     )
     .await;
     assert_eq!(res.status(), StatusCode::OK, "前置：第二次接受应成功");
@@ -4907,7 +4923,7 @@ async fn band_degradation_does_not_cover_version_revert() {
             app.clone(),
             "/api/patches",
             &format!(
-                r#"{{"track_id":1,"changes":[{{"field":"title","from":"{from}","to":"{to}"}}],"source":{{"kind":"User"}},"origin":"review"}}"#
+                r#"{{"track_id":1,"changes":[{{"field":"title","from":"{from}","to":"{to}"}}],"source":{{"kind":"User"}}}}"#
             ),
         )
         .await;

@@ -12,7 +12,8 @@ import { formatBytes } from "../library/duplicates";
 import { ApiError, coverApi, fileWriteApi, locksApi, lyricsApi, scrapeApi, sidecarApi, tracksApi, waitJob, type TrackTagsDto } from "../../api/client";
 import { recognizedAtText } from "./recognizedAt";
 import { changeLock, invalidateLockQueries } from "./lockChange";
-import { selectHighConfidenceFields } from "../review/acceptTargets";
+import { acceptSucceeded, selectHighConfidenceFields } from "../review/acceptTargets";
+import { reasonLabel } from "../review/reasonLabel";
 
 type Draft = {
   title: string;
@@ -336,16 +337,33 @@ export function TrackPage() {
     }
     setBusy(true);
     try {
-      await tracksApi.patch({
+      // 迭代 11 / P1-2：交互式接受与「全部接受」/后台自动写同走一道写入门控。
+      // source=User 只标记发起者（审计），不再豁免分级/置信度/锁；origin=review 表明
+      // 这次写入从提案派生（后端据此挂上提案 score/分差/来源/冲突证据）。
+      const res = await tracksApi.patch({
         track_id: raw,
         changes: target.map((p) => ({ field: p.field, from: p.from, to: p.to })),
         source: { kind: "User" },
         request_id: `track-accept-${raw}-${Date.now()}`,
-        // 手动写入：不走分级自动化，置信度不适用
-        confidence: null,
-        // 写入来源（#498 验收 3）：接受刮削建议 = 匹配写入（不是手工改字段）
-        origin: "match",
+        // 置信度以库里提案 score 为准（后端权威，防绕过），这里带上仅作兜底。
+        confidence: score ?? null,
+        // 写入来源（#498 验收 3）：接受刮削建议 = 复核接受（不是手工改字段）
+        origin: "review",
       });
+      // 被字段锁/引擎锁/分级/置信度拦下：不能标 accepted，建议保留在复核队列并给出原因。
+      if (!acceptSucceeded(res)) {
+        const why = (res?.skipped ?? [])
+          .map((s) => `${s.field}: ${reasonLabel(s.reason, (k) => t(k, undefined, lang))}`)
+          .join("；");
+        setMsg(
+          why
+            ? `${t("写入被拦下，建议已保留", lang)}：${why}`
+            : t("写入被拦下，建议已保留", lang),
+        );
+        void pendingQ.refetch();
+        void qc.invalidateQueries({ queryKey: ["track", raw] });
+        return;
+      }
       // 写成功了才标 applied；dismiss 的语义是「用户忽略了它」。
       // 部分接受（只剩低置信字段）**不能**标 accepted —— 那会把还没处理的
       // 建议从待确认队列里抹掉，用户再也看不到它们。
