@@ -242,10 +242,12 @@ pub fn import_root_controlled(
 
     let total_audio = entries.iter().filter(|e| is_audio(&e.rel_path)).count();
     let mut done = 0usize;
-    // 每批 512 首：track 行仍逐首 upsert（轻量），tag 行与版本链按批落库。
-    // 真实 NAS 上每首一次 create_commit 是 36.5 首/s 的主因。
+    // 每批 512 首：track 更新/插入 + tag 行 + 字段来源在**同一个事务**里落库，
+    // 整批只持锁一次、只提交一次。真实 NAS 上第二遍原来每首一次 autocommit
+    // UPDATE、每首一次 FTS 全表扫触发器、每 512 首才成批写标签，只有 54–56 首/s；
+    // 合批事务后写库成本从「按首」降到「按批」。
     const TAG_BATCH: usize = 512;
-    let mut tag_batch: Vec<(i64, TagSet)> = Vec::with_capacity(TAG_BATCH);
+    let mut batch: Vec<mt_scan::ScanEntry> = Vec::with_capacity(TAG_BATCH);
     for e in entries {
         if !is_audio(&e.rel_path) {
             continue;
@@ -256,124 +258,190 @@ pub fn import_root_controlled(
             rep.cancelled = true;
             break;
         }
-        if tag_batch.len() >= TAG_BATCH {
-            // 持锁写一批：一次事务 + 一个 commit，而不是每首各来一次
-            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
-            write_tags_batch(&conn, lib, &tag_batch, &mut rep)?;
-            tag_batch.clear();
+        batch.push(e);
+        if batch.len() >= TAG_BATCH {
+            process_audio_batch(
+                db,
+                lib,
+                root_id,
+                &mut batch,
+                read_tags,
+                &walk_inserted,
+                &mut rep,
+            )?;
         }
-        // 每个文件单独持锁，扫大库时不阻塞其它请求
-        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
-
-        // 已有 track：比大小/时间
-        let existing: Option<(i64, i64, i64, Option<String>, i64)> = conn
-            .query_row(
-                "SELECT id, file_size, mtime, tags_hash, duration_sec FROM track WHERE library_id=?1 AND path_key=?2",
-                params![lib, e.path_key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .ok();
-
-        // 遍历阶段刚建的行：标签阶段会以「已存在」查到它。它已经算进 indexed→added，
-        // 这里只补时长/标签，**不再记一次未变或更新**，否则报告里 新增+未变 会超过音频。
-        let from_walk = walk_inserted.contains(&e.path_key);
-        let track_id = match existing {
-            Some((id, size, mtime, _, stored_dur)) => {
-                // 遍历阶段没取元数据时 `e.size` / `e.mtime` 恒为 0（`fetch_metadata=false`，
-                // 为了 SMB 上不做「每文件一次往返」）。这时**不能拿 0 去比、更不能拿 0 去覆盖**：
-                // 库里那份是补标签时 stat 出来的真实值，覆盖回 0 会让重复文件页的
-                // 「大小 / 建议保留 / 可回收体积」全部失效，而且补标签 worker 之后
-                // 不会再碰这些行（它们已不是 InferredFrom 待办），等于永久损坏。
-                //
-                // 所以：`e.size == 0` 视为「这次没测」，只刷新 rel_path 与 last_seen_at。
-                let measured = e.size > 0;
-                if measured && size == e.size as i64 && mtime == e.mtime {
-                    // 未变也要机会补时长（早期入库没有 duration）
-                    if e.duration_sec > 0 && stored_dur != e.duration_sec as i64 {
-                        conn.execute(
-                            "UPDATE track SET duration_sec=?2 WHERE id=?1",
-                            params![id, e.duration_sec],
-                        )?;
-                        if !from_walk {
-                            rep.updated += 1;
-                        }
-                    } else if !from_walk {
-                        rep.unchanged += 1;
-                    }
-                    // 早期入库（如 wma）可能只有 track 行、没有 tag 行：这类要补写标签，
-                    // 否则曲库里永远显示「—」
-                    let has_tag: bool = conn
-                        .query_row("SELECT 1 FROM tag WHERE track_id=?1", params![id], |_| {
-                            Ok(())
-                        })
-                        .is_ok();
-                    if has_tag {
-                        continue;
-                    }
-                } else if measured {
-                    conn.execute(
-                        "UPDATE track SET rel_path=?2, file_size=?3, mtime=?4, duration_sec=?5, root_id=COALESCE(?6, root_id), last_seen_at=unixepoch(), status='active' WHERE id=?1",
-                        params![id, e.rel_path, e.size as i64, e.mtime, e.duration_sec, root_id],
-                    )?;
-                    // 遍历阶段插入的行可能只有 0 大小的占位（没取元数据），这里补真实值；
-                    // 但它是本次「新增」的一部分，不能再记一次「更新」。
-                    if !from_walk {
-                        rep.updated += 1;
-                    }
-                } else {
-                    // 没测到大小/时间：保住库里的真实值，只认「又见到这个文件」。
-                    conn.execute(
-                        "UPDATE track SET rel_path=?2,
-                           duration_sec=CASE WHEN ?3 > 0 THEN ?3 ELSE duration_sec END,
-                           root_id=COALESCE(?4, root_id),
-                           last_seen_at=unixepoch(), status='active' WHERE id=?1",
-                        params![id, e.rel_path, e.duration_sec, root_id],
-                    )?;
-                    if !from_walk {
-                        rep.unchanged += 1;
-                    }
-                }
-                id
-            }
-            None => {
-                conn.execute(
-                    "INSERT INTO track (library_id, root_id, path_key, rel_path, file_size, mtime, duration_sec, last_seen_at)
-                     VALUES (?1, ?7, ?2, ?3, ?4, ?5, ?6, unixepoch())",
-                    params![lib, e.path_key, e.rel_path, e.size as i64, e.mtime, e.duration_sec, root_id],
-                )?;
-                rep.added += 1;
-                conn.last_insert_rowid()
-            }
-        };
-
-        // 有内嵌标签就用真实标签；读不出来（如 wma）就用文件名推断，
-        // 并在 extras 里标注 InferredFrom，避免把推断值当真实标签。
-        //
-        // 注意：`read_tags=false` 时这里是"还没读"而不是"读失败"——别记成
-        // read_failed，否则报告里会出现「4 首读取失败」的假警报。
-        let tags = match e.tags {
-            Some(tags) => tags,
-            None => {
-                if read_tags {
-                    rep.read_failed += 1;
-                }
-                rep.inferred += 1;
-                inferred_tags(&e.rel_path)
-            }
-        };
-        tag_batch.push((track_id, tags));
     }
-    // 收尾：写掉不足一批的部分
-    if !tag_batch.is_empty() {
-        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
-        write_tags_batch(&conn, lib, &tag_batch, &mut rep)?;
-        tag_batch.clear();
+    // 收尾：写掉不足一批的部分（取消时同样落掉已通过进度回调的那部分）
+    if !batch.is_empty() {
+        process_audio_batch(
+            db,
+            lib,
+            root_id,
+            &mut batch,
+            read_tags,
+            &walk_inserted,
+            &mut rep,
+        )?;
     }
 
     // 用户关心的「新增 N 首」= 遍历阶段已入库的 + 标签阶段补建的（后者通常为 0）
     rep.added += rep.indexed;
     rep.elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(rep)
+}
+
+/// 处理一批音频（≤ `TAG_BATCH` 首）：查已有 track → 更新/插入元数据 →
+/// 推断/写标签 → 补字段来源，全部放在**一个写事务**里。
+///
+/// 语义与逐首处理完全一致（大小/时间未测时不覆盖真实值、未变也要机会补时长、
+/// 待写盘曲目保留库值、推断标签不建版本），只是把「每首一次持锁 + 一次提交」
+/// 合并成「每批一次」。
+fn process_audio_batch(
+    db: &std::sync::Mutex<Connection>,
+    lib: i64,
+    root_id: Option<i64>,
+    batch: &mut Vec<mt_scan::ScanEntry>,
+    read_tags: bool,
+    walk_inserted: &HashSet<String>,
+    rep: &mut ScanImportReport,
+) -> Result<(), rusqlite::Error> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+    let mut real: Vec<(i64, TagSet)> = Vec::new();
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let res = (|| -> rusqlite::Result<()> {
+        let mut existing_stmt = conn.prepare_cached(
+            "SELECT id, file_size, mtime, tags_hash, duration_sec FROM track WHERE library_id=?1 AND path_key=?2",
+        )?;
+        let mut has_tag_stmt = conn.prepare_cached("SELECT 1 FROM tag WHERE track_id=?1")?;
+        for e in batch.drain(..) {
+            // 已有 track：比大小/时间
+            let existing: Option<(i64, i64, i64, Option<String>, i64)> = existing_stmt
+                .query_row(params![lib, e.path_key], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .ok();
+
+            // 遍历阶段刚建的行：标签阶段会以「已存在」查到它。它已经算进 indexed→added，
+            // 这里只补时长/标签，**不再记一次未变或更新**，否则报告里 新增+未变 会超过音频。
+            let from_walk = walk_inserted.contains(&e.path_key);
+            let mut write_tags = true;
+            let track_id = match existing {
+                Some((id, size, mtime, _, stored_dur)) => {
+                    // 遍历阶段没取元数据时 `e.size` / `e.mtime` 恒为 0（`fetch_metadata=false`，
+                    // 为了 SMB 上不做「每文件一次往返」）。这时**不能拿 0 去比、更不能拿 0 去覆盖**：
+                    // 库里那份是补标签时 stat 出来的真实值，覆盖回 0 会让重复文件页的
+                    // 「大小 / 建议保留 / 可回收体积」全部失效，而且补标签 worker 之后
+                    // 不会再碰这些行（它们已不是 InferredFrom 待办），等于永久损坏。
+                    //
+                    // 所以：`e.size == 0` 视为「这次没测」，只刷新 rel_path 与 last_seen_at。
+                    let measured = e.size > 0;
+                    if measured && size == e.size as i64 && mtime == e.mtime {
+                        // 未变也要机会补时长（早期入库没有 duration）
+                        if e.duration_sec > 0 && stored_dur != e.duration_sec as i64 {
+                            conn.execute(
+                                "UPDATE track SET duration_sec=?2 WHERE id=?1",
+                                params![id, e.duration_sec],
+                            )?;
+                            if !from_walk {
+                                rep.updated += 1;
+                            }
+                        } else if !from_walk {
+                            rep.unchanged += 1;
+                        }
+                        // 早期入库（如 wma）可能只有 track 行、没有 tag 行：这类要补写标签，
+                        // 否则曲库里永远显示「—」
+                        if has_tag_stmt.query_row(params![id], |_| Ok(())).is_ok() {
+                            write_tags = false;
+                        }
+                    } else if measured {
+                        conn.execute(
+                            "UPDATE track SET rel_path=?2, file_size=?3, mtime=?4, duration_sec=?5, root_id=COALESCE(?6, root_id), last_seen_at=unixepoch(), status='active' WHERE id=?1",
+                            params![id, e.rel_path, e.size as i64, e.mtime, e.duration_sec, root_id],
+                        )?;
+                        // 遍历阶段插入的行可能只有 0 大小的占位（没取元数据），这里补真实值；
+                        // 但它是本次「新增」的一部分，不能再记一次「更新」。
+                        if !from_walk {
+                            rep.updated += 1;
+                        }
+                    } else {
+                        // 没测到大小/时间：保住库里的真实值，只认「又见到这个文件」。
+                        conn.execute(
+                            "UPDATE track SET rel_path=?2,
+                               duration_sec=CASE WHEN ?3 > 0 THEN ?3 ELSE duration_sec END,
+                               root_id=COALESCE(?4, root_id),
+                               last_seen_at=unixepoch(), status='active' WHERE id=?1",
+                            params![id, e.rel_path, e.duration_sec, root_id],
+                        )?;
+                        if !from_walk {
+                            rep.unchanged += 1;
+                        }
+                    }
+                    id
+                }
+                None => {
+                    conn.execute(
+                        "INSERT INTO track (library_id, root_id, path_key, rel_path, file_size, mtime, duration_sec, last_seen_at)
+                         VALUES (?1, ?7, ?2, ?3, ?4, ?5, ?6, unixepoch())",
+                        params![lib, e.path_key, e.rel_path, e.size as i64, e.mtime, e.duration_sec, root_id],
+                    )?;
+                    rep.added += 1;
+                    conn.last_insert_rowid()
+                }
+            };
+
+            if !write_tags {
+                continue;
+            }
+            // 有内嵌标签就用真实标签；读不出来（如 wma）就用文件名推断，
+            // 并在 extras 里标注 InferredFrom，避免把推断值当真实标签。
+            //
+            // 注意：`read_tags=false` 时这里是"还没读"而不是"读失败"——别记成
+            // read_failed，否则报告里会出现「4 首读取失败」的假警报。
+            let tags = match e.tags {
+                Some(tags) => tags,
+                None => {
+                    if read_tags {
+                        rep.read_failed += 1;
+                    }
+                    rep.inferred += 1;
+                    inferred_tags(&e.rel_path)
+                }
+            };
+            // 只有「真实标签 + 内容真的变了」才进版本链：
+            // 推断值不建版本；未变化的真实标签重扫也不重复建（REVIEW 修正）。
+            let changed = write_tags_inner(&conn, track_id, &tags)?;
+            if changed && !tags.extras.contains_key("InferredFrom") {
+                real.push((track_id, tags));
+            }
+        }
+        Ok(())
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT")?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            batch.clear();
+            return Err(e);
+        }
+    }
+    // 版本在事务外建：create_commit / save_versions_with_snapshot 内部是独立事务。
+    // 一批一个 commit；真实标签逐首进版本链。
+    if !real.is_empty() {
+        let commit =
+            mt_db::create_commit(&conn, Some(lib), "scan", Some("import")).map_err(repo_err)?;
+        let payload: Vec<(TrackId, TagSet)> = real
+            .iter()
+            .map(|(id, tags)| (TrackId(*id), tags.clone()))
+            .collect();
+        match mt_db::repo::save_versions_with_snapshot(&conn, &payload, commit, None) {
+            Ok(hashes) => rep.versions += hashes.len() as u64,
+            Err(e) => tracing::warn!(error = %e, count = real.len(), "scan: 标签版本批量写入失败"),
+        }
+    }
+    Ok(())
 }
 
 /// 把 TagSet 写进 tag 表并回写 track.tags_hash；返回新的哈希（不建版本）。
@@ -384,13 +452,24 @@ pub fn upsert_tag(
 ) -> Result<String, rusqlite::Error> {
     let json = mt_db::tags_json(tags).unwrap_or_default();
     let hash = mt_db::stable_hash(&json);
+    upsert_tag_hashed(conn, track_id, tags, &hash)?;
+    Ok(hash)
+}
+
+/// 已经算好哈希的写 tag 路径（避免同一批里重复序列化/哈希）。
+fn upsert_tag_hashed(
+    conn: &Connection,
+    track_id: i64,
+    tags: &TagSet,
+    hash: &str,
+) -> Result<(), rusqlite::Error> {
     let extras = serde_json::to_string(&tags.extras).unwrap_or_else(|_| "{}".into());
-    mt_db::repo::upsert_tag_row(conn, track_id, tags, &extras, &hash)?;
+    mt_db::repo::upsert_tag_row(conn, track_id, tags, &extras, hash)?;
     conn.execute(
         "UPDATE track SET tags_hash=?2 WHERE id=?1",
         params![track_id, hash],
     )?;
-    Ok(hash)
+    Ok(())
 }
 
 /// 后台补标签（Q20）：是否要给这条真实标签补建**标签级版本**。
@@ -529,10 +608,8 @@ pub fn record_file_sources(
 
 fn write_tags_inner(
     conn: &Connection,
-    _lib: i64,
     track_id: i64,
     tags: &TagSet,
-    rep: &mut ScanImportReport,
 ) -> Result<bool, rusqlite::Error> {
     // —— 脏检查分方向（ADR-0001）——
     //
@@ -544,22 +621,19 @@ fn write_tags_inner(
     // 若文件后来又被外部改过，数据上与「只是库领先」无法区分——统一以库为准，
     // 但把差异记进 op_log（op='scan_conflict'），界面/日志能看出
     // 「待写盘期间文件也变过」，由用户决定接受哪个方向。
-    let pending: i64 = conn
+    let row: Option<(i64, Option<String>)> = conn
         .query_row(
-            "SELECT pending_write FROM tag WHERE track_id=?1",
+            "SELECT pending_write, tags_hash FROM tag WHERE track_id=?1",
             params![track_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .unwrap_or(0);
+        .ok();
+    let (pending, old) = match row {
+        Some((pending, old)) => (pending, old),
+        None => (0, None),
+    };
+    let file_hash = mt_db::stable_hash(&mt_db::tags_json(tags).unwrap_or_default());
     if pending == 1 {
-        let old: Option<String> = conn
-            .query_row(
-                "SELECT tags_hash FROM tag WHERE track_id=?1",
-                params![track_id],
-                |r| r.get(0),
-            )
-            .ok();
-        let file_hash = mt_db::stable_hash(&mt_db::tags_json(tags).unwrap_or_default());
         if old.as_deref() != Some(file_hash.as_str()) {
             tracing::info!(
                 track_id,
@@ -577,14 +651,6 @@ fn write_tags_inner(
         }
         return Ok(false);
     }
-    let old: Option<String> = conn
-        .query_row(
-            "SELECT tags_hash FROM tag WHERE track_id=?1",
-            params![track_id],
-            |r| r.get(0),
-        )
-        .ok();
-    let hash = upsert_tag(conn, track_id, tags)?;
     // 字段来源要分清两种"看起来都像文件里的值"：
     // - file：真的从内嵌标签读出来的
     // - filename：从文件名推断的（`InferredFrom` 标记）
@@ -595,59 +661,16 @@ fn write_tags_inner(
     } else {
         "file"
     };
+    // 内容未变（哈希相同）：tag 行与 FTS 索引都不必重写——重扫 7 万首时这里
+    // 省掉的是每首一次 tag upsert + FTS 删除/插入。字段来源仍按「只补缺失」
+    // 补一遍，历史库里缺的来源不会因为跳过 upsert 而永远补不上。
+    if old.as_deref() == Some(file_hash.as_str()) {
+        record_file_sources(conn, track_id, tags, source)?;
+        return Ok(false);
+    }
+    upsert_tag_hashed(conn, track_id, tags, &file_hash)?;
     record_file_sources(conn, track_id, tags, source)?;
-    // 版本链由 write_tags_batch 按批建；这里只负责 upsert 行与字段来源。
-    let _ = rep;
-    Ok(old.as_deref() != Some(hash.as_str()))
-}
-
-/// 批量写标签：一批共用一个事务；推断值不建版本，真实标签按批一个 commit。
-///
-/// 为什么：原 write_tags 每首 `create_commit` + `save_version`，真实 7 万首上
-/// 实测入库仅 36.5 首/秒（同 NAS 纯遍历 1231 首/秒），且 4 万个 commit 全是
-/// `InferredFrom=filename` 的推断值，版本链完全被灌水。
-///
-/// 返回的 Vec 是"真实标签"的 (track_id, tags)，供调用方在事务内建版本。
-fn write_tags_batch(
-    conn: &Connection,
-    lib: i64,
-    items: &[(i64, TagSet)],
-    rep: &mut ScanImportReport,
-) -> Result<Vec<(i64, TagSet)>, rusqlite::Error> {
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut real: Vec<(i64, TagSet)> = Vec::new();
-    conn.execute_batch("BEGIN IMMEDIATE")?;
-    let res = (|| -> rusqlite::Result<()> {
-        for (track_id, tags) in items {
-            let changed = write_tags_inner(conn, lib, *track_id, tags, rep)?;
-            // 只有「真实标签 + 内容真的变了」才进版本链：
-            // 推断值不建版本；未变化的真实标签重扫也不重复建（REVIEW 修正）。
-            if changed && !tags.extras.contains_key("InferredFrom") {
-                real.push((*track_id, tags.clone()));
-            }
-        }
-        Ok(())
-    })();
-    match res {
-        Ok(()) => conn.execute_batch("COMMIT")?,
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            return Err(e);
-        }
-    }
-    // 版本在事务外建：create_commit 内部可能用独立事务，嵌套会失败。
-    // 一批一个 commit；真实标签逐首进版本链。
-    if !real.is_empty() {
-        let commit =
-            mt_db::create_commit(conn, Some(lib), "scan", Some("import")).map_err(repo_err)?;
-        for (id, tags) in &real {
-            mt_db::save_version(conn, TrackId(*id), commit, tags).ok();
-            rep.versions += 1;
-        }
-    }
-    Ok(real)
+    Ok(true)
 }
 
 /// 补一次 `file_size` / `mtime`（只在缺失时写）。
@@ -1599,5 +1622,98 @@ mod tests {
             })
             .unwrap();
         assert_eq!(root, Some(8), "COALESCE 不能把已有 root_id 覆盖成 NULL");
+    }
+
+    /// 扫描第二遍的批量写：一次扫描 > 1 批（512）时，所有曲目都写进 track/tag/FTS/
+    /// 字段来源，且第二遍重扫不重写未变的 tag 行（不刷新 updated_at）。
+    #[test]
+    fn batch_scan_writes_everything_and_rescan_skips_unchanged_tag_rows() {
+        let (dir, db) = env("batch-600");
+        let root = dir.join("root");
+        for i in 0..600 {
+            silence_wav(&root.join(format!("周杰伦/叶惠美/周杰伦 - {i:03}.晴天{i}.wav")));
+        }
+        let rep = import_root_controlled(&db, &root, Some(1), false, |_, _| true).unwrap();
+        assert_eq!(rep.audio, 600);
+        assert_eq!(rep.added, 600);
+        assert_eq!(rep.indexed, 600);
+        assert_eq!(rep.unchanged, 0);
+
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT count(*) FROM track"), 600);
+        assert_eq!(count("SELECT count(*) FROM tag"), 600);
+        assert_eq!(count("SELECT count(*) FROM track_fts"), 600);
+        // 推断标签的字段来源必须写进去（filename，不是 file），且每个非空字段一条
+        let expected_sources: i64 = conn
+            .query_row(
+                "SELECT sum((title IS NOT NULL) + (artist IS NOT NULL) + (album IS NOT NULL)
+                            + (track_no IS NOT NULL) + (year IS NOT NULL))
+                 FROM tag",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(expected_sources > 0, "夹具文件名应能推断出若干字段");
+        assert_eq!(
+            count("SELECT count(*) FROM tag_field_source WHERE source='filename'"),
+            expected_sources,
+            "每个非空推断字段一条 filename 来源"
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM tag_field_source WHERE source='file'"),
+            0
+        );
+        // FTS 行按 rowid=track_id 建，MATCH 能命中推断出来的标题
+        assert!(
+            count("SELECT count(*) FROM track_fts WHERE track_fts MATCH '晴天123'") >= 1,
+            "全文索引必须能搜到刚扫进来的推断标题"
+        );
+
+        // 把 updated_at 抹成 0，再扫一遍：未变的 tag 行不该被重写
+        conn.execute("UPDATE tag SET updated_at = 0", []).unwrap();
+        drop(conn);
+        let rep2 = import_root_controlled(&db, &root, Some(1), false, |_, _| true).unwrap();
+        assert_eq!(rep2.unchanged, 600);
+        assert_eq!(rep2.updated, 0);
+        assert_eq!(rep2.added, 0);
+        assert_eq!(rep2.versions, 0);
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        let rewritten: i64 = conn
+            .query_row("SELECT count(*) FROM tag WHERE updated_at > 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            rewritten, 0,
+            "内容未变的 tag 行重扫不该被重写（否则 7 万首重扫就是 7 万次 FTS 删插）"
+        );
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 取消时已通过进度回调的批次仍然落库（批量事务边界不吞已确认的曲目）。
+    #[test]
+    fn cancelled_scan_keeps_already_processed_batches() {
+        let (dir, db) = env("cancel-batch");
+        let root = dir.join("root");
+        for i in 0..40 {
+            silence_wav(&root.join(format!("周杰伦/叶惠美/{i:03}.wav")));
+        }
+        let rep = import_root_controlled(&db, &root, Some(1), false, |done, total| {
+            total == 0 || done < 20
+        })
+        .unwrap();
+        assert!(rep.cancelled, "进度回调返回 false 后应标记取消");
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        let tracks: i64 = conn
+            .query_row("SELECT count(*) FROM track", [], |r| r.get(0))
+            .unwrap();
+        let tags: i64 = conn
+            .query_row("SELECT count(*) FROM tag", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tracks, 40, "遍历阶段已把 40 首元数据入库");
+        assert_eq!(tags, 19, "取消前回调已确认的 19 首必须落库，之后的不再处理");
+        assert_eq!(tags, tracks - 21, "取消边界不吞已确认曲目");
     }
 }
