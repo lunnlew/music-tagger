@@ -1904,6 +1904,109 @@ async fn scrape_state_reports_effective_thread_count_within_bounds() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// 迭代 10 / P1-9：`/api/scrape/state` 的 total/processed/pending/速率/ETA 必须同一口径
+/// ——只统计带 chromaprint 指纹的曲目。混入无指纹（文本召回）的建议行时
+/// processed 不得虚增、不得出现 processed > total，ETA 按真实速率算。
+#[tokio::test]
+async fn scrape_state_progress_and_eta_share_fingerprint_scope() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
+    let _restore_cache = RestoreQueueMaxCache;
+    let d = tmp("scrape-state-progress-scope");
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        for i in 1..=30i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100, 1)",
+                params![i, format!("sample-{i}.flac")],
+            )
+            .unwrap();
+        }
+        // 1..=10 有 chromaprint 指纹（分母 = 10）；11..=30 只有 content 指纹（非 chromaprint）。
+        for i in 1..=10i64 {
+            conn.execute(
+                "INSERT INTO fingerprint (track_id, kind, fp) VALUES (?1, 'chromaprint', ?2)",
+                params![i, format!("fp-sample-{i}")],
+            )
+            .unwrap();
+        }
+        for i in 11..=30i64 {
+            conn.execute(
+                "INSERT INTO fingerprint (track_id, kind, fp) VALUES (?1, 'content', ?2)",
+                params![i, format!("content-sample-{i}")],
+            )
+            .unwrap();
+        }
+        // 1..=6：有指纹且刚产出 → processed = 6，remaining = 4。
+        for i in 1..=6i64 {
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (?1, 'noop', 0.9, '{}', unixepoch())",
+                params![i],
+            )
+            .unwrap();
+        }
+        // 11..=30：无 chromaprint 指纹的 20 条建议行，同样标记为刚更新。
+        // 旧口径会把它们算进 processed（26）和速率（26），把 pending/ETA 算错。
+        for i in 11..=30i64 {
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (?1, 'noop', 0.9, '{}', unixepoch())",
+                params![i],
+            )
+            .unwrap();
+        }
+    }
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/scrape/state")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    assert_eq!(
+        body["total"].as_i64(),
+        Some(10),
+        "分母只能是有 chromaprint 指纹的曲目：{body}"
+    );
+    assert_eq!(
+        body["processed"].as_i64(),
+        Some(6),
+        "无指纹的文本召回建议不得混入分子：{body}"
+    );
+    assert_eq!(
+        body["pending"].as_i64(),
+        Some(4),
+        "remaining 必须与分子/分母同口径：{body}"
+    );
+    assert!(
+        body["processed"].as_i64().unwrap() <= body["total"].as_i64().unwrap(),
+        "processed 不得超过 total：{body}"
+    );
+    assert_eq!(
+        body["rate_per_min"].as_f64(),
+        Some(0.6),
+        "近 10 分钟速率只数有 chromaprint 指纹的 6 条（6/10）：{body}"
+    );
+    assert_eq!(
+        body["eta_minutes"].as_i64(),
+        Some(7),
+        "ETA = ceil(4 / 0.6) = 7 分钟；旧口径会算成 0：{body}"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// #11 AC1（分页越过 queue_max）：queue_max=2、6 条待复核，风险序与数据库
 /// 自然序一致（避免和全局排序那条耦合），limit=2 逐页翻到 offset=4——offset
 /// 已超过 queue_max——越过上限的条目必须仍能取到；三页合起来不重不漏，

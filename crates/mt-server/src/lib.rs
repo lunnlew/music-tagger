@@ -145,7 +145,7 @@ use crate::routes::scrape::{
     api_scrape_recheck, api_scrape_resolved, api_scrape_restore, api_scrape_state,
     auto_apply_pending_proposal, busy_action, collect_multi_source_evidence, merge_by_field,
     proposal_status, propose_one, propose_one_typed, scrape_enabled, scrape_min_score,
-    with_busy_retry,
+    scrape_progress, with_busy_retry,
 };
 
 pub use auth::{Auth, AuthError};
@@ -1610,6 +1610,24 @@ pub async fn run_server_with_hooks(
                 {
                     return;
                 }
+                // 每个分片持一条长连接，线程内复用：原来每处理一首就
+                // `open_migrated`（升级前备份探测 + 3 条 PRAGMA + 迁移检查），
+                // 7 万首就是 7 万次连接 churn。rusqlite 连接不能跨线程共享，
+                // 所以像指纹 worker 那样每路各开一条；`worker_conn` 自带 30 秒
+                // busy_timeout 且关闭自动 checkpoint，避免和主写连接抢锁。
+                let scrape_conn = loop {
+                    if shutting_down() {
+                        tracing::info!("scrape worker: 收到退出信号，收尾");
+                        return;
+                    }
+                    match worker_conn(&wdb_path) {
+                        Some(c) => break c,
+                        None => {
+                            tracing::warn!("scrape worker: 打开数据库失败，稍后重试");
+                            std::thread::sleep(std::time::Duration::from_secs(2));
+                        }
+                    }
+                };
                 loop {
                     beat("scrape");
                     if shutting_down() {
@@ -1656,17 +1674,10 @@ pub async fn run_server_with_hooks(
                         continue;
                     };
                     let outcome = {
-                        // 用独立连接：propose_one 内部有网络请求（AcoustID 1-4s + MusicBrainz 1.1s），
-                        // 持着全局 Mutex 会把其它刮削线程和 HTTP 全卡住。
-                        let conn = match mt_db::open_migrated(&wdb_path) {
-                            Ok(c) => c,
-                            Err(e) => {
-                                tracing::warn!(error = %e, "scrape worker: open conn failed");
-                                std::thread::sleep(std::time::Duration::from_secs(5));
-                                continue;
-                            }
-                        };
-                        propose_one_typed(&conn, track_id, scrape_min_score(), false)
+                        // 用分片自己的长连接：propose_one 内部有网络请求
+                        // （AcoustID 1-4s + MusicBrainz 1.1s），持着全局 Mutex 会把
+                        // 其它刮削线程和 HTTP 全卡住；连接本身只在分片线程内用。
+                        propose_one_typed(&scrape_conn, track_id, scrape_min_score(), false)
                     };
                     let (payload, log_msg, quota_exceeded) = match outcome {
                         Ok(out) => {
@@ -1783,18 +1794,11 @@ pub async fn run_server_with_hooks(
                     }
                     tracing::info!(track_id, result = %log_msg, "scrape item done");
 
-                    // 进度写进 job 表：任务中心能看到，暂停/取消也能通过现有接口生效
+                    // 进度写进 job 表：任务中心能看到，暂停/取消也能通过现有接口生效。
+                    // 分母/分子用与 `/api/scrape/state` 同一个 scrape_progress 口径
+                    // （只数有 chromaprint 指纹的曲目），避免非指纹来源把进度顶过 100%。
                     if let Ok(conn) = db.lock() {
-                        let processed: i64 = conn
-                            .query_row("SELECT count(*) FROM scrape_proposal", [], |r| r.get(0))
-                            .unwrap_or(0);
-                        let total: i64 = conn
-                            .query_row(
-                                "SELECT count(*) FROM fingerprint WHERE kind = 'chromaprint'",
-                                [],
-                                |r| r.get(0),
-                            )
-                            .unwrap_or(0);
+                        let (total, processed, _recent) = scrape_progress(&conn);
                         // 复用同一条 scrape 任务（没有就建），避免每首新建一行。
                         // 进度写保住 cancelled/paused：取消后不得把终态改回 running。
                         let job_id = scrape_worker_record_progress(&conn, processed, total);
@@ -2010,6 +2014,42 @@ mod scrape_lifecycle_tests {
         assert!(
             src.contains(call),
             "worker 处理完一首后必须调用 scrape_worker_record_progress，否则进度与终态保护不再生效"
+        );
+    }
+
+    /// 迭代 10 / P2-9：刮削分片必须在线程启动时开**一条**长连接（worker_conn），
+    /// 不得在每首循环里 `open_migrated`；进度必须走与 `/api/scrape/state`
+    /// 同一个 scrape_progress 口径（P1-9）。
+    #[test]
+    fn scrape_worker_reuses_one_connection_per_shard_and_shares_progress_scope() {
+        let src = include_str!("lib.rs");
+        let start = src
+            .find("// 后台刮削：")
+            .expect("lib.rs 应有后台刮削 worker 段");
+        let end = src[start..]
+            .find("tracing::info!(\n        elapsed_ms")
+            .map(|i| start + i)
+            .expect("后台刮削段后面应接启动完成日志");
+        let section = &src[start..end];
+
+        let per_track = concat!("mt_db::", "open_migrated(&wdb_path)");
+        assert!(
+            !section.contains(per_track),
+            "刮削分片不得每处理一首就重开数据库连接"
+        );
+        let once = concat!("worker_conn(", "&wdb_path)");
+        assert_eq!(
+            section.matches(once).count(),
+            1,
+            "每个刮削分片应只开一条 worker_conn 长连接（线程内复用）"
+        );
+        let progress_call = concat!(
+            "let (total, processed, _recent) = ",
+            "scrape_progress(&conn);"
+        );
+        assert!(
+            section.contains(progress_call),
+            "worker 写进 job 表的进度必须走 scrape_progress 的同一口径"
         );
     }
 

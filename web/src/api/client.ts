@@ -1512,7 +1512,11 @@ export const scrapeApi = {
       has_more: boolean;
     }>("/api/scrape/proposals" + (qs ? "?" + qs : ""));
   },
-  /** 后台刮削状态：已处理/待处理/有建议的数量 */
+  /**
+   * 后台刮削状态：已处理/待处理/有建议的数量。
+   * `total` / `processed` / `pending` / `rate_per_min` / `eta_minutes` 同一口径：
+   * 只统计带 chromaprint 指纹的曲目（无指纹的文本召回建议不计入分子/分母/速率）。
+   */
   state: () =>
     api<{
       enabled: boolean;

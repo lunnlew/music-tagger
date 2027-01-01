@@ -1842,11 +1842,19 @@ fn resp_err_json(status: StatusCode, reason: &str, resolved_as: &str, msg: &str)
         .into_response()
 }
 
-/// 后台刮削状态：多少首还没跑过、多少首有建议待确认
-pub(crate) async fn api_scrape_state(State(st): State<AppState>) -> Response {
-    let Some(conn) = st.read_conn() else {
-        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
-    };
+/// 刮削进度的统一口径（`/api/scrape/state` 与 worker 写进 job 表的进度共用）。
+///
+/// 返回 `(total, processed, recent)`：
+/// - `total` = 带 `chromaprint` 指纹的曲目数；
+/// - `processed` = 这些曲目里已经写过 `scrape_proposal` 行的数量（与 `total`
+///   同一个集合，因此不可能超过 `total`）；
+/// - `recent` = 同一集合里近 10 分钟有更新的行数，用来算速率 / ETA。
+///
+/// 修复前 `processed` 数的是整张 `scrape_proposal`：没有 chromaprint 指纹、
+/// 只走文本召回的项目也会写入该表，于是 `processed` 可能大于 `total`、
+/// `pending` 被夹成 0，ETA 也被这些非指纹产出虚增。分子、分母、速率现在都
+/// 只看同一批有 chromaprint 指纹的曲目。
+pub(crate) fn scrape_progress(conn: &rusqlite::Connection) -> (i64, i64, i64) {
     let total: i64 = conn
         .query_row(
             "SELECT count(*) FROM fingerprint WHERE kind = 'chromaprint'",
@@ -1854,9 +1862,35 @@ pub(crate) async fn api_scrape_state(State(st): State<AppState>) -> Response {
             |r| r.get(0),
         )
         .unwrap_or(0);
-    let done: i64 = conn
-        .query_row("SELECT count(*) FROM scrape_proposal", [], |r| r.get(0))
-        .unwrap_or(0);
+    let processed: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM scrape_proposal sp
+             JOIN fingerprint f ON f.track_id = sp.track_id AND f.kind = 'chromaprint'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+        .min(total);
+    // recent 是 processed 的子集；min 只作防御，避免将来查询口径漂移时速率虚高。
+    let recent: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM scrape_proposal sp
+             JOIN fingerprint f ON f.track_id = sp.track_id AND f.kind = 'chromaprint'
+             WHERE sp.updated_at > unixepoch() - 600",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+        .min(processed);
+    (total, processed, recent)
+}
+
+/// 后台刮削状态：多少首还没跑过、多少首有建议待确认
+pub(crate) async fn api_scrape_state(State(st): State<AppState>) -> Response {
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+    let (total, done, recent) = scrape_progress(&conn);
     let with_props: i64 = conn
         .query_row(
             "SELECT count(*) FROM scrape_proposal WHERE status = 'pending' AND payload IS NOT NULL AND json_array_length(payload, '$.proposals') > 0",
@@ -1864,15 +1898,8 @@ pub(crate) async fn api_scrape_state(State(st): State<AppState>) -> Response {
             |r| r.get(0),
         )
         .unwrap_or(0);
-    // 近 10 分钟实际产出速率 → 预计剩余时间。
+    // 近 10 分钟实际产出速率 → 预计剩余时间（与 total/processed 同一口径）。
     // 受 MusicBrainz 1 请求/秒限制，7 万首是 20 小时级任务，用户需要知道这一点。
-    let recent: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM scrape_proposal WHERE updated_at > unixepoch() - 600",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
     let rate_per_min = recent as f64 / 10.0;
     let remaining = (total - done).max(0);
     let eta_minutes = if rate_per_min > 0.5 {
