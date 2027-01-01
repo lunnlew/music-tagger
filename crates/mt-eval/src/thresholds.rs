@@ -18,7 +18,7 @@
 /// - `MIN_AUTO=0.80`：auto 6 条、危险误配 2 条（网易云/QQ 两个低质源 2:1 误配，
 ///   `fuse_candidates` 的 0.8 档不看 `source_trust`）；
 /// - `MIN_AUTO=0.85`：auto 2 条、危险误配 0 条，但**复跑既有 replay-gate 会红**：
-///   `cand-empty-no-local-titles`（0.834）与 `cand-empty-tags-tanya-noalbum`（0.846）
+///   `cand-empty-no-local-titles`（0.834）与 `cand-empty-tags-beqze-noalbum`（0.846）
 ///   两张真实 auto 夹具被误杀成 Review（train failures=2）。
 ///
 /// 设计 §4 要求 `replay-gate` 全绿、无回归，因此**不**改 `MIN_AUTO`；低质源 2:1

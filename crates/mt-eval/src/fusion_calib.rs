@@ -837,12 +837,12 @@ mod tests {
                     "release_id": format!("{sid}-{id}"),
                     "source_id": sid,
                     "external_id": format!("ext-{sid}"),
-                    "title": "U87",
+                    "title": "F87",
                     "artist": artist,
                     "year": 2005,
                     "track_count": 2,
                     "source_trust": trust,
-                    "tracks": [{"title":"浮夸","duration_sec":285,"track_no":1}]
+                    "tracks": [{"title":"耯粐","duration_sec":285,"track_no":1}]
                 }))
                 .expect("candidate json")
             })
@@ -851,16 +851,16 @@ mod tests {
             "id": id,
             "hard_case": "script_variant",
             "note": "融合校准探针",
-            "artist": "陈奕迅",
-            "album": "U87",
+            "artist": "稍眘鉩",
+            "album": "F87",
             "year": 2005,
-            "tracks": [{"title":"浮夸","duration_sec":285,"track_no":1}],
+            "tracks": [{"title":"耯粐","duration_sec":285,"track_no":1}],
             "candidates": candidates,
             "expected": {"decision": "review"},
             "fusion": {
                 "scenario": scenario,
                 "expected_decision": expected,
-                "current": {"album": "U87", "artist": "旧歌手", "title": "U87", "year": 2005}
+                "current": {"album": "F87", "artist": "旧歌手", "title": "F87", "year": 2005}
             }
         }))
         .expect("album json")
@@ -872,15 +872,15 @@ mod tests {
             "f-unanimous",
             "unanimous",
             "auto",
-            &[("musicbrainz", 0.9, "陈奕迅"), ("discogs", 0.9, "陈奕迅")],
+            &[("musicbrainz", 0.9, "稍眘鉩"), ("discogs", 0.9, "稍眘鉩")],
         );
         let majority = fusion_album(
             "f-majority",
             "majority_split",
             "auto",
             &[
-                ("musicbrainz", 0.9, "陈奕迅"),
-                ("discogs", 0.9, "陈奕迅"),
+                ("musicbrainz", 0.9, "稍眘鉩"),
+                ("discogs", 0.9, "稍眘鉩"),
                 ("netease", 0.6, "群星"),
             ],
         );
@@ -888,7 +888,7 @@ mod tests {
             "f-single",
             "single_source",
             "review",
-            &[("itunes", 0.8, "陈奕迅")],
+            &[("itunes", 0.8, "稍眘鉩")],
         );
         let dist = summarize(&[unanimous, majority, single]).expect("应有融合分布");
         assert_eq!(dist.items, 3);
@@ -909,8 +909,8 @@ mod tests {
             "majority_split",
             "auto",
             &[
-                ("musicbrainz", 0.9, "陈奕迅"),
-                ("discogs", 0.9, "陈奕迅"),
+                ("musicbrainz", 0.9, "稍眘鉩"),
+                ("discogs", 0.9, "稍眘鉩"),
                 ("netease", 0.6, "群星"),
             ],
         );
@@ -920,7 +920,7 @@ mod tests {
             "low_quality_risk",
             "review",
             &[
-                ("musicbrainz", 0.9, "陈奕迅"),
+                ("musicbrainz", 0.9, "稍眘鉩"),
                 ("netease", 0.6, "群星"),
                 ("qqmusic", 0.55, "群星"),
             ],
@@ -930,7 +930,7 @@ mod tests {
             "f-single-nfo",
             "single_source",
             "review",
-            &[("nfo", 0.95, "陈奕迅")],
+            &[("nfo", 0.95, "稍眘鉩")],
         );
         let dist = summarize(&[trusted, low_quality, single]).expect("应有融合分布");
         let by_id: BTreeMap<_, _> = dist.items_out.iter().map(|i| (i.id.as_str(), i)).collect();
@@ -967,7 +967,7 @@ mod tests {
             &[
                 ("itunes", 0.8, "群星"),
                 ("deezer", 0.85, "群星"),
-                ("musicbrainz", 0.9, "陈奕迅"),
+                ("musicbrainz", 0.9, "稍眘鉩"),
             ],
         );
         let dist = summarize(&[conflict]).expect("应有融合分布");
@@ -987,20 +987,20 @@ mod tests {
         let mixed: CandidateAlbum = serde_json::from_value(serde_json::json!({
             "id": "f-mixed",
             "hard_case": "script_variant",
-            "artist": "周杰伦",
-            "album": "叶惠美",
+            "artist": "諐鯋龃",
+            "album": "濑莄墆",
             "year": 2002,
-            "tracks": [{"title":"晴天","duration_sec":269,"track_no":1}],
+            "tracks": [{"title":"踗惂","duration_sec":269,"track_no":1}],
             "candidates": [
-                {"release_id":"mb-1","source_id":"musicbrainz","title":"叶惠美","artist":"周杰伦","year":2003,"track_count":1,"source_trust":0.9,"tracks":[{"title":"晴天","duration_sec":269,"track_no":1}]},
-                {"release_id":"dg-1","source_id":"discogs","title":"叶惠美","artist":"周杰伦","track_count":1,"source_trust":0.9,"tracks":[{"title":"晴天","duration_sec":269,"track_no":1}]},
-                {"release_id":"it-1","source_id":"itunes","title":"叶惠美","artist":"周杰伦","track_count":1,"source_trust":0.8,"tracks":[{"title":"晴天","duration_sec":269,"track_no":1}]}
+                {"release_id":"mb-1","source_id":"musicbrainz","title":"濑莄墆","artist":"諐鯋龃","year":2003,"track_count":1,"source_trust":0.9,"tracks":[{"title":"踗惂","duration_sec":269,"track_no":1}]},
+                {"release_id":"dg-1","source_id":"discogs","title":"濑莄墆","artist":"諐鯋龃","track_count":1,"source_trust":0.9,"tracks":[{"title":"踗惂","duration_sec":269,"track_no":1}]},
+                {"release_id":"it-1","source_id":"itunes","title":"濑莄墆","artist":"諐鯋龃","track_count":1,"source_trust":0.8,"tracks":[{"title":"踗惂","duration_sec":269,"track_no":1}]}
             ],
             "expected": {"decision": "review"},
             "fusion": {
                 "scenario": "single_source",
                 "expected_decision": "review",
-                "current": {"title":"叶惠美","artist":"周杰伦","album":"叶惠美","year":2002}
+                "current": {"title":"濑莄墆","artist":"諐鯋龃","album":"濑莄墆","year":2002}
             }
         }))
         .expect("album json");
@@ -1025,19 +1025,19 @@ mod tests {
         let trusted: CandidateAlbum = serde_json::from_value(serde_json::json!({
             "id": "f-mixed-trusted",
             "hard_case": "script_variant",
-            "artist": "周杰伦",
-            "album": "叶惠美",
+            "artist": "諐鯋龃",
+            "album": "濑莄墆",
             "year": 2002,
-            "tracks": [{"title":"晴天","duration_sec":269,"track_no":1}],
+            "tracks": [{"title":"踗惂","duration_sec":269,"track_no":1}],
             "candidates": [
-                {"release_id":"mb-1","source_id":"musicbrainz","title":"叶惠美","artist":"周杰伦","year":2003,"track_count":1,"source_trust":0.9,"tracks":[{"title":"晴天","duration_sec":269,"track_no":1}]},
-                {"release_id":"dg-1","source_id":"discogs","title":"叶惠美","artist":"周杰伦","year":2003,"track_count":1,"source_trust":0.9,"tracks":[{"title":"晴天","duration_sec":269,"track_no":1}]}
+                {"release_id":"mb-1","source_id":"musicbrainz","title":"濑莄墆","artist":"諐鯋龃","year":2003,"track_count":1,"source_trust":0.9,"tracks":[{"title":"踗惂","duration_sec":269,"track_no":1}]},
+                {"release_id":"dg-1","source_id":"discogs","title":"濑莄墆","artist":"諐鯋龃","year":2003,"track_count":1,"source_trust":0.9,"tracks":[{"title":"踗惂","duration_sec":269,"track_no":1}]}
             ],
             "expected": {"decision": "review"},
             "fusion": {
                 "scenario": "unanimous",
                 "expected_decision": "auto",
-                "current": {"title":"叶惠美","artist":"周杰伦","album":"叶惠美","year":2002}
+                "current": {"title":"濑莄墆","artist":"諐鯋龃","album":"濑莄墆","year":2002}
             }
         }))
         .expect("album json");
@@ -1051,7 +1051,7 @@ mod tests {
             "f-legacy",
             "single_source",
             "review",
-            &[("itunes", 0.8, "陈奕迅")],
+            &[("itunes", 0.8, "稍眘鉩")],
         );
         let mut legacy = album;
         legacy.fusion = None;

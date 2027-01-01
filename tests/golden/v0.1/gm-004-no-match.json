@@ -2,14 +2,14 @@
   "id": "gm-004",
   "expected_release_id": null,
   "local_tracks": [
-    { "title": "某独立发行曲", "artist": "本地乐队", "album": "demo", "duration_sec": 200, "track_no": 1, "year": 2021, "source_trust": 0.0 }
+    { "title": "靌弐笭扡耾鞕", "artist": "摓豸铌艋", "album": "demo", "duration_sec": 200, "track_no": 1, "year": 2021, "source_trust": 0.0 }
   ],
   "candidates": [
     {
-      "release_id": "r-distant", "title": "完全无关", "artist": "别人", "year": 1999,
+      "release_id": "r-distant", "title": "桞殍链锎", "artist": "鹙霋", "year": 1999,
       "track_count": 12, "source_trust": 0.45,
       "tracks": [
-        { "title": "另一首歌", "artist": "别人", "album": "别的", "duration_sec": 300, "track_no": 1, "year": 1999, "source_trust": 0.0 }
+        { "title": "邽溃崺兺", "artist": "鹙霋", "album": "鹙輆", "duration_sec": 300, "track_no": 1, "year": 1999, "source_trust": 0.0 }
       ]
     }
   ]

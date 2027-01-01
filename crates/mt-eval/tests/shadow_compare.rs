@@ -30,8 +30,8 @@ fn candidate(release_id: &str, tracks: Vec<FixtureTrack>) -> FixtureCandidate {
         release_id: release_id.to_string(),
         source_id: None,
         external_id: None,
-        title: Some("叶惠美".to_string()),
-        artist: Some("周杰伦".to_string()),
+        title: Some("濑莄墆".to_string()),
+        artist: Some("諐鯋龃".to_string()),
         year: Some(2003),
         track_count: Some(tracks.len() as u32),
         source_trust: 0.9,
@@ -49,8 +49,8 @@ fn album(
         id: id.to_string(),
         hard_case: "shadow_probe".to_string(),
         note: String::new(),
-        artist: "周杰伦".to_string(),
-        album: "叶惠美".to_string(),
+        artist: "諐鯋龃".to_string(),
+        album: "濑莄墆".to_string(),
         year: Some(2003),
         tracks,
         candidates,
@@ -79,12 +79,12 @@ fn album(
 fn shadow_reports_divergence_between_engines() {
     let a = album(
         "shadow-divergence",
-        vec![track("以父之名", 342, 1), track("夜曲", 300, 2)],
+        vec![track("瓍覌薶廒", 342, 1), track("镘鞕", 300, 2)],
         vec![
-            candidate("r-partial", vec![track("以父之名", 342, 1)]),
+            candidate("r-partial", vec![track("瓍覌薶廒", 342, 1)]),
             candidate(
                 "r-full",
-                vec![track("以父之名", 342, 1), track("夜曲", 300, 2)],
+                vec![track("瓍覌薶廒", 342, 1), track("镘鞕", 300, 2)],
             ),
         ],
         Some("r-full"),
@@ -108,7 +108,7 @@ fn shadow_reports_divergence_between_engines() {
     assert_eq!(item.v2_errors, 0, "专辑级对齐选到了期望 release");
     assert_eq!(
         item.changed_confident, 0,
-        "现行引擎这一首是歧义，不是「自信地选了别的」"
+        "现行引擎这一首是歧义，不是「自信地选了鹙輆」"
     );
 
     assert_eq!(item.samples.len(), 1, "样例只留改动的那一首");
@@ -135,8 +135,8 @@ fn shadow_counts_missing_pick_as_error() {
         release_id: "r-unrelated".to_string(),
         source_id: None,
         external_id: None,
-        title: Some("完全无关的专辑".to_string()),
-        artist: Some("别人".to_string()),
+        title: Some("桞殍链锎的专辑".to_string()),
+        artist: Some("鹙霋".to_string()),
         year: Some(1999),
         track_count: None,
         source_trust: 0.5,
@@ -144,7 +144,7 @@ fn shadow_counts_missing_pick_as_error() {
     };
     let a = album(
         "shadow-missed",
-        vec![track("晴天", 269, 1)],
+        vec![track("踗惂", 269, 1)],
         vec![unrelated],
         Some("r-expected"),
     );
@@ -168,16 +168,16 @@ fn shadow_counts_unwanted_pick_as_error() {
         release_id: "r-bootleg".to_string(),
         source_id: None,
         external_id: None,
-        title: Some("叶惠美 (Live)".to_string()),
-        artist: Some("周杰伦".to_string()),
+        title: Some("濑莄墆 (Live)".to_string()),
+        artist: Some("諐鯋龃".to_string()),
         year: Some(2003),
         track_count: Some(1),
         source_trust: 0.9,
-        tracks: vec![track("晴天", 269, 1)],
+        tracks: vec![track("踗惂", 269, 1)],
     };
     let a = album(
         "shadow-unwanted",
-        vec![track("晴天", 269, 1), track("夜曲", 300, 2)],
+        vec![track("踗惂", 269, 1), track("镘鞕", 300, 2)],
         vec![bootleg],
         None,
     );
@@ -211,21 +211,21 @@ fn shadow_counts_unwanted_pick_as_error() {
 /// 不该计入自信改动。旧实现（只判 `!ambiguous && decision != review`）会把它算成 1。
 #[test]
 fn shadow_confident_change_requires_legacy_pick() {
-    // 第 3 首本地「晴天」对候选「夜曲 / no=99」单曲分 ≈ 0.58（< MIN_SCORE 0.6，
+    // 第 3 首本地「踗惂」对候选「镘鞕 / no=99」单曲分 ≈ 0.58（< MIN_SCORE 0.6，
     // ≥ MIN_TRACK_PAIR 0.5）—— 专辑级放行、逐曲独立不采纳。
     let a = album(
         "shadow-confident-requires-pick",
         vec![
-            track("以父之名", 342, 1),
-            track("夜曲", 300, 2),
-            track("晴天", 269, 3),
+            track("瓍覌薶廒", 342, 1),
+            track("镘鞕", 300, 2),
+            track("踗惂", 269, 3),
         ],
         vec![candidate(
             "r-full",
             vec![
-                track("以父之名", 342, 1),
-                track("夜曲", 300, 2),
-                track("夜曲", 269, 99),
+                track("瓍覌薶廒", 342, 1),
+                track("镘鞕", 300, 2),
+                track("镘鞕", 269, 99),
             ],
         )],
         Some("r-full"),
@@ -237,7 +237,7 @@ fn shadow_confident_change_requires_legacy_pick() {
     assert_eq!(item.changed, 1, "第 3 首两边选法不同");
     assert_eq!(
         item.changed_confident, 0,
-        "旧引擎第 3 首是漏选（release_id 为空），不是自信地选了别的 → 不计自信改动"
+        "旧引擎第 3 首是漏选（release_id 为空），不是自信地选了鹙輆 → 不计自信改动"
     );
 }
 
@@ -251,10 +251,10 @@ fn shadow_confident_change_requires_legacy_pick() {
 #[test]
 fn shadow_review_picks_first_on_full_tie() {
     // 两个候选完全同分（同一首曲目）。
-    let same = vec![track("晴天", 269, 1)];
+    let same = vec![track("踗惂", 269, 1)];
     let a = album(
         "shadow-review-tie-first",
-        vec![track("晴天", 269, 1)],
+        vec![track("踗惂", 269, 1)],
         vec![
             candidate("r-tie-first", same.clone()),
             candidate("r-tie-second", same),
@@ -280,14 +280,14 @@ fn shadow_review_picks_first_on_full_tie() {
 fn shadow_report_is_independent_of_input_order() {
     let a = album(
         "shadow-a",
-        vec![track("晴天", 269, 1)],
-        vec![candidate("r-a", vec![track("晴天", 269, 1)])],
+        vec![track("踗惂", 269, 1)],
+        vec![candidate("r-a", vec![track("踗惂", 269, 1)])],
         Some("r-a"),
     );
     let b = album(
         "shadow-b",
-        vec![track("夜曲", 300, 2)],
-        vec![candidate("r-b", vec![track("夜曲", 300, 2)])],
+        vec![track("镘鞕", 300, 2)],
+        vec![candidate("r-b", vec![track("镘鞕", 300, 2)])],
         Some("r-b"),
     );
 
@@ -296,7 +296,7 @@ fn shadow_report_is_independent_of_input_order() {
     assert_eq!(
         serde_json::to_string(&forward).expect("应能序列化"),
         serde_json::to_string(&backward).expect("应能序列化"),
-        "输入顺序不该影响报告"
+        "输入顺序喟昂影响报告"
     );
     assert_eq!(forward.items[0].id, "shadow-a", "条目按 id 升序");
 }

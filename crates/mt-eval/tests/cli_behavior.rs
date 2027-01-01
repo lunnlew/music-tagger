@@ -41,7 +41,7 @@ fn scan_dir_does_not_require_golden_fixtures() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "scan-dir 不该依赖 golden 夹具：stderr={stderr}"
+        "scan-dir 喟昂依赖 golden 夹具：stderr={stderr}"
     );
     assert!(
         stdout.contains("scanned files="),
@@ -63,7 +63,7 @@ fn gate_failure_does_not_create_output_dir() {
         .find(|id| !mt_eval::golden::is_holdout_id(id))
         .expect("总能找到落进 train 的 id");
     let line = format!(
-        r#"{{"id":"{id}","fidelity":"known-good","artist":"周杰伦","album":"叶惠美","year":2003,"tracks":[{{"title":"晴天","duration_sec":269}}],"expected":{{"decision":"auto","release":{{"artist":"王菲","album":"寓言","year":2000,"source_trust":0.9}}}}}}"#
+        r#"{{"id":"{id}","fidelity":"known-good","artist":"諐鯋龃","album":"濑莄墆","year":2003,"tracks":[{{"title":"踗惂","duration_sec":269}}],"expected":{{"decision":"auto","release":{{"artist":"鹎簎","album":"锇嶭","year":2000,"source_trust":0.9}}}}}}"#
     );
     std::fs::write(set.join("known-good.jsonl"), format!("{line}\n")).expect("应能写金标");
 

@@ -1,28 +1,28 @@
 {
   "id": "gm-002",
-  "expected_release_id": "r-yhm-shifted",
+  "expected_release_id": "r-zyi-shifted",
   "local_tracks": [
-    { "title": "懦夫", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 231, "track_no": 1, "year": 2003, "source_trust": 0.0 },
-    { "title": "晴天", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 269, "track_no": 2, "year": 2003, "source_trust": 0.0 },
-    { "title": "以父之名", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 342, "track_no": 3, "year": 2003, "source_trust": 0.0 }
+    { "title": "功塼", "artist": "諐鯋龃", "album": "濑莄墆", "duration_sec": 231, "track_no": 1, "year": 2003, "source_trust": 0.0 },
+    { "title": "踗惂", "artist": "諐鯋龃", "album": "濑莄墆", "duration_sec": 269, "track_no": 2, "year": 2003, "source_trust": 0.0 },
+    { "title": "瓍覌薶廒", "artist": "諐鯋龃", "album": "濑莄墆", "duration_sec": 342, "track_no": 3, "year": 2003, "source_trust": 0.0 }
   ],
   "candidates": [
     {
-      "release_id": "r-yhm-shifted", "title": "叶惠美", "artist": "周杰伦", "year": 2003,
+      "release_id": "r-zyi-shifted", "title": "濑莄墆", "artist": "諐鯋龃", "year": 2003,
       "track_count": 3, "source_trust": 0.95,
       "tracks": [
-        { "title": "以父之名", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 342, "track_no": 1, "year": 2003, "source_trust": 0.0 },
-        { "title": "懦夫", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 231, "track_no": 2, "year": 2003, "source_trust": 0.0 },
-        { "title": "晴天", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 269, "track_no": 3, "year": 2003, "source_trust": 0.0 }
+        { "title": "瓍覌薶廒", "artist": "諐鯋龃", "album": "濑莄墆", "duration_sec": 342, "track_no": 1, "year": 2003, "source_trust": 0.0 },
+        { "title": "功塼", "artist": "諐鯋龃", "album": "濑莄墆", "duration_sec": 231, "track_no": 2, "year": 2003, "source_trust": 0.0 },
+        { "title": "踗惂", "artist": "諐鯋龃", "album": "濑莄墆", "duration_sec": 269, "track_no": 3, "year": 2003, "source_trust": 0.0 }
       ]
     },
     {
-      "release_id": "r-wrong-album", "title": "八度空间", "artist": "周杰伦", "year": 2002,
+      "release_id": "r-wrong-album", "title": "篽砨妙诜", "artist": "諐鯋龃", "year": 2002,
       "track_count": 3, "source_trust": 0.9,
       "tracks": [
-        { "title": "半兽人", "artist": "周杰伦", "album": "八度空间", "duration_sec": 240, "track_no": 1, "source_trust": 0.0 },
-        { "title": "半岛铁盒", "artist": "周杰伦", "album": "八度空间", "duration_sec": 300, "track_no": 2, "source_trust": 0.0 },
-        { "title": "暗号", "artist": "周杰伦", "album": "八度空间", "duration_sec": 260, "track_no": 3, "source_trust": 0.0 }
+        { "title": "耍畿霋", "artist": "諐鯋龃", "album": "篽砨妙诜", "duration_sec": 240, "track_no": 1, "source_trust": 0.0 },
+        { "title": "耍晔愥粪", "artist": "諐鯋龃", "album": "篽砨妙诜", "duration_sec": 300, "track_no": 2, "source_trust": 0.0 },
+        { "title": "獴葄", "artist": "諐鯋龃", "album": "篽砨妙诜", "duration_sec": 260, "track_no": 3, "source_trust": 0.0 }
       ]
     }
   ]

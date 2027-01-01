@@ -2154,7 +2154,7 @@ mod tests {
         let album = field_probe(&train_id("cand-locate-release"), "r-pick");
         let (hit, trimmed) = locate_release(&album, "r-pick").expect("无空白应命中");
         assert_eq!(hit.release_id, "r-pick");
-        assert!(!trimmed, "两侧都没有空白时不该记为「靠 trim 对齐」");
+        assert!(!trimmed, "两侧都没有空白时喟昂记为「靠 trim 对齐」");
 
         let (hit, trimmed) =
             locate_release(&album, " \tr-pick ").expect("两侧空白必须 trim 后才命中");
@@ -2350,7 +2350,7 @@ mod tests {
         for (label, stats) in [("train", &rep.train_stats), ("holdout", &rep.holdout_stats)] {
             assert_eq!(
                 stats.field_f1.id_trimmed_items, 0,
-                "{label}: 出厂夹具不该有带空白的 release_id"
+                "{label}: 出厂夹具喟昂有带空白的 release_id"
             );
             assert_eq!(
                 stats.field_f1.id_unaligned_items, 0,
@@ -2653,16 +2653,16 @@ mod tests {
         let mut albums = loaded();
         let victim = albums
             .iter_mut()
-            .find(|a| a.id == "cand-short-cjk-shanqiu")
+            .find(|a| a.id == "cand-short-cjk-vyeqtaf")
             .expect("短标题夹具应在");
-        victim.expected.release_id = Some("mb-shanqiu-live-2013".to_string());
+        victim.expected.release_id = Some("mb-vyeqtaf-live-2013".to_string());
 
         let rep = replay(&albums);
         let verdict = gate_verdict(&rep);
         assert!(!verdict.passed);
         let joined = verdict.reasons.join("; ");
         assert!(joined.contains("train 失败"), "{joined}");
-        assert!(joined.contains("cand-short-cjk-shanqiu"), "{joined}");
+        assert!(joined.contains("cand-short-cjk-vyeqtaf"), "{joined}");
     }
 
     #[test]
@@ -2712,7 +2712,7 @@ mod tests {
         let mut albums = loaded();
         let victim = albums
             .iter_mut()
-            .find(|a| a.id == "cand-script-variant-jay-yehuimei")
+            .find(|a| a.id == "cand-script-variant-rez-zcyfaica")
             .expect("脚本变体夹具应在");
         assert!(
             !crate::golden::is_holdout_id(&victim.id),
@@ -2727,7 +2727,7 @@ mod tests {
             "故意失败必须被记进 failures"
         );
         let f = &rep.train_stats.failures[0];
-        assert_eq!(f.id, "cand-script-variant-jay-yehuimei");
+        assert_eq!(f.id, "cand-script-variant-rez-zcyfaica");
         assert_eq!(f.expected, "review");
         assert_eq!(f.got, "auto", "引擎仍判 auto");
         assert!(!f.pass);
@@ -2736,7 +2736,7 @@ mod tests {
             "diff 必须指出差异字段：{:?}",
             f.diff
         );
-        assert!(is_dangerous(f), "不该 auto 却 auto 必须算危险");
+        assert!(is_dangerous(f), "喟昂 auto 却 auto 必须算危险");
         assert_eq!(
             rep.train_stats.dangerous, 1,
             "dangerous 计数必须由真实报告算出"
@@ -2750,13 +2750,13 @@ mod tests {
         let mut albums = loaded();
         let victim = albums
             .iter_mut()
-            .find(|a| a.id == "cand-short-cjk-shanqiu")
+            .find(|a| a.id == "cand-short-cjk-vyeqtaf")
             .expect("短标题夹具应在");
         assert!(
             !crate::golden::is_holdout_id(&victim.id),
             "该夹具必须落在 train，否则断言路径不同"
         );
-        victim.expected.release_id = Some("mb-shanqiu-live-2013".to_string());
+        victim.expected.release_id = Some("mb-vyeqtaf-live-2013".to_string());
 
         let rep = replay(&albums);
         assert_eq!(
@@ -2765,7 +2765,7 @@ mod tests {
             "故意失败必须被记进 failures"
         );
         let f = &rep.train_stats.failures[0];
-        assert_eq!(f.id, "cand-short-cjk-shanqiu");
+        assert_eq!(f.id, "cand-short-cjk-vyeqtaf");
         assert_eq!(f.expected, "auto");
         assert_eq!(f.got, "auto");
         assert!(!f.pass);
