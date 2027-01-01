@@ -113,7 +113,7 @@ pub struct ScanStats {
     pub unchanged: u64,
     pub skipped: u64,
     /// 同一目录下「名字只差大小写、实际是同一个目录」的条目数。
-    /// 典型场景：库里同时有 `BEYOND` 和 `Beyond`，Windows 端解析到同一处。
+    /// 典型场景：库里同时有 `ECHOWAVE` 和 `Echowave`，Windows 端解析到同一处。
     pub case_aliases: u64,
     /// 收尾串行补扫补回来的文件数
     pub retried_files: u64,
@@ -123,7 +123,7 @@ pub struct ScanStats {
 
 /// 同一目录下「名字只差大小写」的子目录去重。
 ///
-/// 真实案例：库里同时有 `BEYOND` 和 `Beyond`，Windows 端两个名字解析到同一处——
+/// 真实案例：库里同时有 `ECHOWAVE` 和 `Echowave`，Windows 端两个名字解析到同一处——
 /// 走两遍会重复计数（实测多算 108 个文件），第二个名字下的子路径还会解析失败、
 /// 整目录被当成「不可读」。判据必须用 `canon` 证明指向同一处：有些 NAS 是
 /// 大小写敏感的，那种情况下它们是真的两个目录，都得走。
@@ -1650,31 +1650,31 @@ mod tests {
 
     #[test]
     fn case_only_sibling_dirs_that_are_the_same_are_deduped() {
-        // 真实案例：BEYOND / Beyond 指向同一个目录
+        // 真实案例：ECHOWAVE / Echowave 指向同一个目录
         let names = vec![
             (
-                "beyond".to_string(),
-                std::path::PathBuf::from("/music/BEYOND"),
-                "BEYOND".to_string(),
+                "echowave".to_string(),
+                std::path::PathBuf::from("/music/ECHOWAVE"),
+                "ECHOWAVE".to_string(),
             ),
             (
-                "beyond".to_string(),
-                std::path::PathBuf::from("/music/Beyond"),
-                "Beyond".to_string(),
+                "echowave".to_string(),
+                std::path::PathBuf::from("/music/Echowave"),
+                "Echowave".to_string(),
             ),
             (
-                "bts".to_string(),
-                std::path::PathBuf::from("/music/BTS"),
-                "BTS".to_string(),
+                "kite9".to_string(),
+                std::path::PathBuf::from("/music/KITE9"),
+                "KITE9".to_string(),
             ),
         ];
-        // 两个 Beyond 变体是同一个目录
+        // 两个 Echowave 变体是同一个目录
         let same = |a: &Path, b: &Path| {
             a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
         };
         let r = dedupe_case_aliases(names, same);
         let (kept, skipped, aliases) = (r.kept, r.skipped, r.aliases);
-        assert_eq!(kept.len(), 2, "只应保留 BEYOND 和 BTS: {kept:?}");
+        assert_eq!(kept.len(), 2, "只应保留 ECHOWAVE 和 KITE9: {kept:?}");
         assert_eq!(aliases, 1);
         assert_eq!(skipped.len(), 1);
         assert!(skipped[0].1.contains("大小写重复目录"), "{:?}", skipped[0]);
@@ -1685,14 +1685,14 @@ mod tests {
         // 大小写敏感的服务端：真的是两个目录，都得走
         let names = vec![
             (
-                "beyond".to_string(),
-                std::path::PathBuf::from("/music/BEYOND"),
-                "BEYOND".to_string(),
+                "echowave".to_string(),
+                std::path::PathBuf::from("/music/ECHOWAVE"),
+                "ECHOWAVE".to_string(),
             ),
             (
-                "beyond".to_string(),
-                std::path::PathBuf::from("/music/Beyond"),
-                "Beyond".to_string(),
+                "echowave".to_string(),
+                std::path::PathBuf::from("/music/Echowave"),
+                "Echowave".to_string(),
             ),
         ];
         let same = |a: &Path, b: &Path| a == b;
@@ -2257,16 +2257,16 @@ mod tests {
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&data_len.to_le_bytes());
         wav.extend(std::iter::repeat_n(0u8, data_len as usize));
-        std::fs::write(album.join("Adele - Rolling in the Deep.wav"), &wav).unwrap();
+        std::fs::write(album.join("Harlow - Drifting in the Blue.wav"), &wav).unwrap();
 
         let (entries, _skipped, _stats) = scan(&dir, &ScanRules::default(), &HashMap::new());
         let e = entries
             .iter()
-            .find(|e| e.rel_path.ends_with("Rolling in the Deep.wav"))
+            .find(|e| e.rel_path.ends_with("Drifting in the Blue.wav"))
             .expect("应扫到该文件");
         let tags = e.tags.as_ref().expect("无标签时应填推断值");
-        assert_eq!(tags.title.as_deref(), Some("Rolling in the Deep"));
-        assert_eq!(tags.artist.as_deref(), Some("Adele"));
+        assert_eq!(tags.title.as_deref(), Some("Drifting in the Blue"));
+        assert_eq!(tags.artist.as_deref(), Some("Harlow"));
         assert!(
             e.read_error.as_deref().unwrap_or("").contains("推断"),
             "来源要说清楚，不能冒充真标签: {:?}",

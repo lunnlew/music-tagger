@@ -63,7 +63,7 @@ pub const MIN_MARGIN: f64 = 0.05;
 /// 阈值集中在这里一处定义，用例只引用它 —— 两个测试各写一个数字时，
 /// 改一边就会红另一边，没人分得清哪个才是真口径。
 ///
-/// 实测：简体「乐与怒 / 周杰伦」对繁体候选「樂與怒 / 周杰倫」= **0.994**；
+/// 实测：简体「风暴夜 / 陆云舟」对繁体候选「風暴夜 / 陸雲舟」= **0.994**；
 /// 真·不同名的负向对照 = 0.354。两者都远离 0.95，说明这条边界是稳的。
 pub const ZH_EQUIVALENCE_FLOOR: f64 = 0.95;
 
@@ -227,9 +227,9 @@ mod tests {
 
     fn local() -> TrackMeta {
         TrackMeta {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
-            album: Some("叶惠美".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
+            album: Some("晨雾岭".into()),
             duration_sec: 269,
             track_no: Some(3),
             year: Some(2003),
@@ -240,7 +240,7 @@ mod tests {
     }
 
     fn cand(title: &str, artist: &str) -> TrackMeta {
-        cand_album(title, artist, "叶惠美")
+        cand_album(title, artist, "晨雾岭")
     }
 
     fn cand_album(title: &str, artist: &str, album: &str) -> TrackMeta {
@@ -266,7 +266,7 @@ mod tests {
             album_artist: None,
             ..local()
         };
-        let cands = vec![cand("晴天", "周杰伦")];
+        let cands = vec![cand("晚风", "陆云舟")];
         let r = recognize(&l, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
         assert_eq!(r.best, None, "无歌手时不得自动采纳");
         assert!(r.ambiguous, "应转人工复核");
@@ -277,7 +277,7 @@ mod tests {
         );
         // album_artist 回退算「有歌手」，正常 auto。
         let l2 = TrackMeta {
-            album_artist: Some("周杰伦".into()),
+            album_artist: Some("陆云舟".into()),
             ..l
         };
         let r2 = recognize(&l2, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn exact_match_is_adopted_with_margin() {
-        let cands = vec![cand("晴天", "周杰伦"), cand("晴天", "完全不同的歌手")];
+        let cands = vec![cand("晚风", "陆云舟"), cand("晚风", "完全不同的歌手")];
         let r = recognize(&local(), &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
         assert_eq!(r.best, Some(0));
         assert!(!r.ambiguous, "margin={}", r.margin);
@@ -298,11 +298,11 @@ mod tests {
     #[test]
     fn traditional_candidate_still_wins() {
         let mut l = local();
-        l.title = Some("乐与怒".into());
-        l.artist = Some("周杰伦".into());
-        l.album = Some("乐与怒".into());
+        l.title = Some("风暴夜".into());
+        l.artist = Some("陆云舟".into());
+        l.album = Some("风暴夜".into());
         let cands = vec![
-            cand_album("樂與怒", "周杰倫", "樂與怒"),
+            cand_album("風暴夜", "陸雲舟", "風暴夜"),
             cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑"),
         ];
         let r = recognize(&l, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
@@ -334,11 +334,11 @@ mod tests {
     #[test]
     fn simplified_traditional_equivalence_stays_above_floor() {
         let mut l = local();
-        l.title = Some("乐与怒".into());
-        l.artist = Some("周杰伦".into());
-        l.album = Some("乐与怒".into());
+        l.title = Some("风暴夜".into());
+        l.artist = Some("陆云舟".into());
+        l.album = Some("风暴夜".into());
         let cands = vec![
-            cand_album("樂與怒", "周杰倫", "樂與怒"),
+            cand_album("風暴夜", "陸雲舟", "風暴夜"),
             cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑"),
         ];
         let r = recognize(&l, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
@@ -358,9 +358,9 @@ mod tests {
     #[test]
     fn different_songs_are_not_judged_equivalent() {
         let mut l = local();
-        l.title = Some("乐与怒".into());
-        l.artist = Some("周杰伦".into());
-        l.album = Some("乐与怒".into());
+        l.title = Some("风暴夜".into());
+        l.artist = Some("陆云舟".into());
+        l.album = Some("风暴夜".into());
         // 单候选也必须是 0.354（远低于下限）：证明低分不是因为被更强的候选挤下去
         let r = recognize(
             &l,
@@ -380,10 +380,10 @@ mod tests {
     /// 全角/标点差异不该影响识别。
     #[test]
     fn fullwidth_and_punctuation_variants_match() {
-        let cands = vec![cand("ＨＥＬＬＯ，World!", "BEYOND")];
+        let cands = vec![cand("ＨＥＬＬＯ，World!", "ECHOWAVE")];
         let mut l = local();
         l.title = Some("hello world".into());
-        l.artist = Some("beyond".into());
+        l.artist = Some("echowave".into());
         let r = recognize(&l, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
         assert!(r.ranked[0].score > 0.95, "score={}", r.ranked[0].score);
     }
@@ -391,9 +391,9 @@ mod tests {
     /// 两三个字的短标题：错一个字不该判成完全不同的歌。
     #[test]
     fn short_cjk_titles_tolerate_one_character() {
-        let cands = vec![cand("雨天", "周杰伦")];
+        let cands = vec![cand("晚雨", "陆云舟")];
         let mut l = local();
-        l.title = Some("晴天".into());
+        l.title = Some("晚风".into());
         l.album = None;
         let r = recognize(&l, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
         assert!(
@@ -409,7 +409,7 @@ mod tests {
     fn empty_string_counts_as_missing() {
         let mut l = local();
         l.artist = Some(String::new());
-        let cands = vec![cand("晴天", "周杰伦")];
+        let cands = vec![cand("晚风", "陆云舟")];
         let r = recognize(&l, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
         assert_eq!(
             r.ranked[0].breakdown.artist, 0.5,
@@ -672,7 +672,7 @@ mod tests {
     #[test]
     fn score_pair_clamps_source_trust_to_unit_interval() {
         let l = local();
-        let mut c = cand("晴天", "周杰伦");
+        let mut c = cand("晚风", "陆云舟");
         let w = Weights::default();
 
         c.source_trust = 0.0;
@@ -697,7 +697,7 @@ mod tests {
     fn score_pair_unknown_field_is_not_penalized() {
         let mut l = local();
         l.artist = None;
-        let mut c = cand("晴天", "周杰伦");
+        let mut c = cand("晚风", "陆云舟");
         c.source_trust = 1.0;
         let (total, b) = score_pair(&l, &c, &Weights::default());
         assert!(!b.known[1], "本地缺 artist → 该字段 unknown");
@@ -715,7 +715,7 @@ mod tests {
     /// 防止有人以为这里已经兜底而放松上游守卫。
     #[test]
     fn score_non_finite_trust_contract() {
-        let mut c = cand("晴天", "周杰伦");
+        let mut c = cand("晚风", "陆云舟");
 
         c.source_trust = f32::NAN;
         let (nan_total, nan_b) = score_pair(&local(), &c, &Weights::default());
@@ -746,7 +746,7 @@ mod tests {
     #[test]
     fn rejected_candidate_keeps_original_index() {
         for trust in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let mut bad = cand("晴天", "周杰伦");
+            let mut bad = cand("晚风", "陆云舟");
             bad.source_trust = trust;
             let good = cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑");
             let r = recognize(
@@ -775,7 +775,7 @@ mod tests {
     #[test]
     fn non_finite_source_trust_must_not_be_auto_adopted() {
         for trust in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let mut bad = cand("晴天", "周杰伦");
+            let mut bad = cand("晚风", "陆云舟");
             bad.source_trust = trust;
             let other = cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑");
             let r = recognize(

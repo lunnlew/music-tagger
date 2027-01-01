@@ -1215,8 +1215,8 @@ pub(crate) fn reason_of(payload: &serde_json::Value, props: &[serde_json::Value]
 /// `merge_by_field` / `collect_multi_source_evidence` 只负责**完整保留**证据：
 /// 落选来源的值放在 `alternatives` 里，同值候选也留（那是「两个源同意」的证据）。
 /// 哪些备选算「不同值」必须用项目唯一的归一化判定——`mt_core::score::normalize`
-/// 会统一简繁、全角、标点、空白与大小写；前端另写一份的话，「Abbey Road」和
-/// 「Abbey Road!」会被误报成两个答案。
+/// 会统一简繁、全角、标点、空白与大小写；前端另写一份的话，「Willow Lane」和
+/// 「Willow Lane!」会被误报成两个答案。
 ///
 /// 只加在 API 视图里，**不改持久化 payload**：旧记录也能得到一致判定。
 /// `conflict_alternatives` 为空 = 没有分歧；非空 = 这条提案有其它来源的不同值。
@@ -2977,7 +2977,7 @@ fn album_proposals_from_sources(
 ///
 /// #812：艺术家 / 专辑名取**对齐到的那一行**的源字段（与曲名同一行，不另起查询）。
 /// 「值没变就不给」与曲名同一口径（归一后比较）。两处安全阀沿用既有规矩：
-/// 艺术家不给「信息变少」的建议（`周杰伦 袁咏琳` → `周杰伦`），
+/// 艺术家不给「信息变少」的建议（`陆云舟 许知夏` → `陆云舟`），
 /// 专辑名在本地可用时以本地为准（现场/合辑/自建整理目录的目录名就是权威）。
 fn alignment_proposals(
     aligned: &album_shadow::Alignment,
@@ -3035,7 +3035,7 @@ fn alignment_proposals(
         let differs = current_artist
             .map(|c| mt_core::search::normalized(c) != mt_core::search::normalized(want))
             .unwrap_or(true);
-        // 「信息变少」不作为建议：`周杰伦 袁咏琳` → `周杰伦` 会抹掉合作者。
+        // 「信息变少」不作为建议：`陆云舟 许知夏` → `陆云舟` 会抹掉合作者。
         let loses_info = current_artist
             .map(str::trim)
             .filter(|c| !c.is_empty())

@@ -7,10 +7,10 @@ use super::fts_phrase;
 #[test]
 fn fts_phrase_quotes_every_syntax_character() {
     for term in [
-        "Don't Stop",
-        "AC/DC",
-        "Jay-Z",
-        "R.E.M.",
+        "Don't Go",
+        "ZX/CV",
+        "Kai-Zz",
+        "A.B.C.",
         "a AND b",
         "100%",
         "\"quoted\"",
@@ -21,6 +21,6 @@ fn fts_phrase_quotes_every_syntax_character() {
         let inner = &q[1..q.len() - 1];
         assert_eq!(inner.matches("\"\"").count(), term.matches('"').count());
     }
-    assert_eq!(fts_phrase("Don't Stop"), "\"Don't Stop\"");
+    assert_eq!(fts_phrase("Don't Go"), "\"Don't Go\"");
     assert_eq!(fts_phrase("a\"b"), "\"a\"\"b\"");
 }

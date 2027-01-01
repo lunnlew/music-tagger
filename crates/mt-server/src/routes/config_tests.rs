@@ -700,14 +700,14 @@ async fn providers_list_reflects_musicbrainz_switch_while_request_gate_holds_zer
     {
         let conn = off.db.lock().unwrap_or_else(|e| e.into_inner());
         let got =
-            crate::albumsource::lookup_with(&conn, "关闭探针专辑", Some("Beyond"), |q| {
+            crate::albumsource::lookup_with(&conn, "关闭探针专辑", Some("Echowave"), |q| {
                 calls.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(q.title, "关闭探针专辑");
                 Ok(vec![mt_sources::Candidate {
                     source: Some("musicbrainz".into()),
                     release_id: "rel-off-probe".into(),
                     title: "关闭探针专辑".into(),
-                    artist: Some("Beyond".into()),
+                    artist: Some("Echowave".into()),
                     year: Some(2003),
                     track_count: Some(1),
                     extra: Default::default(),
@@ -735,14 +735,14 @@ async fn providers_list_reflects_musicbrainz_switch_while_request_gate_holds_zer
     {
         let conn = on.db.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(config::source_enabled(&conn, "musicbrainz"), Some(true));
-        let got = crate::albumsource::lookup_with(&conn, "乐与怒", Some("Beyond"), |q| {
+        let got = crate::albumsource::lookup_with(&conn, "风暴夜", Some("Echowave"), |q| {
             on_calls.fetch_add(1, Ordering::SeqCst);
-            assert_eq!(q.title, "乐与怒");
+            assert_eq!(q.title, "风暴夜");
             Ok(vec![mt_sources::Candidate {
                 source: Some("musicbrainz".into()),
                 release_id: "rel-on-probe".into(),
-                title: "乐与怒".into(),
-                artist: Some("Beyond".into()),
+                title: "风暴夜".into(),
+                artist: Some("Echowave".into()),
                 year: Some(1993),
                 track_count: Some(13),
                 extra: Default::default(),

@@ -913,7 +913,7 @@ mod tests {
         // 生产入口 lookup_online 用 UreqClient::for_source("acoustid")（按源解析代理）；
         // 这里用可注入客户端证明查询确实经过 HttpPost 抽象，而不是裸 ureq::post。
         let body = r#"{"status":"ok","results":[{"id":"a1","score":0.91,
-            "recordings":[{"id":"r1","title":"晴天","artists":[{"name":"周杰伦"}]}]}]}"#;
+            "recordings":[{"id":"r1","title":"晚风","artists":[{"name":"陆云舟"}]}]}]}"#;
         let fake = FakePost {
             calls: std::sync::atomic::AtomicUsize::new(0),
             body: body.to_string(),

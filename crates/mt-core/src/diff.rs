@@ -158,9 +158,9 @@ mod tests {
 
     fn sample() -> TagSet {
         TagSet {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
-            album: Some("叶惠美".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
+            album: Some("晨雾岭".into()),
             track_no: Some(3),
             year: Some(2003),
             ..Default::default()
@@ -171,7 +171,7 @@ mod tests {
     fn diff_apply_roundtrip() {
         let before = sample();
         let mut after = sample();
-        after.title = Some("晴天 (Live)".into());
+        after.title = Some("晚风 (Live)".into());
         after.track_no = Some(4);
         after.genre = Some("Pop".into());
         // `genres` 是 `genre` 的派生视图，必须一致——否则构造的是

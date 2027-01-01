@@ -1228,8 +1228,8 @@ mod tests {
             .unwrap();
         }
         conn.execute(
-            "INSERT INTO tag (track_id, title, artist, album) VALUES (1, '晴天娃娃', '周杰伦', '叶惠美啊'),
-                   (2, '七里香啊', '周杰伦', '七里香啊')",
+            "INSERT INTO tag (track_id, title, artist, album) VALUES (1, '晚风娃娃', '陆云舟', '晨雾岭啊'),
+                   (2, '春街雨啊', '陆云舟', '春街雨啊')",
             [],
         )
         .unwrap();
@@ -1244,9 +1244,9 @@ mod tests {
                 .filter_map(Result::ok)
                 .collect()
         };
-        assert_eq!(hits(&conn, "晴天娃娃"), vec![1]);
-        assert_eq!(hits(&conn, "周杰伦"), vec![1, 2]);
-        assert_eq!(hits(&conn, "叶惠美啊"), vec![1]);
+        assert_eq!(hits(&conn, "晚风娃娃"), vec![1]);
+        assert_eq!(hits(&conn, "陆云舟"), vec![1, 2]);
+        assert_eq!(hits(&conn, "晨雾岭啊"), vec![1]);
         assert_eq!(hits(&conn, "flac"), vec![1, 2]);
 
         // rowid 就是 track.id（触发器按 rowid 删插的前提）
@@ -1258,20 +1258,20 @@ mod tests {
         assert_eq!(rowid, 1);
 
         // 更新：旧标题搜不到，新标题搜得到
-        conn.execute("UPDATE tag SET title = '稻香来啦' WHERE track_id = 1", [])
+        conn.execute("UPDATE tag SET title = '麦浪来啦' WHERE track_id = 1", [])
             .unwrap();
-        assert!(hits(&conn, "晴天娃娃").is_empty());
-        assert_eq!(hits(&conn, "稻香来啦"), vec![1]);
+        assert!(hits(&conn, "晚风娃娃").is_empty());
+        assert_eq!(hits(&conn, "麦浪来啦"), vec![1]);
 
         // 删除 tag 行：索引里对应条目一并消失
         conn.execute("DELETE FROM tag WHERE track_id = 2", [])
             .unwrap();
-        assert!(hits(&conn, "七里香啊").is_empty());
-        assert_eq!(hits(&conn, "周杰伦"), vec![1]);
+        assert!(hits(&conn, "春街雨啊").is_empty());
+        assert_eq!(hits(&conn, "陆云舟"), vec![1]);
 
         // 删除 track：trg_track_fts_ad 按 rowid 清掉
         conn.execute("DELETE FROM track WHERE id = 1", []).unwrap();
-        assert!(hits(&conn, "周杰伦").is_empty());
+        assert!(hits(&conn, "陆云舟").is_empty());
 
         drop(conn);
         let _ = std::fs::remove_file(path);

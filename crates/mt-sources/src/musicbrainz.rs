@@ -358,10 +358,10 @@ mod tests {
     #[test]
     fn builds_mb_query_with_escaping() {
         let q = ReleaseQuery {
-            title: "晴天".into(),
-            artist: Some("周杰伦".into()),
+            title: "晚风".into(),
+            artist: Some("陆云舟".into()),
         };
-        assert_eq!(q.to_mb_query(), "release:\"晴天\" AND artist:\"周杰伦\"");
+        assert_eq!(q.to_mb_query(), "release:\"晚风\" AND artist:\"陆云舟\"");
     }
 
     /// issue #422：base 覆盖必须是**线程局部**的。
@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn parses_release_response_and_uses_cache() {
         let body = r#"{"releases":[
-            {"id":"r1","title":"叶惠美","artist-credit":[{"name":"周杰伦"}],"date":"2003-07-31","track-count":11}
+            {"id":"r1","title":"晨雾岭","artist-credit":[{"name":"陆云舟"}],"date":"2003-07-31","track-count":11}
         ]}"#;
         let url = "https://mb.test/ws/2/release/?query=release%3A%22%E5%A4%8F%22&fmt=json";
         let mut fake = FakeClient::new();
@@ -501,7 +501,7 @@ mod tests {
             let mut q = self.replies.lock().unwrap_or_else(|e| e.into_inner());
             let (status, retry_after_secs) = if q.len() > 1 { q.remove(0) } else { q[0] };
             let body = if (200..300).contains(&status) {
-                r#"{"releases":[{"id":"r1","title":"夏","artist-credit":[{"name":"周杰伦"}]}]}"#
+                r#"{"releases":[{"id":"r1","title":"夏","artist-credit":[{"name":"陆云舟"}]}]}"#
             } else {
                 "busy"
             };

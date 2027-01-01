@@ -503,7 +503,7 @@ fn merge_prefers_first_source_and_fills_gaps() {
         // 与 MB 同字段 → 应被丢弃（不覆盖 MB）
         p("year", "1994", "discogs"),
         // MB 没有的字段 → 保留
-        p("artist", "Beyond", "discogs"),
+        p("artist", "Echowave", "discogs"),
     ];
     let out = merge_by_field(mb, dg);
     assert_eq!(out.len(), 2, "同字段不重复：{out:?}");
@@ -691,11 +691,11 @@ fn non_music_paths_queue_last() {
     )
     .unwrap();
     let paths = [
-        "周杰伦/叶惠美/01 - 以父之名.flac", // 普通歌曲
+        "陆云舟/晨雾岭/01 - 长夜将明.flac", // 普通歌曲
         "DJ慢摇串烧 2024.mp3",              // DJ/串烧
         "有声书/三国演义 第001集.mp3",      // 听书
-        "Beyond - 海阔天空 (Live).flac",    // 现场
-        "陈奕迅 - 富士山下.flac",           // 普通歌曲
+        "Echowave - 云淡风轻 (Live).flac",  // 现场
+        "顾承安 - 寒山夜雨.flac",           // 普通歌曲
     ];
     for (i, p) in paths.iter().enumerate() {
         conn.execute(
@@ -721,7 +721,7 @@ fn non_music_paths_queue_last() {
     assert!(
         first_two
             .iter()
-            .all(|p| p.contains("以父之名") || p.contains("富士山下")),
+            .all(|p| p.contains("长夜将明") || p.contains("寒山夜雨")),
         "前两首应该是普通歌曲，实际：{first_two:?}"
     );
     assert_eq!(order.len(), 5);
@@ -786,14 +786,14 @@ async fn proposals_are_ordered_by_risk() {
         conn.execute(
             "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
              VALUES (1, 'pending', 0.97, ?1, 0)",
-            params![r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"叶惠美"}]}"#],
+            params![r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"晨雾岭"}]}"#],
         )
         .unwrap();
         // 2 号：置信度低、要覆盖已有值 → 危险
         conn.execute(
             "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
              VALUES (2, 'pending', 0.62, ?1, 0)",
-            params![r#"{"ok":true,"proposals":[{"field":"album","from":"叶惠美","to":"叶惠美（Live）"}]}"#],
+            params![r#"{"ok":true,"proposals":[{"field":"album","from":"晨雾岭","to":"晨雾岭（Live）"}]}"#],
         )
         .unwrap();
     }
@@ -837,13 +837,13 @@ async fn proposals_group_by_album_aggregates_flat_rows() {
             [],
         )
         .unwrap();
-        // 1/2 号同一张专辑（叶惠美），3 号另一张专辑（七里香）。
+        // 1/2 号同一张专辑（晨雾岭），3 号另一张专辑（春街雨）。
         // risk 显式播种：`ensure_review_risk` 只回填 NULL，已给的列保留原值，
         // 这样 `max_risk` 断言不受 `review_risk` 公式影响。
         let seeded = [
-            (1i64, "t1.flac", "晴天", "叶惠美", 0.6f64),
-            (2i64, "t2.flac", "以父之名", "叶惠美", 0.4),
-            (3i64, "t3.flac", "七里香", "七里香", 0.5),
+            (1i64, "t1.flac", "晚风", "晨雾岭", 0.6f64),
+            (2i64, "t2.flac", "长夜将明", "晨雾岭", 0.4),
+            (3i64, "t3.flac", "春街雨", "春街雨", 0.5),
         ];
         for (id, rel, title, album, risk) in seeded {
             conn.execute(
@@ -855,7 +855,7 @@ async fn proposals_group_by_album_aggregates_flat_rows() {
             .unwrap();
             conn.execute(
                 "INSERT INTO tag (track_id, title, artist, album_artist, album)
-                 VALUES (?1, ?2, '周杰伦', '周杰伦', ?3)",
+                 VALUES (?1, ?2, '陆云舟', '陆云舟', ?3)",
                 params![id, title, album],
             )
             .unwrap();
@@ -864,7 +864,7 @@ async fn proposals_group_by_album_aggregates_flat_rows() {
                  VALUES (?1, 'pending', 0.9, ?2, ?3, 0)",
                 params![
                     id,
-                    r#"{"ok":true,"proposals":[{"field":"title","from":null,"to":"晴天"}]}"#,
+                    r#"{"ok":true,"proposals":[{"field":"title","from":null,"to":"晚风"}]}"#,
                     risk
                 ],
             )
@@ -896,17 +896,17 @@ async fn proposals_group_by_album_aggregates_flat_rows() {
             .find(|g| g["album"] == album)
             .unwrap_or_else(|| panic!("缺专辑组 {album}: {groups:?}"))
     };
-    // 叶惠美：1/2 号同组，count=2，max_risk=组内最高（0.6）。
-    let g1 = album_group("叶惠美");
-    assert_eq!(g1["count"], 2, "叶惠美应计 2 首：{g1:?}");
-    assert_eq!(g1["album_artist"], "周杰伦");
+    // 晨雾岭：1/2 号同组，count=2，max_risk=组内最高（0.6）。
+    let g1 = album_group("晨雾岭");
+    assert_eq!(g1["count"], 2, "晨雾岭应计 2 首：{g1:?}");
+    assert_eq!(g1["album_artist"], "陆云舟");
     assert!(
         (g1["max_risk"].as_f64().unwrap() - 0.6).abs() < 1e-9,
         "{g1:?}"
     );
-    // 七里香：3 号单独一组，count=1，max_risk=0.5。
-    let g2 = album_group("七里香");
-    assert_eq!(g2["count"], 1, "七里香应计 1 首：{g2:?}");
+    // 春街雨：3 号单独一组，count=1，max_risk=0.5。
+    let g2 = album_group("春街雨");
+    assert_eq!(g2["count"], 1, "春街雨应计 1 首：{g2:?}");
     assert!(
         (g2["max_risk"].as_f64().unwrap() - 0.5).abs() < 1e-9,
         "{g2:?}"
@@ -1412,14 +1412,14 @@ async fn proposals_expose_album_group_and_reason() {
             )
             .unwrap();
             let album = if i <= 2 {
-                "叶惠美"
+                "晨雾岭"
             } else if i == 3 {
-                "七里香"
+                "春街雨"
             } else {
                 ""
             };
             conn.execute(
-                "INSERT INTO tag (track_id, title, artist, album) VALUES (?1, ?2, '周杰伦', ?3)",
+                "INSERT INTO tag (track_id, title, artist, album) VALUES (?1, ?2, '陆云舟', ?3)",
                 params![i, format!("t{i}"), album],
             )
             .unwrap();
@@ -2029,13 +2029,13 @@ async fn proposals_endpoint_returns_signals_for_new_and_legacy_payloads() {
         conn.execute(
             "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
              VALUES (1, 'pending', 0.94, ?1, 0)",
-            params![r#"{"ok":false,"proposals":[{"field":"title","from":"旧值","to":"晴天"}],"margin":0.12,"ambiguous":true,"top_score":0.94,"second_score":0.82,"known":{"title":true,"artist":false,"album":false,"duration":false,"track":false,"trust":true,"year":false},"field_confidence":{"title":0.91,"artist":null,"album":null,"duration":null,"track":null,"trust":0.7,"year":null}}"#],
+            params![r#"{"ok":false,"proposals":[{"field":"title","from":"旧值","to":"晚风"}],"margin":0.12,"ambiguous":true,"top_score":0.94,"second_score":0.82,"known":{"title":true,"artist":false,"album":false,"duration":false,"track":false,"trust":true,"year":false},"field_confidence":{"title":0.91,"artist":null,"album":null,"duration":null,"track":null,"trust":0.7,"year":null}}"#],
         )
         .unwrap();
         conn.execute(
             "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
              VALUES (2, 'pending', 0.93, ?1, 0)",
-            params![r#"{"ok":false,"proposals":[{"field":"title","from":"旧值","to":"晴天"}]}"#],
+            params![r#"{"ok":false,"proposals":[{"field":"title","from":"旧值","to":"晚风"}]}"#],
         )
         .unwrap();
     }
@@ -2187,7 +2187,7 @@ async fn bearer_token_allows_listing() {
 async fn track_list_carries_scrape_status() {
     let d = tmp("track-scrape-status");
     let st = state(&d, Auth::new(Some("t".into()), None, false));
-    seed_track_with_title(&st, 1, "晴天");
+    seed_track_with_title(&st, 1, "晚风");
     st.db
         .lock()
         .unwrap()
@@ -3489,7 +3489,7 @@ async fn track_detail_includes_extension_columns_from_tag_row() {
         .unwrap();
         // 只有 tag 行、没有版本行 → 详情走 tag 行兜底
         conn.execute(
-            "INSERT INTO tag (track_id, title, artist, label, isrc) VALUES (1, 'T', 'A', 'Sony', 'JPX123')",
+            "INSERT INTO tag (track_id, title, artist, label, isrc) VALUES (1, 'T', 'A', 'Kestrel', 'JPX123')",
             [],
         )
         .unwrap();
@@ -3506,7 +3506,7 @@ async fn track_detail_includes_extension_columns_from_tag_row() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = body_json(res).await;
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["tags"]["label"], "Sony", "扩展列不能丢：{body}");
+    assert_eq!(v["tags"]["label"], "Kestrel", "扩展列不能丢：{body}");
     assert_eq!(v["tags"]["isrc"], "JPX123", "扩展列不能丢：{body}");
     let _ = std::fs::remove_dir_all(d);
 }
@@ -3662,7 +3662,7 @@ fn scrape_normalizes_extra_prefix_in_field_source() {
     let payload = serde_json::json!({
         "ok": true,
         "proposals": [
-            {"field": "extra:label", "from": null, "to": "环球唱片", "source": "discogs"}
+            {"field": "extra:label", "from": null, "to": "蓝鲸唱片", "source": "discogs"}
         ]
     });
     crate::record_scrape_field_sources(&conn, 1, Some(&payload), Some(0.9));
@@ -3822,7 +3822,7 @@ async fn sidecar_export_writes_files_and_read_only_blocks() {
     std::fs::write(music.join("track-1.wav"), b"RIFF").unwrap();
     let mut st = state(&dir, Auth::new(Some("t".into()), None, false));
     st.music_dir = Some(music.clone());
-    seed_track_with_title(&st, 1, "晴天");
+    seed_track_with_title(&st, 1, "晚风");
     let app = crate::routes::build(st.clone());
     let res = post_json(app.clone(), "/api/sidecar/export", r#"{"track_ids":[1]}"#).await;
     assert_eq!(res.status(), StatusCode::OK, "导出任务应入队");
@@ -3836,7 +3836,7 @@ async fn sidecar_export_writes_files_and_read_only_blocks() {
     );
     assert!(music.join("album.nfo").is_file());
     assert!(
-        music.join("01 - 晴天.mt.json").is_file(),
+        music.join("01 - 晚风.mt.json").is_file(),
         "曲目级 sidecar 命名与写侧一致：{body}"
     );
 
@@ -3872,7 +3872,7 @@ async fn lyrics_apply_writes_database_not_files() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let st = state(&dir, Auth::new(Some("t".into()), None, false));
-    seed_track_with_title(&st, 1, "晴天");
+    seed_track_with_title(&st, 1, "晚风");
     let app = crate::routes::build(st.clone());
     let res = post_json(
         app,
@@ -5144,7 +5144,7 @@ async fn export_csv_writes_only_the_selected_columns_in_canonical_order() {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO tag (track_id, title, artist, genre) VALUES (1, '七里香', '周杰伦', 'Pop')",
+            "INSERT INTO tag (track_id, title, artist, genre) VALUES (1, '春街雨', '陆云舟', 'Pop')",
             [],
         )
         .unwrap();
@@ -5172,7 +5172,7 @@ async fn export_csv_writes_only_the_selected_columns_in_canonical_order() {
     );
     assert_eq!(
         lines.next().unwrap(),
-        "a.flac,七里香,245000",
+        "a.flac,春街雨,245000",
         "只导出所选列，且值仍是库里那一行（duration_ms = 秒 × 1000）"
     );
     let _ = std::fs::remove_dir_all(d);
@@ -5234,7 +5234,7 @@ async fn export_csv_without_fields_keeps_all_columns() {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO tag (track_id, title, artist) VALUES (1, '七里香', '周杰伦')",
+            "INSERT INTO tag (track_id, title, artist) VALUES (1, '春街雨', '陆云舟')",
             [],
         )
         .unwrap();
@@ -5383,13 +5383,13 @@ async fn tracks_search_survives_fts_syntax_characters() {
         .unwrap();
         conn.execute(
             "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec, last_seen_at)
-             VALUES (1, 1, 'Jay-Z - Don''t Stop (R.E.M.) AC-DC.flac', 'k1', 1, 1, 100, 1)",
+             VALUES (1, 1, 'Kai-Zz - Don''t Go (A.B.C.) ZX-CV.flac', 'k1', 1, 1, 100, 1)",
             [],
         )
         .unwrap();
         conn.execute(
             "INSERT INTO tag (track_id, title, artist, extras_json, tags_hash)
-             VALUES (1, 'Don''t Stop', 'AC/DC', '{}', 'h')",
+             VALUES (1, 'Don''t Go', 'ZX/CV', '{}', 'h')",
             [],
         )
         .unwrap();
@@ -5397,10 +5397,10 @@ async fn tracks_search_survives_fts_syntax_characters() {
     let app = crate::routes::build(st);
 
     for q in [
-        "Don%27t%20Stop",
-        "AC%2FDC",
-        "Jay-Z",
-        "R.E.M.",
+        "Don%27t%20Go",
+        "ZX%2FCV",
+        "Kai-Zz",
+        "A.B.C.",
         "%27%20OR%201%3D1--",
     ] {
         let res = app
@@ -5418,7 +5418,7 @@ async fn tracks_search_survives_fts_syntax_characters() {
     // 普通关键词仍要真命中（防止「不报错但也搜不到」）
     let res = app
         .oneshot(
-            HttpRequest::get("/api/tracks?library_id=1&limit=10&q=Stop")
+            HttpRequest::get("/api/tracks?library_id=1&limit=10&q=Go")
                 .body(axum::body::Body::empty())
                 .unwrap(),
         )
@@ -5426,7 +5426,7 @@ async fn tracks_search_survives_fts_syntax_characters() {
         .unwrap();
     let body = body_json(res).await;
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["total"], 1, "Stop 应命中 1 首，实际 {body}");
+    assert_eq!(v["total"], 1, "Go 应命中 1 首，实际 {body}");
 
     let _ = std::fs::remove_dir_all(d);
 }

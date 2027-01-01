@@ -410,7 +410,7 @@ fn into_result(tagged: TaggedFile) -> Result<ReadResult, ReadError> {
     // 没有标签 ≠ 读不出：容器已经解析成功，时长就是真数据。
     // 原来这里 `.ok_or(ReadError::NoTag)?` 会把 duration 一起丢掉，
     // 上层（补标签）再据此把这些曲目标成「不可读」并永久不再重读。
-    // 实测：NAS 上整张《周杰伦 29 张 wma》434 首网易云下载的 wma 标签全空，
+    // 实测：NAS 上整张《陆云舟 29 张 wma》434 首网易云下载的 wma 标签全空，
     // 但时长齐全；mp3/flac 里同样有一批「只有音频流、没有标签」的文件。
     let tags = tagged
         .primary_tag()
@@ -615,18 +615,18 @@ mod tests {
         let p = dir.join("song.wma");
 
         let bytes = crate::asf::tests_support::asf_with(
-            "Mojito",
-            "周杰伦",
-            &[("WM/AlbumTitle", "Mojito"), ("WM/Year", "2020")],
+            "Lemonade",
+            "陆云舟",
+            &[("WM/AlbumTitle", "Lemonade"), ("WM/Year", "2020")],
         );
         let mut padded = bytes.clone();
         padded.resize(bytes.len() + 2 * 1024 * 1024, 0); // 后面还有 2 MB 音频
         std::fs::write(&p, &padded).unwrap();
 
         let r = read_head_tail(&p).expect("应能解析 WMA 头");
-        assert_eq!(r.tags.title.as_deref(), Some("Mojito"));
-        assert_eq!(r.tags.artist.as_deref(), Some("周杰伦"));
-        assert_eq!(r.tags.album.as_deref(), Some("Mojito"));
+        assert_eq!(r.tags.title.as_deref(), Some("Lemonade"));
+        assert_eq!(r.tags.artist.as_deref(), Some("陆云舟"));
+        assert_eq!(r.tags.album.as_deref(), Some("Lemonade"));
         assert_eq!(r.tags.year, Some(2020));
         assert_eq!(r.format, "ASF");
 
@@ -766,17 +766,17 @@ mod tests {
     #[test]
     fn maps_common_fields() {
         let tag = tag_with(vec![
-            TagItem::new(ItemKey::TrackTitle, ItemValue::Text("晴天".into())),
-            TagItem::new(ItemKey::TrackArtist, ItemValue::Text("周杰伦".into())),
-            TagItem::new(ItemKey::AlbumTitle, ItemValue::Text("叶惠美".into())),
+            TagItem::new(ItemKey::TrackTitle, ItemValue::Text("晚风".into())),
+            TagItem::new(ItemKey::TrackArtist, ItemValue::Text("陆云舟".into())),
+            TagItem::new(ItemKey::AlbumTitle, ItemValue::Text("晨雾岭".into())),
             TagItem::new(ItemKey::TrackNumber, ItemValue::Text("03/12".into())),
             TagItem::new(ItemKey::DiscNumber, ItemValue::Text("1/1".into())),
             TagItem::new(ItemKey::Year, ItemValue::Text("2003".into())),
         ]);
         let s = map_tag(&tag);
-        assert_eq!(s.title.as_deref(), Some("晴天"));
-        assert_eq!(s.artist.as_deref(), Some("周杰伦"));
-        assert_eq!(s.album.as_deref(), Some("叶惠美"));
+        assert_eq!(s.title.as_deref(), Some("晚风"));
+        assert_eq!(s.artist.as_deref(), Some("陆云舟"));
+        assert_eq!(s.album.as_deref(), Some("晨雾岭"));
         assert_eq!(s.track_no, Some(3));
         assert_eq!(s.disc_no, Some(1));
         assert_eq!(s.year, Some(2003));
@@ -808,7 +808,7 @@ mod tests {
         use lofty::tag::{Tag, TagItem};
         let mut tag = Tag::new(lofty::tag::TagType::Id3v2);
         for (k, v) in [
-            ("LABEL", "摩登天空"),
+            ("LABEL", "云杉唱片"),
             ("CATALOGNUMBER", "MDB-001"),
             ("ISRC", "CN-A01-08-00001"),
             ("BARCODE", "9787884000000"),
@@ -826,7 +826,7 @@ mod tests {
             ));
         }
         let set = map_tag(&tag);
-        assert_eq!(set.label.as_deref(), Some("摩登天空"));
+        assert_eq!(set.label.as_deref(), Some("云杉唱片"));
         assert_eq!(set.catalog_no.as_deref(), Some("MDB-001"));
         assert_eq!(set.isrc.as_deref(), Some("CN-A01-08-00001"));
         assert_eq!(set.barcode.as_deref(), Some("9787884000000"));
@@ -840,7 +840,7 @@ mod tests {
         // extras 里也保留规范名，便于未建列时先落库
         assert_eq!(
             set.extras.get("label").map(String::as_str),
-            Some("摩登天空")
+            Some("云杉唱片")
         );
     }
 
@@ -872,17 +872,17 @@ mod asf_routing_tests {
     #[test]
     fn asf_routes_through_own_parser() {
         let bytes = crate::asf::tests_support::asf_with(
-            "冲开一切",
-            "Beyond",
-            &[("WM/AlbumTitle", "秘密警察"), ("WM/Year", "1988")],
+            "划破长夜",
+            "Echowave",
+            &[("WM/AlbumTitle", "午夜电台"), ("WM/Year", "1988")],
         );
 
         // 内存入口
         let r = read_bytes(bytes.clone()).expect("read_bytes 应能解析 ASF");
         assert_eq!(r.format, "ASF");
-        assert_eq!(r.tags.title.as_deref(), Some("冲开一切"));
-        assert_eq!(r.tags.artist.as_deref(), Some("Beyond"));
-        assert_eq!(r.tags.album.as_deref(), Some("秘密警察"));
+        assert_eq!(r.tags.title.as_deref(), Some("划破长夜"));
+        assert_eq!(r.tags.artist.as_deref(), Some("Echowave"));
+        assert_eq!(r.tags.album.as_deref(), Some("午夜电台"));
         assert_eq!(r.tags.year, Some(1988));
 
         // 文件入口（write 路径的回读校验用的就是这个）
@@ -892,12 +892,12 @@ mod asf_routing_tests {
         std::fs::write(&path, &bytes).unwrap();
         let r2 = read_file(&path).expect("read_file 应能解析 ASF");
         assert_eq!(r2.format, "ASF");
-        assert_eq!(r2.tags.title.as_deref(), Some("冲开一切"));
+        assert_eq!(r2.tags.title.as_deref(), Some("划破长夜"));
 
         // 句柄入口
         let f = std::fs::File::open(&path).unwrap();
         let (r3, size, _) = read_open(f).expect("read_open 应能解析 ASF");
-        assert_eq!(r3.tags.artist.as_deref(), Some("Beyond"));
+        assert_eq!(r3.tags.artist.as_deref(), Some("Echowave"));
         assert_eq!(size as usize, bytes.len());
 
         let _ = std::fs::remove_dir_all(&dir);

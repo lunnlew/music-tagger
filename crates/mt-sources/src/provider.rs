@@ -816,7 +816,7 @@ mod tests {
     fn mb_client(body: &str) -> FakeClient {
         let mut c = FakeClient::new();
         c.responses.insert(
-            "https://musicbrainz.org/ws/2/release/?query=release%3A%22Abbey%20Road%22%20AND%20artist%3A%22The%20Beatles%22&fmt=json".to_string(),
+            "https://musicbrainz.org/ws/2/release/?query=release%3A%22Willow%20Lane%22%20AND%20artist%3A%22The%20Lanterns%22&fmt=json".to_string(),
             body.to_string(),
         );
         c
@@ -824,11 +824,11 @@ mod tests {
 
     #[test]
     fn mb_adapter_maps_candidates() {
-        let body = r#"{"releases":[{"id":"r-1","title":"Abbey Road","artist-credit":[{"name":"The Beatles"}],"date":"1969-09-26","track-count":17}]}"#;
+        let body = r#"{"releases":[{"id":"r-1","title":"Willow Lane","artist-credit":[{"name":"The Lanterns"}],"date":"1969-09-26","track-count":17}]}"#;
         let src = MusicBrainzSource::with_factory(move || Box::new(mb_client(body)));
         let q = SearchQuery {
-            title: "Abbey Road".into(),
-            artist: Some("The Beatles".into()),
+            title: "Willow Lane".into(),
+            artist: Some("The Lanterns".into()),
             ..Default::default()
         };
         let cands = src.search(&q).expect("搜索失败");
@@ -836,8 +836,8 @@ mod tests {
         let c = &cands[0];
         assert_eq!(c.source_id, "musicbrainz");
         assert_eq!(c.external_id, "r-1");
-        assert_eq!(c.title.as_deref(), Some("Abbey Road"));
-        assert_eq!(c.artist.as_deref(), Some("The Beatles"));
+        assert_eq!(c.title.as_deref(), Some("Willow Lane"));
+        assert_eq!(c.artist.as_deref(), Some("The Lanterns"));
         assert_eq!(c.year, Some(1969));
         assert_eq!(c.track_count, Some(17));
     }
@@ -906,13 +906,13 @@ mod tests {
     #[test]
     fn itunes_adapter_maps_cover_urls() {
         let body = r#"{"resultCount":1,"results":[{
-          "collectionId":1440857781,"collectionName":"Abbey Road (Remastered)",
-          "artistName":"The Beatles",
+          "collectionId":1440857781,"collectionName":"Willow Lane (Remastered)",
+          "artistName":"The Lanterns",
           "artworkUrl100":"https://is1.mzstatic.com/x/100x100bb.jpg",
           "artworkUrl600":"https://is1.mzstatic.com/x/600x600bb.jpg",
           "trackCount":17,"releaseDate":"1969-09-26T07:00:00Z"}]}"#;
         let url =
-            "https://itunes.apple.com/search?term=Abbey+Road+The+Beatles&entity=album&limit=10";
+            "https://itunes.apple.com/search?term=Willow+Lane+The+Lanterns&entity=album&limit=10";
         let url = url.to_string();
         let body = body.to_string();
         let src = ITunesSource::with_factory(move || {
@@ -921,8 +921,8 @@ mod tests {
             Box::new(client)
         });
         let q = SearchQuery {
-            title: "Abbey Road".into(),
-            artist: Some("The Beatles".into()),
+            title: "Willow Lane".into(),
+            artist: Some("The Lanterns".into()),
             ..Default::default()
         };
         let cands = src.search(&q).expect("搜索失败");
@@ -930,7 +930,7 @@ mod tests {
         let c = &cands[0];
         assert_eq!(c.source_id, "itunes");
         assert_eq!(c.external_id, "1440857781");
-        assert_eq!(c.album.as_deref(), Some("Abbey Road (Remastered)"));
+        assert_eq!(c.album.as_deref(), Some("Willow Lane (Remastered)"));
         assert_eq!(c.year, Some(1969));
         assert_eq!(
             c.cover_urls,
@@ -1703,8 +1703,8 @@ mod tests {
     #[test]
     fn qq_adapter_maps_candidates() {
         let body = r#"{"code":0,"data":{"song":{"list":[
-            {"songname":"Abbey Road","songmid":"qq-1","albumname":"Abbey Road",
-             "interval":223,"pubtime":1969,"singer":[{"name":"The Beatles"}]}]}}}"#;
+            {"songname":"Willow Lane","songmid":"qq-1","albumname":"Willow Lane",
+             "interval":223,"pubtime":1969,"singer":[{"name":"The Lanterns"}]}]}}}"#;
         // 唯一 term，避免命中进程级共享缓存。
         let q = SearchQuery {
             title: "QQAdapterProbe".into(),
@@ -1726,9 +1726,9 @@ mod tests {
         let c = &cands[0];
         assert_eq!(c.source_id, "qq");
         assert_eq!(c.external_id, "qq-1");
-        assert_eq!(c.title.as_deref(), Some("Abbey Road"));
-        assert_eq!(c.artist.as_deref(), Some("The Beatles"));
-        assert_eq!(c.album.as_deref(), Some("Abbey Road"));
+        assert_eq!(c.title.as_deref(), Some("Willow Lane"));
+        assert_eq!(c.artist.as_deref(), Some("The Lanterns"));
+        assert_eq!(c.album.as_deref(), Some("Willow Lane"));
         assert_eq!(c.year, Some(1969));
     }
 
@@ -1736,8 +1736,8 @@ mod tests {
     #[test]
     fn netease_adapter_maps_candidates() {
         let body = r#"{"result":{"songs":[
-            {"name":"光辉岁月","id":1,"duration":302000,
-             "artists":[{"name":"Beyond"}],"album":{"name":"命运派对","id":11}}]}}"#;
+            {"name":"星辉长夜","id":1,"duration":302000,
+             "artists":[{"name":"Echowave"}],"album":{"name":"时光列车","id":11}}]}}"#;
         let q = SearchQuery {
             title: "NetEaseAdapterProbe".into(),
             artist: Some("ProbeArtist".into()),
@@ -1758,9 +1758,9 @@ mod tests {
         let c = &cands[0];
         assert_eq!(c.source_id, "netease");
         assert_eq!(c.external_id, "1");
-        assert_eq!(c.title.as_deref(), Some("光辉岁月"));
-        assert_eq!(c.artist.as_deref(), Some("Beyond"));
-        assert_eq!(c.album.as_deref(), Some("命运派对"));
+        assert_eq!(c.title.as_deref(), Some("星辉长夜"));
+        assert_eq!(c.artist.as_deref(), Some("Echowave"));
+        assert_eq!(c.album.as_deref(), Some("时光列车"));
         assert_eq!(c.year, None, "网易云搜索不返回年份");
     }
 
@@ -1779,23 +1779,23 @@ mod tests {
     #[test]
     fn term_from_query_builds_title_space_artist() {
         let q = SearchQuery {
-            title: "稻香".into(),
-            artist: Some("周杰伦".into()),
+            title: "麦浪".into(),
+            artist: Some("陆云舟".into()),
             ..Default::default()
         };
-        assert_eq!(term_from_query(&q), "稻香 周杰伦");
+        assert_eq!(term_from_query(&q), "麦浪 陆云舟");
         let no_artist = SearchQuery {
-            title: "稻香".into(),
+            title: "麦浪".into(),
             artist: None,
             ..Default::default()
         };
-        assert_eq!(term_from_query(&no_artist), "稻香");
+        assert_eq!(term_from_query(&no_artist), "麦浪");
         let empty_artist = SearchQuery {
-            title: "稻香".into(),
+            title: "麦浪".into(),
             artist: Some("   ".into()),
             ..Default::default()
         };
-        assert_eq!(term_from_query(&empty_artist), "稻香");
+        assert_eq!(term_from_query(&empty_artist), "麦浪");
     }
 
     /// 多艺术家用 ` & ` 连接（与 `matcher::push_hit` 显示约定一致）。

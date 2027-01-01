@@ -18,10 +18,10 @@ use mt_core::{Template, TrackId};
 /// 两个「常常缺失」的字段——年份与碟号——收进条件段 `[...]`：条件段内任一字段为空就
 /// 整段丢弃，所以字段为空时只少那一段，不会把旁边的字面量 `-` 孤零零留下。
 /// 改前 `{year} - {album}` 与 `{disc:02}-{track:02}` 里的 `-` 会留在原处，于是
-/// 无年份的专辑进「- 叶惠美」、无碟号的曲目变成「-01 晴天.flac」——以破折号开头的
+/// 无年份的专辑进「- 晨雾岭」、无碟号的曲目变成「-01 晚风.flac」——以破折号开头的
 /// 畸形路径段（#498 验收 5）。
 ///
-/// 字段齐全时渲染结果与旧模板**逐字一致**（`2003 - 叶惠美/01-01 晴天.flac`），
+/// 字段齐全时渲染结果与旧模板**逐字一致**（`2003 - 晨雾岭/01-01 晚风.flac`），
 /// 所以已经整理好的库不会被判成「还能再移一次」。
 pub const DEFAULT_TEMPLATE: &str =
     "{album_artist}/[{year} - ]{album}/[{disc:02}-]{track:02} {title}";
@@ -743,7 +743,7 @@ mod tests {
     }
 
     /// #498 验收 5 的端到端形态：无碟号曲目用默认模板真的**移动一次**，
-    /// 落点是 `01 晴天.flac`（不是 `-01 晴天.flac`），移动后重新预演必须是「已就位」
+    /// 落点是 `01 晚风.flac`（不是 `-01 晚风.flac`），移动后重新预演必须是「已就位」
     /// ——既不报冲突也不报「还要再移一次」。
     #[test]
     fn default_template_moves_without_disc_and_then_reports_in_place() {
@@ -752,15 +752,15 @@ mod tests {
         let tid = seed_track_disc(
             &e.conn,
             "a.flac",
-            "晴天",
-            "周杰伦",
-            "叶惠美",
+            "晚风",
+            "陆云舟",
+            "晨雾岭",
             Some(2003),
             None,
         );
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].new_rel, "周杰伦/2003 - 叶惠美/01 晴天.flac");
+        assert_eq!(rows[0].new_rel, "陆云舟/2003 - 晨雾岭/01 晚风.flac");
 
         let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
         assert_eq!(rep.moved, 1, "应移动 1 首: {:?}", rep.failures);
@@ -772,10 +772,10 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(moved_to, "周杰伦/2003 - 叶惠美/01 晴天.flac");
+        assert_eq!(moved_to, "陆云舟/2003 - 晨雾岭/01 晚风.flac");
         assert!(
             e.dir
-                .join("root/周杰伦/2003 - 叶惠美/01 晴天.flac")
+                .join("root/陆云舟/2003 - 晨雾岭/01 晚风.flac")
                 .exists(),
             "目标文件应真的落在磁盘上"
         );
@@ -788,17 +788,17 @@ mod tests {
     }
 
     /// 同一条规则的另一半：**缺年份**的专辑也不能留下字面量 `-`。
-    /// `{year} - {album}` 在 year 为空时渲染成「- 叶惠美」，于是整张专辑的路径
+    /// `{year} - {album}` 在 year 为空时渲染成「- 晨雾岭」，于是整张专辑的路径
     /// 都以「- 」开头。年份与碟号必须连分隔符一起放进条件段。
     #[test]
     fn default_template_omits_year_segment_when_no_year() {
         let e = env("default-noyear");
         std::fs::write(e.dir.join("root/a.flac"), b"x").unwrap();
-        seed_track_disc(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", None, Some(1));
+        seed_track_disc(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", None, Some(1));
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(
-            rows[0].new_rel, "周杰伦/叶惠美/01-01 晴天.flac",
+            rows[0].new_rel, "陆云舟/晨雾岭/01-01 晚风.flac",
             "无年份时不应出现「- 」前缀目录：{}",
             rows[0].new_rel
         );
@@ -814,23 +814,23 @@ mod tests {
     fn plan_renders_and_skips_conflicts() {
         let e = env("plan");
         std::fs::write(e.dir.join("root/a.flac"), b"x").unwrap();
-        seed_track(&e.conn, "a.flac", "以父之名", "周杰伦", "叶惠美", 2003);
+        seed_track(&e.conn, "a.flac", "长夜将明", "陆云舟", "晨雾岭", 2003);
         // 占住目标
-        std::fs::create_dir_all(e.dir.join("root/周杰伦/2003 - 叶惠美")).unwrap();
+        std::fs::create_dir_all(e.dir.join("root/陆云舟/2003 - 晨雾岭")).unwrap();
         std::fs::write(
-            e.dir.join("root/周杰伦/2003 - 叶惠美/01-01 以父之名.flac"),
+            e.dir.join("root/陆云舟/2003 - 晨雾岭/01-01 长夜将明.flac"),
             b"y",
         )
         .unwrap();
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].new_rel, "周杰伦/2003 - 叶惠美/01-01 以父之名.flac");
+        assert_eq!(rows[0].new_rel, "陆云舟/2003 - 晨雾岭/01-01 长夜将明.flac");
         assert_eq!(rows[0].status, "skip-exists");
         let _ = std::fs::remove_dir_all(e.dir);
     }
 
     /// #498 验收 5：默认模板在**没有碟号**时必须整段省掉碟号，而不是留下字面量 `-`，
-    /// 否则单碟专辑的曲目会被整理成 `-01 晴天.flac` 这种畸形文件名。
+    /// 否则单碟专辑的曲目会被整理成 `-01 晚风.flac` 这种畸形文件名。
     #[test]
     fn default_template_omits_disc_segment_when_no_disc() {
         let e = env("default-nodisc");
@@ -838,16 +838,16 @@ mod tests {
         seed_track_disc(
             &e.conn,
             "a.flac",
-            "晴天",
-            "周杰伦",
-            "叶惠美",
+            "晚风",
+            "陆云舟",
+            "晨雾岭",
             Some(2003),
             None,
         );
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(
-            rows[0].new_rel, "周杰伦/2003 - 叶惠美/01 晴天.flac",
+            rows[0].new_rel, "陆云舟/2003 - 晨雾岭/01 晚风.flac",
             "无碟号时不应出现 `-` 前缀：{}",
             rows[0].new_rel
         );
@@ -867,15 +867,15 @@ mod tests {
         seed_track_disc(
             &e.conn,
             "a.flac",
-            "晴天",
-            "周杰伦",
-            "叶惠美",
+            "晚风",
+            "陆云舟",
+            "晨雾岭",
             Some(2003),
             Some(2),
         );
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].new_rel, "周杰伦/2003 - 叶惠美/02-01 晴天.flac");
+        assert_eq!(rows[0].new_rel, "陆云舟/2003 - 晨雾岭/02-01 晚风.flac");
         let _ = std::fs::remove_dir_all(e.dir);
     }
 
@@ -896,7 +896,7 @@ mod tests {
     fn nomove_lock_blocks_organize() {
         let e = env("nomove");
         std::fs::write(e.dir.join("root/a.flac"), b"data").unwrap();
-        let tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let tid = seed_track(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", 2003);
         e.conn
             .execute(
                 "INSERT INTO lock (kind, effect, scope, target_key, owner)
@@ -922,14 +922,14 @@ mod tests {
     fn apply_moves_and_reverse_restores() {
         let e = env("apply");
         std::fs::write(e.dir.join("root/a.flac"), b"data").unwrap();
-        let tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let tid = seed_track(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", 2003);
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         assert_eq!(rows[0].status, "ok");
         let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
         assert_eq!(rep.moved, 1);
         assert!(
             e.dir
-                .join("root/周杰伦/2003 - 叶惠美/01-01 晴天.flac")
+                .join("root/陆云舟/2003 - 晨雾岭/01-01 晚风.flac")
                 .exists()
         );
         assert!(!e.dir.join("root/a.flac").exists());
@@ -940,7 +940,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert!(rel.contains("晴天"));
+        assert!(rel.contains("晚风"));
 
         // 再预演一次：#483 的症状——已经移到目标位置的曲目必须认成「已就位」，
         // 不能因为目标文件存在就被算成冲突。
@@ -954,7 +954,7 @@ mod tests {
         assert!(e.dir.join("root/a.flac").exists());
         assert!(
             !e.dir
-                .join("root/周杰伦/2003 - 叶惠美/01-01 晴天.flac")
+                .join("root/陆云舟/2003 - 晨雾岭/01-01 晚风.flac")
                 .exists()
         );
         let _ = std::fs::remove_dir_all(e.dir);
@@ -969,15 +969,15 @@ mod tests {
         for name in ["a.flac", "b.flac", "c.flac"] {
             std::fs::write(e.dir.join("root").join(name), b"data").unwrap();
         }
-        let t1 = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
-        let t2 = seed_track(&e.conn, "b.flac", "晴天", "周杰伦", "叶惠美", 2003);
-        let t3 = seed_track(&e.conn, "c.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let t1 = seed_track(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", 2003);
+        let t2 = seed_track(&e.conn, "b.flac", "晚风", "陆云舟", "晨雾岭", 2003);
+        let t3 = seed_track(&e.conn, "c.flac", "晚风", "陆云舟", "晨雾岭", 2003);
         assert!(t1 < t2 && t2 < t3, "查询按 id 升序，组内第一首应是 t1");
 
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         assert_eq!(rows.len(), 3);
         // 3 首渲染出的目标路径必须相同（这是本条用例的前提，手算自模板）
-        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
+        let target = "陆云舟/2003 - 晨雾岭/01-01 晚风.flac";
         for r in &rows {
             assert_eq!(r.new_rel, target);
         }
@@ -1022,7 +1022,7 @@ mod tests {
                 "{name} 被跳过，必须留在原路径"
             );
         }
-        let in_target_dir = std::fs::read_dir(e.dir.join("root/周杰伦/2003 - 叶惠美"))
+        let in_target_dir = std::fs::read_dir(e.dir.join("root/陆云舟/2003 - 晨雾岭"))
             .unwrap()
             .count();
         assert_eq!(in_target_dir, 1, "同批同目标只能落一个文件");
@@ -1043,10 +1043,10 @@ mod tests {
         for name in ["a.flac", "b.flac", "c.flac"] {
             std::fs::write(e.dir.join("root").join(name), b"data").unwrap();
         }
-        seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
-        seed_track(&e.conn, "b.flac", "晴天", "周杰伦", "叶惠美", 2003);
-        seed_track(&e.conn, "c.flac", "晴天", "周杰伦", "叶惠美", 2003);
-        let target = e.dir.join("root/周杰伦/2003 - 叶惠美/01-01 晴天.flac");
+        seed_track(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", 2003);
+        seed_track(&e.conn, "b.flac", "晚风", "陆云舟", "晨雾岭", 2003);
+        seed_track(&e.conn, "c.flac", "晚风", "陆云舟", "晨雾岭", 2003);
+        let target = e.dir.join("root/陆云舟/2003 - 晨雾岭/01-01 晚风.flac");
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(&target, b"occupied").unwrap();
 
@@ -1079,10 +1079,10 @@ mod tests {
     #[test]
     fn already_in_place_is_not_reported_as_conflict() {
         let e = env("in-place");
-        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
-        std::fs::create_dir_all(e.dir.join("root/周杰伦/2003 - 叶惠美")).unwrap();
+        let target = "陆云舟/2003 - 晨雾岭/01-01 晚风.flac";
+        std::fs::create_dir_all(e.dir.join("root/陆云舟/2003 - 晨雾岭")).unwrap();
         std::fs::write(e.dir.join("root").join(target), b"data").unwrap();
-        seed_track(&e.conn, target, "晴天", "周杰伦", "叶惠美", 2003);
+        seed_track(&e.conn, target, "晚风", "陆云舟", "晨雾岭", 2003);
 
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         assert_eq!(rows.len(), 1);
@@ -1112,12 +1112,12 @@ mod tests {
     #[test]
     fn in_place_sibling_keeps_other_tracks_from_overwriting() {
         let e = env("in-place-sibling");
-        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
-        std::fs::create_dir_all(e.dir.join("root/周杰伦/2003 - 叶惠美")).unwrap();
+        let target = "陆云舟/2003 - 晨雾岭/01-01 晚风.flac";
+        std::fs::create_dir_all(e.dir.join("root/陆云舟/2003 - 晨雾岭")).unwrap();
         std::fs::write(e.dir.join("root").join(target), b"occupied").unwrap();
-        seed_track(&e.conn, target, "晴天", "周杰伦", "叶惠美", 2003);
+        seed_track(&e.conn, target, "晚风", "陆云舟", "晨雾岭", 2003);
         std::fs::write(e.dir.join("root/b.flac"), b"data").unwrap();
-        seed_track(&e.conn, "b.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        seed_track(&e.conn, "b.flac", "晚风", "陆云舟", "晨雾岭", 2003);
 
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         assert_eq!(rows.len(), 2);
@@ -1144,9 +1144,9 @@ mod tests {
     #[test]
     fn in_place_without_file_is_not_reported_in_place() {
         let e = env("in-place-missing");
-        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
+        let target = "陆云舟/2003 - 晨雾岭/01-01 晚风.flac";
         // 故意不落盘：track 记着这个 rel_path，但库外文件已经没了。
-        seed_track(&e.conn, target, "晴天", "周杰伦", "叶惠美", 2003);
+        seed_track(&e.conn, target, "晚风", "陆云舟", "晨雾岭", 2003);
 
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         assert_eq!(rows.len(), 1);
@@ -1182,10 +1182,10 @@ mod tests {
     fn apply_rows_carry_machine_reason_codes() {
         // (1) 已就位 → in-place
         let e = env("code-in-place");
-        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
-        std::fs::create_dir_all(e.dir.join("root/周杰伦/2003 - 叶惠美")).unwrap();
+        let target = "陆云舟/2003 - 晨雾岭/01-01 晚风.flac";
+        std::fs::create_dir_all(e.dir.join("root/陆云舟/2003 - 晨雾岭")).unwrap();
         std::fs::write(e.dir.join("root").join(target), b"data").unwrap();
-        seed_track(&e.conn, target, "晴天", "周杰伦", "叶惠美", 2003);
+        seed_track(&e.conn, target, "晚风", "陆云舟", "晨雾岭", 2003);
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
         assert_eq!(rep.rows.len(), 1);
@@ -1198,8 +1198,8 @@ mod tests {
         for name in ["a.flac", "b.flac"] {
             std::fs::write(e.dir.join("root").join(name), b"data").unwrap();
         }
-        let t1 = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
-        let t2 = seed_track(&e.conn, "b.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let t1 = seed_track(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", 2003);
+        let t2 = seed_track(&e.conn, "b.flac", "晚风", "陆云舟", "晨雾岭", 2003);
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
         let moved = rep.rows.iter().find(|r| r.track_id == t1).unwrap();
@@ -1217,8 +1217,8 @@ mod tests {
 
         // (3) 源缺失 → source-missing（失败行同样要给码）
         let e = env("code-source-missing");
-        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
-        seed_track(&e.conn, target, "晴天", "周杰伦", "叶惠美", 2003);
+        let target = "陆云舟/2003 - 晨雾岭/01-01 晚风.flac";
+        seed_track(&e.conn, target, "晚风", "陆云舟", "晨雾岭", 2003);
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
         assert_eq!(rep.rows[0].status, "failed");
@@ -1228,13 +1228,13 @@ mod tests {
         // (4) 预演判定「目标已存在」→ target-exists
         //     与 in-place 的区别是「目标 != 当前路径，但目标文件已在磁盘上」。
         let e = env("code-target-exists");
-        std::fs::create_dir_all(e.dir.join("root/周杰伦/2003 - 叶惠美")).unwrap();
+        std::fs::create_dir_all(e.dir.join("root/陆云舟/2003 - 晨雾岭")).unwrap();
         std::fs::write(
-            e.dir.join("root/周杰伦/2003 - 叶惠美/01-01 晴天.flac"),
+            e.dir.join("root/陆云舟/2003 - 晨雾岭/01-01 晚风.flac"),
             b"occupied",
         )
         .unwrap();
-        seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        seed_track(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", 2003);
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         assert_eq!(rows[0].status, "skip-exists");
         let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
@@ -1255,7 +1255,7 @@ mod tests {
         let commit = mt_db::create_commit(&e.conn, None, "test", None).unwrap();
         // 只给 title，缺 album / album_artist
         let tags = mt_core::TagSet {
-            title: Some("晴天".to_string()),
+            title: Some("晚风".to_string()),
             ..Default::default()
         };
         mt_db::save_version(&e.conn, TrackId(tid), commit, &tags).unwrap();
@@ -1286,7 +1286,7 @@ mod tests {
             .unwrap();
 
         std::fs::write(e.dir.join("root/a.flac"), b"data").unwrap();
-        let tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let tid = seed_track(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", 2003);
 
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         let row = rows.iter().find(|r| r.track_id == tid).unwrap();
@@ -1330,13 +1330,13 @@ mod tests {
     #[test]
     fn real_disk_conflict_still_reports_target_exists() {
         let e = env("no-root-regression-exists");
-        std::fs::create_dir_all(e.dir.join("root/周杰伦/2003 - 叶惠美")).unwrap();
+        std::fs::create_dir_all(e.dir.join("root/陆云舟/2003 - 晨雾岭")).unwrap();
         std::fs::write(
-            e.dir.join("root/周杰伦/2003 - 叶惠美/01-01 晴天.flac"),
+            e.dir.join("root/陆云舟/2003 - 晨雾岭/01-01 晚风.flac"),
             b"occupied",
         )
         .unwrap();
-        let tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let tid = seed_track(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", 2003);
 
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
         let row = rows.iter().find(|r| r.track_id == tid).unwrap();
@@ -1362,7 +1362,7 @@ mod tests {
     fn lock_query_failure_keeps_raw_error_without_reason_code() {
         let e = env("lock-query-failure");
         std::fs::write(e.dir.join("root/a.flac"), b"data").unwrap();
-        let tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let tid = seed_track(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", 2003);
 
         // 预演要先跑通：它只在库根/目标存在性上看磁盘，不查锁表。
         let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
@@ -1424,11 +1424,11 @@ mod tests {
     fn keep_both_renames_conflicting_target_and_reverses() {
         let e = env("keep-both-exists");
         std::fs::write(e.dir.join("root/a.flac"), b"data").unwrap();
-        let tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let tid = seed_track(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", 2003);
         // 占住目标
-        let target_dir = e.dir.join("root/周杰伦/2003 - 叶惠美");
+        let target_dir = e.dir.join("root/陆云舟/2003 - 晨雾岭");
         std::fs::create_dir_all(&target_dir).unwrap();
-        let target = target_dir.join("01-01 晴天.flac");
+        let target = target_dir.join("01-01 晚风.flac");
         std::fs::write(&target, b"occupied").unwrap();
 
         // 默认 skip：目标已存在 → skip-exists，不动文件（现状逐字节一致）。
@@ -1452,7 +1452,7 @@ mod tests {
             "keep-both 不应再输出 skip-exists"
         );
         assert_eq!(
-            rows[0].new_rel, "周杰伦/2003 - 叶惠美/01-01 晴天 (2).flac",
+            rows[0].new_rel, "陆云舟/2003 - 晨雾岭/01-01 晚风 (2).flac",
             "预演应显示实际唯一化落点"
         );
 
@@ -1468,7 +1468,7 @@ mod tests {
         // 原目标文件没被覆盖
         assert_eq!(std::fs::read(&target).unwrap(), b"occupied");
         // 新文件落到唯一化路径
-        let unique = target_dir.join("01-01 晴天 (2).flac");
+        let unique = target_dir.join("01-01 晚风 (2).flac");
         assert!(unique.exists(), "唯一化文件应存在: {}", unique.display());
         assert!(!e.dir.join("root/a.flac").exists(), "源文件应被移走");
         // 逐行结果反映实际唯一化路径
@@ -1476,7 +1476,7 @@ mod tests {
         assert_eq!(rep.rows[0].status, "moved");
         assert_eq!(
             rep.rows[0].new_rel,
-            "周杰伦/2003 - 叶惠美/01-01 晴天 (2).flac"
+            "陆云舟/2003 - 晨雾岭/01-01 晚风 (2).flac"
         );
         // DB 记的是唯一化后的实际路径
         let rel: String = e
@@ -1485,7 +1485,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(rel, "周杰伦/2003 - 叶惠美/01-01 晴天 (2).flac");
+        assert_eq!(rel, "陆云舟/2003 - 晨雾岭/01-01 晚风 (2).flac");
 
         // 一键反向：移回旧路径
         let back = reverse_organize(&e.conn, &e.dir.join("data")).unwrap();
@@ -1504,8 +1504,8 @@ mod tests {
         for name in ["a.flac", "b.flac"] {
             std::fs::write(e.dir.join("root").join(name), b"data").unwrap();
         }
-        let t1 = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
-        let t2 = seed_track(&e.conn, "b.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let t1 = seed_track(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", 2003);
+        let t2 = seed_track(&e.conn, "b.flac", "晚风", "陆云舟", "晨雾岭", 2003);
 
         let rows =
             plan_organize_with_strategy(&e.conn, DEFAULT_TEMPLATE, OrganizeStrategy::KeepBoth)
@@ -1516,7 +1516,7 @@ mod tests {
         assert_eq!(rows[1].track_id, t2);
         assert_eq!(rows[1].status, "keep-both", "组内第二首待唯一化");
         assert_eq!(
-            rows[1].new_rel, "周杰伦/2003 - 叶惠美/01-01 晴天 (2).flac",
+            rows[1].new_rel, "陆云舟/2003 - 晨雾岭/01-01 晚风 (2).flac",
             "批内冲突的预演也应显示唯一化落点"
         );
 
@@ -1528,13 +1528,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rep.moved, 2, "两首都应移动: {:?}", rep.failures);
-        let target_dir = e.dir.join("root/周杰伦/2003 - 叶惠美");
+        let target_dir = e.dir.join("root/陆云舟/2003 - 晨雾岭");
         assert!(
-            target_dir.join("01-01 晴天.flac").exists(),
+            target_dir.join("01-01 晚风.flac").exists(),
             "第一首落原目标"
         );
         assert!(
-            target_dir.join("01-01 晴天 (2).flac").exists(),
+            target_dir.join("01-01 晚风 (2).flac").exists(),
             "第二首唯一化，不覆盖第一首"
         );
         // 反向：两首都还原
@@ -1552,11 +1552,11 @@ mod tests {
     fn keep_both_preview_predicts_third_when_two_targets_occupied() {
         let e = env("keep-both-third");
         std::fs::write(e.dir.join("root/a.flac"), b"data").unwrap();
-        let _tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
-        let target_dir = e.dir.join("root/周杰伦/2003 - 叶惠美");
+        let _tid = seed_track(&e.conn, "a.flac", "晚风", "陆云舟", "晨雾岭", 2003);
+        let target_dir = e.dir.join("root/陆云舟/2003 - 晨雾岭");
         std::fs::create_dir_all(&target_dir).unwrap();
-        std::fs::write(target_dir.join("01-01 晴天.flac"), b"first").unwrap();
-        std::fs::write(target_dir.join("01-01 晴天 (2).flac"), b"second").unwrap();
+        std::fs::write(target_dir.join("01-01 晚风.flac"), b"first").unwrap();
+        std::fs::write(target_dir.join("01-01 晚风 (2).flac"), b"second").unwrap();
 
         let rows =
             plan_organize_with_strategy(&e.conn, DEFAULT_TEMPLATE, OrganizeStrategy::KeepBoth)
@@ -1564,7 +1564,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].status, "keep-both");
         assert_eq!(
-            rows[0].new_rel, "周杰伦/2003 - 叶惠美/01-01 晴天 (3).flac",
+            rows[0].new_rel, "陆云舟/2003 - 晨雾岭/01-01 晚风 (3).flac",
             "预演应跳过已占用的原目标与 (2)"
         );
 
@@ -1581,15 +1581,15 @@ mod tests {
             "执行落点必须与预演一致"
         );
         assert_eq!(
-            std::fs::read(target_dir.join("01-01 晴天.flac")).unwrap(),
+            std::fs::read(target_dir.join("01-01 晚风.flac")).unwrap(),
             b"first"
         );
         assert_eq!(
-            std::fs::read(target_dir.join("01-01 晴天 (2).flac")).unwrap(),
+            std::fs::read(target_dir.join("01-01 晚风 (2).flac")).unwrap(),
             b"second"
         );
         assert_eq!(
-            std::fs::read(target_dir.join("01-01 晴天 (3).flac")).unwrap(),
+            std::fs::read(target_dir.join("01-01 晚风 (3).flac")).unwrap(),
             b"data"
         );
         let _ = std::fs::remove_dir_all(e.dir);

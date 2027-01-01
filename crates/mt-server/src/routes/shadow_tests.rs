@@ -87,17 +87,17 @@ async fn report_aggregates_only_the_requested_library_and_writes_latest() {
     exec(
         &st,
         "INSERT INTO scrape_proposal (track_id, status, payload) VALUES (11, 'pending', ?1)",
-        [payload("叶惠美", "周杰伦", 4, 2, 1)],
+        [payload("晨雾岭", "陆云舟", 4, 2, 1)],
     );
     exec(
         &st,
         "INSERT INTO scrape_proposal (track_id, status, payload) VALUES (12, 'pending', ?1)",
-        [payload("叶惠美", "周杰伦", 4, 2, 1)],
+        [payload("晨雾岭", "陆云舟", 4, 2, 1)],
     );
     exec(
         &st,
         "INSERT INTO scrape_proposal (track_id, status, payload) VALUES (21, 'pending', ?1)",
-        [payload("七里香", "周杰伦", 2, 0, 1)],
+        [payload("春街雨", "陆云舟", 2, 0, 1)],
     );
     // 坏 payload（历史数据 / 手工改库）：整份报告不能因此 500，只能跳过这一行。
     // SQL 侧的 `json_valid` 挡这道；缺了它 `json_extract` 会抛错，页面那行直接失败。
@@ -120,7 +120,7 @@ async fn report_aggregates_only_the_requested_library_and_writes_latest() {
         serde_json::Value::Null,
         "真实库没有期望值，现行错误数只能是 null：{json}"
     );
-    assert_eq!(json["items"][0]["album"], "叶惠美");
+    assert_eq!(json["items"][0]["album"], "晨雾岭");
 
     let latest = std::fs::read_to_string(dir.join("shadow").join("latest.json")).unwrap();
     assert!(
@@ -148,7 +148,7 @@ async fn recompute_is_read_only_for_track_proposal_and_version_rows() {
     exec(
         &st,
         "INSERT INTO scrape_proposal (track_id, status, payload) VALUES (11, 'pending', ?1)",
-        [payload("叶惠美", "周杰伦", 4, 2, 1)],
+        [payload("晨雾岭", "陆云舟", 4, 2, 1)],
     );
     exec(
         &st,

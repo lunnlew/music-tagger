@@ -3,7 +3,7 @@
 //! 流程：
 //! 1. 用曲目的 album/artist 分别查 iTunes 与 CAA（CAA 需要 MB 发行 id，
 //!    复用 `albumsource` 的缓存查询，查不到就只给 iTunes 结果）；
-//! 2. 候选按「专辑名相似度」过滤（iTunes 检索很模糊，实测 `叶惠美 周杰伦`
+//! 2. 候选按「专辑名相似度」过滤（iTunes 检索很模糊，实测 `晨雾岭 陆云舟`
 //!    会返回无关的古典专辑），阈值 0.6；
 //! 3. 用户选中后下载到 `{data_dir}/covers/{track_id}.{ext}`，
 //!    再走既有的 `POST /cover/embed` 或本接口的 `embed=true` 写入音频。
@@ -790,7 +790,7 @@ pub struct GroupDetail {
 /// 把曲目按 (专辑, 艺术家) 归组：同专辑只查一次、只下载一次。
 ///
 /// 归一化用 mt_core::search::normalized（简繁 + 大小写 + 标点），
-/// 这样「樂與怒」和「乐与怒」会落到同一组。
+/// 这样「風暴夜」和「风暴夜」会落到同一组。
 pub fn group_tracks(
     conn: &rusqlite::Connection,
     track_ids: &[i64],
@@ -1213,15 +1213,15 @@ mod tests {
             source: Some("musicbrainz".into()),
             release_id: id.into(),
             title: title.into(),
-            artist: Some("Beyond".into()),
+            artist: Some("Echowave".into()),
             year: Some(1993),
             track_count: Some(13),
             extra: Default::default(),
         };
-        let info = crate::albumsource::lookup_with(&conn, "乐与怒", Some("Beyond"), |_| {
+        let info = crate::albumsource::lookup_with(&conn, "风暴夜", Some("Echowave"), |_| {
             Ok(vec![
-                mb_cand("rel-live", "乐与怒 (Live)"),
-                mb_cand("rel-studio", "乐与怒"),
+                mb_cand("rel-live", "风暴夜 (Live)"),
+                mb_cand("rel-studio", "风暴夜"),
             ])
         })
         .unwrap()
@@ -1229,7 +1229,7 @@ mod tests {
         assert_eq!(info.release_id, "rel-studio");
 
         let seen = std::cell::RefCell::new(Vec::new());
-        let cands = caa_candidates_for_lookup(Ok(Some(info)), Some("Beyond"), |mbid| {
+        let cands = caa_candidates_for_lookup(Ok(Some(info)), Some("Echowave"), |mbid| {
             seen.borrow_mut().push(mbid.to_string());
             Ok(vec![mt_sources::CoverImage {
                 front: true,
@@ -1256,18 +1256,19 @@ mod tests {
             source: Some("musicbrainz".into()),
             release_id: id.into(),
             title: title.into(),
-            artist: Some("Beyond".into()),
+            artist: Some("Echowave".into()),
             year: Some(1993),
             track_count: Some(13),
             extra: Default::default(),
         };
-        let resolved = crate::albumsource::lookup_with(&conn, "乐与怒", Some("Beyond"), |_| {
-            Ok(vec![mb_cand("rel-a", "乐与怒"), mb_cand("rel-b", "乐与怒")])
-        })
-        .unwrap();
+        let resolved =
+            crate::albumsource::lookup_with(&conn, "风暴夜", Some("Echowave"), |_| {
+                Ok(vec![mb_cand("rel-a", "风暴夜"), mb_cand("rel-b", "风暴夜")])
+            })
+            .unwrap();
         assert!(resolved.is_none(), "近分候选必须返回 None，不能静默选首条");
 
-        let cands = caa_candidates_for_lookup(Ok(resolved), Some("Beyond"), |_| {
+        let cands = caa_candidates_for_lookup(Ok(resolved), Some("Echowave"), |_| {
             panic!("不确定时不应请求 CAA")
         });
         assert!(cands.is_empty());
@@ -1278,13 +1279,13 @@ mod tests {
     fn caa_failure_returns_empty_without_blocking_fallback() {
         let info = crate::albumsource::ReleaseInfo {
             release_id: "rel-studio".into(),
-            album: "乐与怒".into(),
-            artist: Some("Beyond".into()),
+            album: "风暴夜".into(),
+            artist: Some("Echowave".into()),
             year: Some(1993),
             track_count: Some(13),
         };
         let cands =
-            caa_candidates_for_lookup(Ok(Some(info)), Some("Beyond"), |_| Err("CAA 503".into()));
+            caa_candidates_for_lookup(Ok(Some(info)), Some("Echowave"), |_| Err("CAA 503".into()));
         assert!(cands.is_empty());
     }
 
@@ -1642,11 +1643,11 @@ mod tests {
     #[test]
     fn groups_by_album_with_script_normalization() {
         let c = mem_with_tags(&[
-            (1, Some("乐与怒"), Some("Beyond")),
-            (2, Some("樂與怒"), Some("beyond")),
-            (3, Some("乐与怒"), Some("Beyond")),
-            (4, Some("另一个专辑"), Some("Beyond")),
-            (5, None, Some("周杰伦")),
+            (1, Some("风暴夜"), Some("Echowave")),
+            (2, Some("風暴夜"), Some("echowave")),
+            (3, Some("风暴夜"), Some("Echowave")),
+            (4, Some("另一个专辑"), Some("Echowave")),
+            (5, None, Some("陆云舟")),
         ]);
         let groups = group_tracks(&c, &[1, 2, 3, 4, 5]);
         assert_eq!(groups.len(), 2, "简繁+大小写应归到同一组：{groups:?}");
@@ -1679,11 +1680,11 @@ mod tests {
                 "Jennifer Partridge",
                 Some("https://i/a/100x100bb.jpg"),
             ),
-            hit("叶惠美", "周杰伦", Some("https://i/b/100x100bb.jpg")),
+            hit("晨雾岭", "陆云舟", Some("https://i/b/100x100bb.jpg")),
         ];
-        let c = candidates_from_itunes("叶惠美", Some("周杰伦"), &hits);
+        let c = candidates_from_itunes("晨雾岭", Some("陆云舟"), &hits);
         assert_eq!(c.len(), 1, "无关的古典专辑应被过滤");
-        assert_eq!(c[0].album.as_deref(), Some("叶惠美"));
+        assert_eq!(c[0].album.as_deref(), Some("晨雾岭"));
         assert!(c[0].url.contains("600x600bb"));
         assert_eq!(c[0].source, "itunes");
     }
@@ -1691,12 +1692,12 @@ mod tests {
     #[test]
     fn itunes_accepts_when_artist_unknown() {
         let hits = vec![hit(
-            "Abbey Road (Remastered)",
-            "The Beatles",
+            "Willow Lane (Remastered)",
+            "The Lanterns",
             Some("https://i/c/100x100bb.jpg"),
         )];
         // 艺术家未知：不该因为「艺术家不像」被丢掉
-        let c = candidates_from_itunes("Abbey Road", None, &hits);
+        let c = candidates_from_itunes("Willow Lane", None, &hits);
         assert_eq!(c.len(), 1);
         // 专辑名差太多仍然拒绝
         assert!(candidates_from_itunes("完全不同", None, &hits).is_empty());
@@ -1704,9 +1705,9 @@ mod tests {
 
     #[test]
     fn itunes_rejects_artist_mismatch() {
-        let hits = vec![hit("乐与怒", "Sprites", Some("https://i/d/100x100bb.jpg"))];
+        let hits = vec![hit("风暴夜", "Sprites", Some("https://i/d/100x100bb.jpg"))];
         assert!(
-            candidates_from_itunes("乐与怒", Some("Beyond"), &hits).is_empty(),
+            candidates_from_itunes("风暴夜", Some("Echowave"), &hits).is_empty(),
             "同名不同艺术家应被拒绝"
         );
     }
@@ -1729,7 +1730,12 @@ mod tests {
                 approved: true,
             },
         ];
-        let c = candidates_from_caa(&images, Some("Abbey Road"), Some("The Beatles"), Some(1969));
+        let c = candidates_from_caa(
+            &images,
+            Some("Willow Lane"),
+            Some("The Lanterns"),
+            Some(1969),
+        );
         assert_eq!(c[0].url, "https://img/front.jpg");
         assert!(c[0].front);
         assert_eq!(c[1].url, "https://img/back.jpg");

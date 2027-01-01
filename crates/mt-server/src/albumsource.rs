@@ -229,7 +229,7 @@ mod tests {
             source: Some("musicbrainz".into()),
             release_id: id.into(),
             title: title.into(),
-            artist: Some("Beyond".into()),
+            artist: Some("Echowave".into()),
             year: Some(1993),
             track_count: Some(13),
             extra: Default::default(),
@@ -240,17 +240,17 @@ mod tests {
     fn second_lookup_hits_cache_without_network() {
         let c = mem();
         let mut calls = 0;
-        let first = lookup_with(&c, "乐与怒", Some("Beyond"), |q| {
+        let first = lookup_with(&c, "风暴夜", Some("Echowave"), |q| {
             calls += 1;
-            assert_eq!(q.title, "乐与怒");
-            Ok(vec![cand("rel-1", "乐与怒")])
+            assert_eq!(q.title, "风暴夜");
+            Ok(vec![cand("rel-1", "风暴夜")])
         })
         .unwrap()
         .unwrap();
         assert_eq!(first.year, Some(1993));
         assert_eq!(calls, 1);
 
-        let second = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+        let second = lookup_with(&c, "风暴夜", Some("Echowave"), |_| {
             panic!("第二次必须命中缓存，不应再发请求")
         })
         .unwrap()
@@ -258,7 +258,7 @@ mod tests {
         assert_eq!(second, first);
 
         // 归一化后同键：空格与大小写差异也算同一张专辑
-        let third = lookup_with(&c, " 乐与怒 ", Some("beyond"), |_| {
+        let third = lookup_with(&c, " 风暴夜 ", Some("echowave"), |_| {
             panic!("归一化后应命中缓存")
         })
         .unwrap();
@@ -272,8 +272,8 @@ mod tests {
     #[test]
     fn v2_cache_key_is_used_and_legacy_key_is_ignored() {
         let c = mem();
-        let album = "乐与怒";
-        let artist = Some("Beyond");
+        let album = "风暴夜";
+        let artist = Some("Echowave");
 
         // 按旧口径独立算出 legacy 键（FNV-1a 64 + normalize），据此构造 v2 键。
         let legacy_key = {
@@ -286,9 +286,9 @@ mod tests {
             };
             feed(&normalize(album));
             feed("\u{1}");
-            // artist = Some("Beyond")，unwrap_or("") 结果与字面量 "Beyond" 相同；
+            // artist = Some("Echowave")，unwrap_or("") 结果与字面量 "Echowave" 相同；
             // 直接用字面量避免 clippy::unnecessary_literal_unwrap。
-            feed(&normalize("Beyond"));
+            feed(&normalize("Echowave"));
             format!("mb.release.{h:016x}")
         };
         let v2_key = legacy_key.replacen("mb.release.", "mb.release.v2.", 1);
@@ -354,9 +354,9 @@ mod tests {
         crate::sources::save(&c, &list).unwrap();
 
         let mut calls = 0;
-        let got = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+        let got = lookup_with(&c, "风暴夜", Some("Echowave"), |_| {
             calls += 1;
-            Ok(vec![cand("rel-1", "乐与怒")])
+            Ok(vec![cand("rel-1", "风暴夜")])
         })
         .unwrap();
         assert!(got.is_none(), "MB 关闭后不得给出专辑级候选：{got:?}");
@@ -376,14 +376,14 @@ mod tests {
     #[test]
     fn release_candidates_are_reranked_before_selection() {
         let c = mem();
-        // F-71-2：旧夹具的 "乐与怒 (Live)" 会在 :88-90 的标题闸门被直接淘汰
+        // F-71-2：旧夹具的 "风暴夜 (Live)" 会在 :88-90 的标题闸门被直接淘汰
         // （版本标记因子 0.5），sort_by 根本没被走到。换成两个都过闸门的候选：
         // 差一个字的版本先到、完全一致的高分版本后到，逼实现真的重排。
-        let lower = cand("rel-near", "乐与忍");
-        let higher = cand("rel-exact", "乐与怒");
-        let lower_sim = mt_core::score::text_similarity("乐与怒", &lower.title);
-        let higher_sim = mt_core::score::text_similarity("乐与怒", &higher.title);
-        let lower_score = lower_sim * 0.7 + 0.3; // 两侧艺术家都是 Beyond → artist_sim = 1.0
+        let lower = cand("rel-near", "风暴忍");
+        let higher = cand("rel-exact", "风暴夜");
+        let lower_sim = mt_core::score::text_similarity("风暴夜", &lower.title);
+        let higher_sim = mt_core::score::text_similarity("风暴夜", &higher.title);
+        let lower_score = lower_sim * 0.7 + 0.3; // 两侧艺术家都是 Echowave → artist_sim = 1.0
         let higher_score = higher_sim * 0.7 + 0.3;
         assert!(
             lower_sim >= 0.6 && higher_sim >= 0.6,
@@ -395,7 +395,7 @@ mod tests {
         );
 
         let mut calls = 0;
-        let first = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+        let first = lookup_with(&c, "风暴夜", Some("Echowave"), |_| {
             calls += 1;
             Ok(vec![lower, higher.clone()])
         })
@@ -405,7 +405,7 @@ mod tests {
         assert_eq!(first.release_id, "rel-exact", "后到的高分候选应当胜出");
 
         // 重排后选中的结果应被缓存，第二次不再查询
-        let second = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+        let second = lookup_with(&c, "风暴夜", Some("Echowave"), |_| {
             panic!("第二次必须命中缓存，不应再发请求")
         })
         .unwrap()
@@ -418,27 +418,29 @@ mod tests {
         let c = mem();
         let other_artist = mt_sources::Candidate {
             artist: Some("Others".into()),
-            ..cand("rel-other", "乐与怒")
+            ..cand("rel-other", "风暴夜")
         };
         assert!(
-            lookup_with(&c, "乐与怒", Some("Beyond"), |_| Ok(vec![other_artist]))
-                .unwrap()
-                .is_none(),
+            lookup_with(&c, "风暴夜", Some("Echowave"), |_| Ok(vec![
+                other_artist
+            ]))
+            .unwrap()
+            .is_none(),
             "同名不同艺术家不应被选中"
         );
 
         let c2 = mem();
-        let a = cand("rel-a", "乐与怒");
-        let b = cand("rel-b", "乐与怒");
+        let a = cand("rel-a", "风暴夜");
+        let b = cand("rel-b", "风暴夜");
         assert!(
-            lookup_with(&c2, "乐与怒", None, |_| Ok(vec![a, b]))
+            lookup_with(&c2, "风暴夜", None, |_| Ok(vec![a, b]))
                 .unwrap()
                 .is_none(),
             "同分候选不应静默选第一条"
         );
         // 不确定不应写缓存：下一次仍会真正查询
         let mut calls = 0;
-        let _ = lookup_with(&c2, "乐与怒", None, |_| {
+        let _ = lookup_with(&c2, "风暴夜", None, |_| {
             calls += 1;
             Ok(vec![])
         })
@@ -453,16 +455,16 @@ mod tests {
     fn different_years_with_same_title_artist_are_a_tie_and_return_none() {
         let older = mt_sources::Candidate {
             year: Some(1983),
-            ..cand("rel-old", "乐与怒")
+            ..cand("rel-old", "风暴夜")
         };
         let newer = mt_sources::Candidate {
             year: Some(2013),
-            ..cand("rel-new", "乐与怒")
+            ..cand("rel-new", "风暴夜")
         };
 
         // 两条候选除年份外完全一致：打分只取 title/artist，必然同分。
         let c = mem();
-        let got = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+        let got = lookup_with(&c, "风暴夜", Some("Echowave"), |_| {
             Ok(vec![older.clone(), newer.clone()])
         })
         .unwrap();
@@ -473,12 +475,15 @@ mod tests {
 
         // 反转顺序同样 None：结果不依赖候选顺序，也不依赖哪个年份更大。
         let c2 = mem();
-        let got2 = lookup_with(&c2, "乐与怒", Some("Beyond"), |_| Ok(vec![newer, older])).unwrap();
+        let got2 = lookup_with(&c2, "风暴夜", Some("Echowave"), |_| {
+            Ok(vec![newer, older])
+        })
+        .unwrap();
         assert!(got2.is_none(), "反转候选顺序也不得靠年份打破并列：{got2:?}");
 
         // 不确定结果不得写缓存：下一次查询仍会真的走 search。
         let mut calls = 0;
-        let _ = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+        let _ = lookup_with(&c, "风暴夜", Some("Echowave"), |_| {
             calls += 1;
             Ok(vec![])
         })
@@ -495,20 +500,21 @@ mod tests {
     fn year_tie_guard_is_direct_and_config_free() {
         let older = mt_sources::Candidate {
             year: Some(1983),
-            ..cand("rel-old", "乐与怒")
+            ..cand("rel-old", "风暴夜")
         };
         let newer = mt_sources::Candidate {
             year: Some(2013),
-            ..cand("rel-new", "乐与怒")
+            ..cand("rel-new", "风暴夜")
         };
 
         // 直接调私有判定函数：不经 lookup_with、不读任何 source 配置。
         assert!(
-            pick_best_release("乐与怒", Some("Beyond"), &[older.clone(), newer.clone()]).is_none(),
+            pick_best_release("风暴夜", Some("Echowave"), &[older.clone(), newer.clone()])
+                .is_none(),
             "同标题/艺术家、仅年份不同（旧→新）必须并列返回 None"
         );
         assert!(
-            pick_best_release("乐与怒", Some("Beyond"), &[newer, older]).is_none(),
+            pick_best_release("风暴夜", Some("Echowave"), &[newer, older]).is_none(),
             "反转顺序（新→旧）也必须并列返回 None，判定不得依赖年份或候选顺序"
         );
     }
@@ -520,18 +526,18 @@ mod tests {
     fn year_tie_lookup_with_writes_no_preference_cache() {
         let older = mt_sources::Candidate {
             year: Some(1983),
-            ..cand("rel-old", "乐与怒")
+            ..cand("rel-old", "风暴夜")
         };
         let newer = mt_sources::Candidate {
             year: Some(2013),
-            ..cand("rel-new", "乐与怒")
+            ..cand("rel-new", "风暴夜")
         };
         let c = mem();
 
         let mut calls = 0;
-        let got = lookup_with(&c, "乐与怒", Some("Beyond"), |q| {
+        let got = lookup_with(&c, "风暴夜", Some("Echowave"), |q| {
             calls += 1;
-            assert_eq!(q.title, "乐与怒");
+            assert_eq!(q.title, "风暴夜");
             Ok(vec![older.clone(), newer.clone()])
         })
         .unwrap();
@@ -542,7 +548,7 @@ mod tests {
         assert_eq!(calls, 1, "首次查询必须真的走 search，不能因配置关闭而空过");
 
         let mut reversed_calls = 0;
-        let got_reversed = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+        let got_reversed = lookup_with(&c, "风暴夜", Some("Echowave"), |_| {
             reversed_calls += 1;
             Ok(vec![newer, older])
         })
@@ -573,8 +579,8 @@ mod tests {
     fn blank_request_artist_is_treated_as_missing() {
         for want in ["", "   ", "\t\n"] {
             let c = mem();
-            let got = lookup_with(&c, "乐与怒", Some(want), |_| {
-                Ok(vec![cand("rel-1", "乐与怒")])
+            let got = lookup_with(&c, "风暴夜", Some(want), |_| {
+                Ok(vec![cand("rel-1", "风暴夜")])
             })
             .unwrap();
             assert!(
@@ -591,10 +597,12 @@ mod tests {
             let c = mem();
             let blank_artist = mt_sources::Candidate {
                 artist: Some(blank.into()),
-                ..cand("rel-1", "乐与怒")
+                ..cand("rel-1", "风暴夜")
             };
-            let got =
-                lookup_with(&c, "乐与怒", Some("Beyond"), |_| Ok(vec![blank_artist])).unwrap();
+            let got = lookup_with(&c, "风暴夜", Some("Echowave"), |_| {
+                Ok(vec![blank_artist])
+            })
+            .unwrap();
             assert!(
                 got.is_some(),
                 "空白候选艺术家 {blank:?} 应视为缺失：{got:?}"
@@ -610,14 +618,14 @@ mod tests {
             let c = mem();
             let va_cand = mt_sources::Candidate {
                 artist: Some(va.into()),
-                ..cand("rel-1", "乐与怒")
+                ..cand("rel-1", "风暴夜")
             };
-            let got = lookup_with(&c, "乐与怒", Some("Beyond"), |_| Ok(vec![va_cand])).unwrap();
+            let got = lookup_with(&c, "风暴夜", Some("Echowave"), |_| Ok(vec![va_cand])).unwrap();
             assert!(got.is_some(), "VA 候选 {va:?} 应中性入选：{got:?}");
 
             let c2 = mem();
-            let got2 = lookup_with(&c2, "乐与怒", Some(va), |_| {
-                Ok(vec![cand("rel-1", "乐与怒")])
+            let got2 = lookup_with(&c2, "风暴夜", Some(va), |_| {
+                Ok(vec![cand("rel-1", "风暴夜")])
             })
             .unwrap();
             assert!(got2.is_some(), "VA 请求艺术家 {va:?} 应中性入选：{got2:?}");
@@ -628,23 +636,28 @@ mod tests {
     fn album_only_filled_when_missing() {
         let info = ReleaseInfo {
             release_id: "r1".into(),
-            album: "乐与怒".into(),
-            artist: Some("Beyond".into()),
+            album: "风暴夜".into(),
+            artist: Some("Echowave".into()),
             year: Some(1993),
             track_count: Some(13),
         };
         // 已有专辑名 → 不出 album 建议（避免把单曲名当专辑）
-        let p = super::proposals(&info, Some("黄家驹原作精选集"), Some("Beyond"), Some(1993));
+        let p = super::proposals(
+            &info,
+            Some("程远山原作精选集"),
+            Some("Echowave"),
+            Some(1993),
+        );
         assert!(
             p.iter().all(|x| x.field != "album"),
             "已有专辑名不应改：{p:?}"
         );
         // 专辑名缺失 → 补
-        let p = super::proposals(&info, Some(""), Some("Beyond"), None);
-        assert!(p.iter().any(|x| x.field == "album" && x.to == "乐与怒"));
+        let p = super::proposals(&info, Some(""), Some("Echowave"), None);
+        assert!(p.iter().any(|x| x.field == "album" && x.to == "风暴夜"));
         assert!(p.iter().any(|x| x.field == "year" && x.to == "1993"));
         // 全都一致 → 无建议
-        let p = super::proposals(&info, Some("乐与怒"), Some("Beyond"), Some(1993));
+        let p = super::proposals(&info, Some("风暴夜"), Some("Echowave"), Some(1993));
         assert!(p.is_empty(), "一致不应有建议：{p:?}");
     }
 }

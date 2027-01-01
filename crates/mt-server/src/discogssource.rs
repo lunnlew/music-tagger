@@ -788,46 +788,46 @@ mod tests {
     #[test]
     fn track_no_matches_exact_title() {
         // 碟里第 2 首就是当前曲目 → 建议 2
-        let titles = vec!["冲开一切".to_string(), "交织千个心".to_string()];
-        assert_eq!(track_no_from_tracklist("交织千个心", &titles), Some(2));
+        let titles = vec!["划破长夜".to_string(), "点亮万盏灯".to_string()];
+        assert_eq!(track_no_from_tracklist("点亮万盏灯", &titles), Some(2));
     }
 
     #[test]
     fn track_no_gives_up_when_title_repeats() {
         // 同一张碟里两首同名（如两版录音）：无法判断是哪一个，不猜
         let titles = vec![
-            "孤单一吻".to_string(),
-            "灰色轨迹".to_string(),
-            "孤单一吻".to_string(),
+            "寂静无声".to_string(),
+            "昨日的回响".to_string(),
+            "寂静无声".to_string(),
         ];
-        assert_eq!(track_no_from_tracklist("孤单一吻", &titles), None);
+        assert_eq!(track_no_from_tracklist("寂静无声", &titles), None);
     }
 
     #[test]
     fn track_no_ignores_near_matches() {
         // 只认归一化后完全相等：现场版/混音版指到录音室曲目会写错序号，
         // 宁可不建议（这是刻意的取舍，不是漏实现）
-        let titles = vec!["冲开一切".to_string(), "交织千个心".to_string()];
-        assert_eq!(track_no_from_tracklist("冲开一切 (Live)", &titles), None);
-        assert_eq!(track_no_from_tracklist("冲开一切", &[]), None);
+        let titles = vec!["划破长夜".to_string(), "点亮万盏灯".to_string()];
+        assert_eq!(track_no_from_tracklist("划破长夜 (Live)", &titles), None);
+        assert_eq!(track_no_from_tracklist("划破长夜", &[]), None);
     }
 
     #[test]
     fn track_no_normalizes_script_and_punctuation() {
         // 简繁 + 全角括号都应视为同一首
-        let titles = vec!["樂與怒".to_string(), "海阔天空".to_string()];
-        assert_eq!(track_no_from_tracklist("乐与怒", &titles), Some(1));
+        let titles = vec!["風暴夜".to_string(), "云淡风轻".to_string()];
+        assert_eq!(track_no_from_tracklist("风暴夜", &titles), Some(1));
     }
 
     #[test]
     fn composer_proposal_fills_only_empty_and_known_track() {
-        let mut info = info_with_tracks(&["冲开一切"]);
-        info.track_composers = vec![Some("黄家驹".into())];
-        let p = composer_proposal(&info, Some("冲开一切"), None).expect("空作曲者应给建议");
+        let mut info = info_with_tracks(&["划破长夜"]);
+        info.track_composers = vec![Some("程远山".into())];
+        let p = composer_proposal(&info, Some("划破长夜"), None).expect("空作曲者应给建议");
         assert_eq!(p.field, "composer");
-        assert_eq!(p.to, "黄家驹");
+        assert_eq!(p.to, "程远山");
         assert!(
-            composer_proposal(&info, Some("冲开一切"), Some("黄家驹")).is_none(),
+            composer_proposal(&info, Some("划破长夜"), Some("程远山")).is_none(),
             "已有作曲者不覆盖"
         );
         assert!(
@@ -855,7 +855,7 @@ mod tests {
         let info = DiscogsInfo {
             release_id: "1".into(),
             album: "2CD 现场".into(),
-            artist: Some("Beyond".into()),
+            artist: Some("Echowave".into()),
             year: Some(1993),
             label: None,
             catno: None,
@@ -883,8 +883,8 @@ mod tests {
     fn info_with_tracks(titles: &[&str]) -> DiscogsInfo {
         DiscogsInfo {
             release_id: "1".into(),
-            album: "乐与怒".into(),
-            artist: Some("Beyond".into()),
+            album: "风暴夜".into(),
+            artist: Some("Echowave".into()),
             year: Some(1993),
             label: None,
             catno: None,
@@ -902,49 +902,52 @@ mod tests {
 
     #[test]
     fn track_no_proposal_only_when_different() {
-        let info = info_with_tracks(&["冲开一切", "交织千个心"]);
+        let info = info_with_tracks(&["划破长夜", "点亮万盏灯"]);
         // 当前没有序号 → 建议第 1 首
-        let p = track_no_proposal(&info, Some("冲开一切"), None).expect("应给出建议");
+        let p = track_no_proposal(&info, Some("划破长夜"), None).expect("应给出建议");
         assert_eq!(p.field, "track_no");
         assert_eq!(p.to, "1");
         assert_eq!(p.source, "discogs");
         // 序号已经对了 → 不产生无意义建议
-        assert!(track_no_proposal(&info, Some("冲开一切"), Some(1)).is_none());
+        assert!(track_no_proposal(&info, Some("划破长夜"), Some(1)).is_none());
         // 序号错了 → 建议改正
-        let p = track_no_proposal(&info, Some("交织千个心"), Some(1)).expect("应纠正");
+        let p = track_no_proposal(&info, Some("点亮万盏灯"), Some(1)).expect("应纠正");
         assert_eq!(p.to, "2");
         // 标题在碟里找不到 → 不建议
         assert!(track_no_proposal(&info, Some("不存在的歌"), None).is_none());
         // 没有 tracklist（缓存里旧数据）→ 不建议
-        assert!(track_no_proposal(&info_with_tracks(&[]), Some("冲开一切"), None).is_none());
+        assert!(track_no_proposal(&info_with_tracks(&[]), Some("划破长夜"), None).is_none());
     }
 
     #[test]
     fn picks_best_match_and_rejects_unrelated() {
         let cands = vec![
             cand("1", "完全无关的专辑", "别人", 1990),
-            cand("2", "乐与怒", "Beyond", 1993),
+            cand("2", "风暴夜", "Echowave", 1993),
         ];
-        let best = pick_best("乐与怒", Some("Beyond"), &cands).expect("应命中");
+        let best = pick_best("风暴夜", Some("Echowave"), &cands).expect("应命中");
         assert_eq!(best.release_id, "2");
         // 全都不像 → None
-        assert!(pick_best("乐与怒", Some("Beyond"), &cands[..1]).is_none());
+        assert!(pick_best("风暴夜", Some("Echowave"), &cands[..1]).is_none());
     }
 
     #[test]
     fn second_lookup_hits_cache() {
         let c = mem();
         let mut calls = 0;
-        let first = lookup_with(&c, "乐与怒", Some("Beyond"), |q| {
+        let first = lookup_with(&c, "风暴夜", Some("Echowave"), |q| {
             calls += 1;
-            assert_eq!(q.title, "乐与怒");
-            Ok(vec![cand("9", "乐与怒", "Beyond", 1993)])
+            assert_eq!(q.title, "风暴夜");
+            Ok(vec![cand("9", "风暴夜", "Echowave", 1993)])
         })
         .unwrap()
         .unwrap();
         assert_eq!(calls, 1);
         assert_eq!(first.year, Some(1993));
-        let second = lookup_with(&c, " 乐与怒 ", Some("beyond"), |_| panic!("应命中缓存")).unwrap();
+        let second = lookup_with(&c, " 风暴夜 ", Some("echowave"), |_| {
+            panic!("应命中缓存")
+        })
+        .unwrap();
         assert_eq!(second, Some(first));
     }
 
@@ -963,17 +966,17 @@ mod tests {
     #[test]
     fn base_lookup_preserves_enriched_entry_written_during_search() {
         let c = mem();
-        let key = cache_key("乐与怒", Some("Beyond"));
+        let key = cache_key("风暴夜", Some("Echowave"));
         let enriched = DiscogsInfo {
             release_id: "9".into(),
-            album: "乐与怒".into(),
-            artist: Some("Beyond".into()),
+            album: "风暴夜".into(),
+            artist: Some("Echowave".into()),
             year: Some(1993),
-            label: Some("华纳".into()),
+            label: Some("青禾".into()),
             catno: Some("cat-9".into()),
             cover_url: Some("https://img/cover.jpg".into()),
             track_count: Some(2),
-            track_titles: vec!["冲开一切".into(), "海阔天空".into()],
+            track_titles: vec!["划破长夜".into(), "云淡风轻".into()],
             track_positions: vec![Some("1-01".into()), Some("1-02".into())],
             track_composers: Vec::new(),
             genres: Vec::new(),
@@ -985,11 +988,11 @@ mod tests {
                 primary: true,
             }],
         };
-        let returned = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+        let returned = lookup_with(&c, "风暴夜", Some("Echowave"), |_| {
             // 模拟并发 writer：在首次缓存 miss 之后、搜索返回之前写入 enriched 条目。
             // 用闭包注入代替真实线程/睡眠，竞态窗口完全确定（无 flake）。
             store(&c, &key, &enriched, now_secs()).unwrap();
-            Ok(vec![cand("9", "乐与怒", "Beyond", 1990)])
+            Ok(vec![cand("9", "风暴夜", "Echowave", 1990)])
         })
         .unwrap()
         .unwrap();
@@ -1008,8 +1011,8 @@ mod tests {
     fn proposals_only_fill_missing_album() {
         let info = DiscogsInfo {
             release_id: "1".into(),
-            album: "乐与怒".into(),
-            artist: Some("Beyond".into()),
+            album: "风暴夜".into(),
+            artist: Some("Echowave".into()),
             year: Some(1993),
             label: None,
             catno: None,
@@ -1021,10 +1024,15 @@ mod tests {
             genres: Vec::new(),
             images: Vec::new(),
         };
-        let p = proposals(&info, Some("黄家驹原作精选集"), Some("Beyond"), Some(1993));
+        let p = proposals(
+            &info,
+            Some("程远山原作精选集"),
+            Some("Echowave"),
+            Some(1993),
+        );
         assert!(p.iter().all(|x| x.field != "album"));
-        let p = proposals(&info, Some(""), Some("Beyond"), None);
-        assert!(p.iter().any(|x| x.field == "album" && x.to == "乐与怒"));
+        let p = proposals(&info, Some(""), Some("Echowave"), None);
+        assert!(p.iter().any(|x| x.field == "album" && x.to == "风暴夜"));
         assert!(p.iter().any(|x| x.field == "year"));
         assert!(
             p.iter().all(|x| x.source == "discogs"),
@@ -1035,11 +1043,11 @@ mod tests {
     fn info_with_extras() -> DiscogsInfo {
         DiscogsInfo {
             release_id: "1".into(),
-            album: "乐与怒".into(),
-            artist: Some("Beyond".into()),
+            album: "风暴夜".into(),
+            artist: Some("Echowave".into()),
             year: Some(1993),
-            label: Some(" 环球唱片 ".into()),
-            catno: Some("PCS-7088".into()),
+            label: Some(" 蓝鲸唱片 ".into()),
+            catno: Some("XZ-1024".into()),
             cover_url: None,
             track_count: Some(13),
             track_titles: Vec::new(),
@@ -1053,10 +1061,10 @@ mod tests {
     fn detail(year: i32, tracks: &[&str]) -> mt_sources::DiscogsRelease {
         mt_sources::DiscogsRelease {
             id: 9,
-            title: "乐与怒".into(),
+            title: "风暴夜".into(),
             year: Some(year),
-            artists: vec!["Beyond".into()],
-            labels: vec![("华纳".into(), "cat-9".into())],
+            artists: vec!["Echowave".into()],
+            labels: vec![("青禾".into(), "cat-9".into())],
             formats: vec!["CD".into()],
             track_titles: tracks.iter().map(|s| s.to_string()).collect(),
             track_positions: (1..=tracks.len())
@@ -1076,20 +1084,20 @@ mod tests {
         assert_eq!(p.len(), 3, "应有三条扩展字段建议：{p:?}");
         let by = |f: &str| p.iter().find(|x| x.field == f).cloned().expect(f);
         let label = by("extra:label");
-        assert_eq!(label.to, "环球唱片", "值应去掉首尾空白");
+        assert_eq!(label.to, "蓝鲸唱片", "值应去掉首尾空白");
         assert_eq!(label.source, "discogs");
         assert_eq!(label.from, None);
         assert!(!label.script_only);
-        assert_eq!(by("extra:catalog_no").to, "PCS-7088");
+        assert_eq!(by("extra:catalog_no").to, "XZ-1024");
         assert_eq!(by("extra:track_total").to, "13");
     }
 
     #[test]
     fn extra_field_proposals_keep_local_values() {
         let info = info_with_extras();
-        let p = extra_field_proposals(&info, Some("华纳"), Some("A-1"), Some(11));
+        let p = extra_field_proposals(&info, Some("青禾"), Some("A-1"), Some(11));
         assert!(p.is_empty(), "本地已有值时不应静默覆盖：{p:?}");
-        let p = extra_field_proposals(&info, Some("华纳"), None, Some(11));
+        let p = extra_field_proposals(&info, Some("青禾"), None, Some(11));
         assert_eq!(p.len(), 1, "只补本地为空的字段：{p:?}");
         assert_eq!(p[0].field, "extra:catalog_no");
         // 本地占位符算空：应允许 Discogs 的真实值纠正
@@ -1115,12 +1123,12 @@ mod tests {
         let mut detail_calls = 0;
         let first = lookup_with_detail(
             &c,
-            "乐与怒",
-            Some("Beyond"),
-            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            "风暴夜",
+            Some("Echowave"),
+            |_| Ok(vec![cand("9", "风暴夜", "Echowave", 1990)]),
             |_| {
                 detail_calls += 1;
-                Ok(detail(1993, &["冲开一切", "海阔天空"]))
+                Ok(detail(1993, &["划破长夜", "云淡风轻"]))
             },
         )
         .unwrap()
@@ -1131,8 +1139,8 @@ mod tests {
         assert_eq!(detail_calls, 1);
         let second = lookup_with_detail(
             &c,
-            " 乐与怒 ",
-            Some("beyond"),
+            " 风暴夜 ",
+            Some("echowave"),
             |_| panic!("搜索应命中缓存"),
             |_| panic!("详情应命中缓存，不应重复请求"),
         )
@@ -1159,12 +1167,12 @@ mod tests {
         let mut detail_calls = 0;
         let first = lookup_with_detail(
             &c,
-            "乐与怒",
-            Some("Beyond"),
-            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            "风暴夜",
+            Some("Echowave"),
+            |_| Ok(vec![cand("9", "风暴夜", "Echowave", 1990)]),
             |_| {
                 detail_calls += 1;
-                Ok(detail(1993, &["冲开一切"]))
+                Ok(detail(1993, &["划破长夜"]))
             },
         )
         .unwrap()
@@ -1193,12 +1201,12 @@ mod tests {
         .unwrap();
         let second = lookup_with_detail(
             &c,
-            "乐与怒",
-            Some("Beyond"),
-            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            "风暴夜",
+            Some("Echowave"),
+            |_| Ok(vec![cand("9", "风暴夜", "Echowave", 1990)]),
             |_| {
                 detail_calls += 1;
-                Ok(detail(1994, &["冲开一切", "海阔天空"]))
+                Ok(detail(1994, &["划破长夜", "云淡风轻"]))
             },
         )
         .unwrap()
@@ -1213,9 +1221,9 @@ mod tests {
         let c = mem();
         let first = lookup_with_detail(
             &c,
-            "乐与怒",
-            Some("Beyond"),
-            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            "风暴夜",
+            Some("Echowave"),
+            |_| Ok(vec![cand("9", "风暴夜", "Echowave", 1990)]),
             |_| Err("429".into()),
         )
         .unwrap()
@@ -1224,8 +1232,8 @@ mod tests {
         assert!(first.track_titles.is_empty());
         let second = lookup_with_detail(
             &c,
-            "乐与怒",
-            Some("Beyond"),
+            "风暴夜",
+            Some("Echowave"),
             |_| panic!("搜索应命中缓存"),
             |_| panic!("失败冷却内不应每首重打详情"),
         )
@@ -1239,10 +1247,10 @@ mod tests {
         .unwrap();
         let third = lookup_with_detail(
             &c,
-            "乐与怒",
-            Some("Beyond"),
+            "风暴夜",
+            Some("Echowave"),
             |_| panic!("搜索应命中缓存"),
-            |_| Ok(detail(1993, &["冲开一切"])),
+            |_| Ok(detail(1993, &["划破长夜"])),
         )
         .unwrap()
         .unwrap();
@@ -1255,8 +1263,8 @@ mod tests {
         let c = mem();
         let out = lookup_with_detail(
             &c,
-            "乐与怒",
-            Some("Beyond"),
+            "风暴夜",
+            Some("Echowave"),
             |_| Ok(vec![]),
             |_| panic!("无候选不应取详情"),
         )
@@ -1269,10 +1277,10 @@ mod tests {
         let c = mem();
         let first = lookup_with_detail(
             &c,
-            "乐与怒",
-            Some("Beyond"),
-            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
-            |_| Ok(detail(1993, &["冲开一切"])),
+            "风暴夜",
+            Some("Echowave"),
+            |_| Ok(vec![cand("9", "风暴夜", "Echowave", 1990)]),
+            |_| Ok(detail(1993, &["划破长夜"])),
         )
         .unwrap()
         .unwrap();
@@ -1283,12 +1291,12 @@ mod tests {
         let mut calls = 0;
         let second = lookup_with_detail(
             &c,
-            "乐与怒",
-            Some("Beyond"),
-            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            "风暴夜",
+            Some("Echowave"),
+            |_| Ok(vec![cand("9", "风暴夜", "Echowave", 1990)]),
             |_| {
                 calls += 1;
-                Ok(detail(1994, &["冲开一切", "海阔天空"]))
+                Ok(detail(1994, &["划破长夜", "云淡风轻"]))
             },
         )
         .unwrap()
@@ -1305,7 +1313,7 @@ mod tests {
     #[test]
     fn detail_state_skew_at_ttl_boundary_still_claims_detail() {
         let c = mem();
-        let key = cache_key("乐与怒", Some("Beyond"));
+        let key = cache_key("风暴夜", Some("Echowave"));
         let now = now_secs();
         let cache_t = now - TTL_SECS - 5; // cache 已过期 5s
         let detail_t = cache_t + 10; // skew：detailfail 比 cache 新 10s
@@ -1352,13 +1360,13 @@ mod tests {
                 let c = Connection::open(p).unwrap();
                 lookup_with_detail(
                     &c,
-                    "乐与怒",
-                    Some("Beyond"),
-                    |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+                    "风暴夜",
+                    Some("Echowave"),
+                    |_| Ok(vec![cand("9", "风暴夜", "Echowave", 1990)]),
                     |_| {
                         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         std::thread::sleep(std::time::Duration::from_millis(80));
-                        Ok(detail(1993, &["冲开一切"]))
+                        Ok(detail(1993, &["划破长夜"]))
                     },
                 )
                 .unwrap()

@@ -16,7 +16,7 @@ use crate::model::{Field, FieldChange, TagSet};
 pub enum CaseMode {
     Lower,
     Upper,
-    /// 每个词首字母大写，其余保持原样（对 `Beyond` 这种专名更安全）
+    /// 每个词首字母大写，其余保持原样（对 `Echowave` 这种专名更安全）
     Title,
     /// 整串首字母大写，其余保持原样
     Sentence,
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn case_modes() {
-        let t = tags_with("beyond live", "BEYOND", None);
+        let t = tags_with("echowave live", "ECHOWAVE", None);
         let lower = apply_actions(
             "x.flac",
             &t,
@@ -367,7 +367,7 @@ mod tests {
             )],
         )
         .unwrap();
-        assert_eq!(lower[0].to.as_deref(), Some("beyond"));
+        assert_eq!(lower[0].to.as_deref(), Some("echowave"));
 
         let title = apply_actions(
             "x.flac",
@@ -380,7 +380,7 @@ mod tests {
             )],
         )
         .unwrap();
-        assert_eq!(title[0].to.as_deref(), Some("Beyond Live"));
+        assert_eq!(title[0].to.as_deref(), Some("Echowave Live"));
 
         let sentence = apply_actions(
             "x.flac",
@@ -393,12 +393,12 @@ mod tests {
             )],
         )
         .unwrap();
-        assert_eq!(sentence[0].to.as_deref(), Some("Beyond live"));
+        assert_eq!(sentence[0].to.as_deref(), Some("Echowave live"));
     }
 
     #[test]
     fn trim_and_collapse() {
-        let t = tags_with("  冲开   一切  ", "Beyond", None);
+        let t = tags_with("  划破   长夜  ", "Echowave", None);
         let changes = apply_actions(
             "x.flac",
             &t,
@@ -410,7 +410,7 @@ mod tests {
             )],
         )
         .unwrap();
-        assert_eq!(changes[0].to.as_deref(), Some("冲开 一切"));
+        assert_eq!(changes[0].to.as_deref(), Some("划破 长夜"));
     }
 
     #[test]
@@ -480,7 +480,7 @@ mod tests {
     #[test]
     fn actions_apply_in_order() {
         // 先去空格再把首字母大写：顺序不同结果不同
-        let t = tags_with("  beyond  ", "B", None);
+        let t = tags_with("  echowave  ", "B", None);
         let changes = apply_actions(
             "x.flac",
             &t,
@@ -500,7 +500,7 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(changes[0].to.as_deref(), Some("Beyond"));
+        assert_eq!(changes[0].to.as_deref(), Some("Echowave"));
     }
 
     #[test]
@@ -509,8 +509,12 @@ mod tests {
             title: Some("已有标题".into()),
             ..Default::default()
         };
-        let changes =
-            apply_actions("Beyond - 冲开一切.flac", &t, &[act(None, BatchOp::Reparse)]).unwrap();
+        let changes = apply_actions(
+            "Echowave - 划破长夜.flac",
+            &t,
+            &[act(None, BatchOp::Reparse)],
+        )
+        .unwrap();
         let keys: Vec<String> = changes.iter().map(|c| c.field.key()).collect();
         assert!(keys.contains(&"artist".to_string()), "空 artist 应被补");
         assert!(!keys.contains(&"title".to_string()), "已有标题不该被覆盖");

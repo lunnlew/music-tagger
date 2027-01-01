@@ -190,8 +190,8 @@ fn maybe_fallback_with_busy(
     };
 
     // 候选歌手与**已知歌手**矛盾时整条不采用。
-    // 实测错配：《屋顶-周杰伦_温岚》被建议成艺术家「溫嵐」（对唱的另一位），
-    // 而曲目本来就有歌手「周杰伦」——没有这条守卫，文本兜底会拿第一名硬写。
+    // 实测错配：《屋檐-陆云舟_苏晚》被建议成艺术家「蘇晚」（对唱的另一位），
+    // 而曲目本来就有歌手「陆云舟」——没有这条守卫，文本兜底会拿第一名硬写。
     // 已知歌手：库里存的，或库根目录推出来的（很多曲目文件名里没有歌手）
     let known_artist = crate::qqsource::known_artist(conn, track_id);
     if let Some(known) = known_artist
@@ -265,18 +265,18 @@ mod tests {
         let p = candidate_to_proposals(
             &TextCandidate {
                 release_id: "mb-1",
-                title: "乐与怒",
-                artist: Some("Beyond"),
+                title: "风暴夜",
+                artist: Some("Echowave"),
                 year: Some(1993),
             },
             &CurrentTags {
-                title: Some("乐与怒"),
+                title: Some("风暴夜"),
                 artist: None,
                 album: None,
                 year: None,
             },
         );
-        assert!(p.iter().any(|x| x.field == "artist" && x.to == "Beyond"));
+        assert!(p.iter().any(|x| x.field == "artist" && x.to == "Echowave"));
         assert!(p.iter().any(|x| x.field == "year" && x.to == "1993"));
         assert!(p.iter().all(|x| x.source == "musicbrainz"));
     }
@@ -286,14 +286,14 @@ mod tests {
         let p = candidate_to_proposals(
             &TextCandidate {
                 release_id: "mb-2",
-                title: "乐与怒",
-                artist: Some("Beyond"),
+                title: "风暴夜",
+                artist: Some("Echowave"),
                 year: Some(1993),
             },
             &CurrentTags {
-                title: Some("乐与怒"),
-                artist: Some("Beyond"),
-                album: Some("乐与怒"),
+                title: Some("风暴夜"),
+                artist: Some("Echowave"),
+                album: Some("风暴夜"),
                 year: Some(1993),
             },
         );
@@ -306,14 +306,14 @@ mod tests {
         let conf = rusqlite::Connection::open_in_memory().unwrap();
         conf.execute_batch(
             "CREATE TABLE tag(track_id INTEGER, title TEXT, artist TEXT, album TEXT, year INTEGER);
-             INSERT INTO tag VALUES(3, '冲开一切', 'Beyond', '黄家驹原作精选集', 1993);",
+             INSERT INTO tag VALUES(3, '划破长夜', 'Echowave', '程远山原作精选集', 1993);",
         )
         .unwrap();
         let hit = mt_sources::Candidate {
             source: Some("musicbrainz".into()),
             release_id: "rel-3".into(),
-            title: "衝開一切".into(),
-            artist: Some("Beyond".into()),
+            title: "劃破長夜".into(),
+            artist: Some("Echowave".into()),
             year: Some(1993),
             track_count: Some(1),
             extra: Default::default(),
@@ -333,20 +333,20 @@ mod tests {
         let conf = rusqlite::Connection::open_in_memory().unwrap();
         conf.execute_batch(
             "CREATE TABLE tag(track_id INTEGER, title TEXT, artist TEXT, album TEXT, year INTEGER);
-             INSERT INTO tag VALUES(1, '晴天', NULL, NULL, NULL);",
+             INSERT INTO tag VALUES(1, '晚风', NULL, NULL, NULL);",
         )
         .unwrap();
         let hit = mt_sources::Candidate {
             source: Some("musicbrainz".into()),
             release_id: "rel-1".into(),
-            title: "叶惠美".into(),
-            artist: Some("周杰伦".into()),
+            title: "晨雾岭".into(),
+            artist: Some("陆云舟".into()),
             year: Some(2003),
             track_count: Some(11),
             extra: Default::default(),
         };
         let out = maybe_fallback_with(&conf, 1, move |q| {
-            assert_eq!(q.title, "晴天");
+            assert_eq!(q.title, "晚风");
             Ok(vec![hit.clone()])
         });
         let Fallback::Hit(hit) = &out else {
@@ -356,7 +356,7 @@ mod tests {
         assert!(
             hit.proposals
                 .iter()
-                .any(|x| x.field == "artist" && x.to == "周杰伦")
+                .any(|x| x.field == "artist" && x.to == "陆云舟")
         );
         assert!(
             hit.proposals.iter().all(|x| x.field != "album"),
@@ -395,7 +395,7 @@ mod tests {
             "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL,
                                       updated_at INTEGER NOT NULL);
              CREATE TABLE tag(track_id INTEGER, title TEXT, artist TEXT, album TEXT, year INTEGER);
-             INSERT INTO tag VALUES(1, '晴天', NULL, NULL, NULL);",
+             INSERT INTO tag VALUES(1, '晚风', NULL, NULL, NULL);",
         )
         .unwrap();
         let mut list = crate::sources::defaults();
@@ -445,7 +445,7 @@ mod tests {
             "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL,
                                       updated_at INTEGER NOT NULL);
              CREATE TABLE tag(track_id INTEGER, title TEXT, artist TEXT, album TEXT, year INTEGER);
-             INSERT INTO tag VALUES(1, '晴天', NULL, NULL, NULL);",
+             INSERT INTO tag VALUES(1, '晚风', NULL, NULL, NULL);",
         )
         .unwrap();
         // MB 整源保持**开启**：这里要单独验证 text-fallback 这道开关，

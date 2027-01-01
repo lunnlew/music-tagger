@@ -145,9 +145,9 @@ mod tests {
 
     #[test]
     fn artist_title() {
-        let p = parse("Beyond - 冲开一切.flac");
-        assert_eq!(p.artist.as_deref(), Some("Beyond"));
-        assert_eq!(p.title.as_deref(), Some("冲开一切"));
+        let p = parse("Echowave - 划破长夜.flac");
+        assert_eq!(p.artist.as_deref(), Some("Echowave"));
+        assert_eq!(p.title.as_deref(), Some("划破长夜"));
         assert_eq!(p.track_no, None);
         assert_eq!(p.rule, "artist-title");
     }
@@ -177,19 +177,19 @@ mod tests {
 
     #[test]
     fn album_dir_gives_album() {
-        let p = parse("叶惠美/03 晴天.flac");
-        assert_eq!(p.album.as_deref(), Some("叶惠美"));
+        let p = parse("晨雾岭/03 晚风.flac");
+        assert_eq!(p.album.as_deref(), Some("晨雾岭"));
         assert_eq!(p.track_no, Some(3));
-        assert_eq!(p.title.as_deref(), Some("晴天"));
+        assert_eq!(p.title.as_deref(), Some("晚风"));
         assert_eq!(p.rule, "dir-album");
     }
 
     #[test]
     fn artist_album_dir() {
-        let p = parse("周杰伦/叶惠美/03 晴天.flac");
-        assert_eq!(p.artist.as_deref(), Some("周杰伦"));
-        assert_eq!(p.album.as_deref(), Some("叶惠美"));
-        assert_eq!(p.title.as_deref(), Some("晴天"));
+        let p = parse("陆云舟/晨雾岭/03 晚风.flac");
+        assert_eq!(p.artist.as_deref(), Some("陆云舟"));
+        assert_eq!(p.album.as_deref(), Some("晨雾岭"));
+        assert_eq!(p.title.as_deref(), Some("晚风"));
     }
 
     #[test]
@@ -212,8 +212,8 @@ mod tests {
     #[test]
     fn raw_is_preserved() {
         // 原始信息必须保留：界面要能显示「从哪个文件名推出来的」
-        let p = parse("Beyond - 冲开一切.flac");
-        assert_eq!(p.raw, "Beyond - 冲开一切.flac");
+        let p = parse("Echowave - 划破长夜.flac");
+        assert_eq!(p.raw, "Echowave - 划破长夜.flac");
     }
 
     #[test]

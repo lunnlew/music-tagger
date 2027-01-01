@@ -339,7 +339,7 @@ mod tests_landing {
         ] {
             assert!(ignored_name(n), "{n} 应被忽略");
         }
-        for n in ["a.flac", "Beyond - 冲开一切.mp3", "cover.jpg"] {
+        for n in ["a.flac", "Echowave - 划破长夜.mp3", "cover.jpg"] {
             assert!(!ignored_name(n), "{n} 不该被忽略");
         }
     }

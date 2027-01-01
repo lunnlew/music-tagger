@@ -799,12 +799,12 @@ mod tests {
                     FieldChange {
                         field: Field::Title,
                         from: None,
-                        to: Some("晴天".into()),
+                        to: Some("晚风".into()),
                     },
                     FieldChange {
                         field: Field::Artist,
                         from: None,
-                        to: Some("周杰伦".into()),
+                        to: Some("陆云舟".into()),
                     },
                 ],
             },
@@ -817,8 +817,8 @@ mod tests {
         );
 
         let r = crate::read::read_file(&path).unwrap();
-        assert_eq!(r.tags.title.as_deref(), Some("晴天"));
-        assert_eq!(r.tags.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(r.tags.title.as_deref(), Some("晚风"));
+        assert_eq!(r.tags.artist.as_deref(), Some("陆云舟"));
 
         // 再写同样内容 → Noop（不触盘）
         let out2 = write_tags(&path, &p, WriteOptions::default()).unwrap();
@@ -831,7 +831,7 @@ mod tests {
         assert_eq!(r3.tags.title, None);
         assert_eq!(
             r3.tags.artist.as_deref(),
-            Some("周杰伦"),
+            Some("陆云舟"),
             "其它字段不受影响"
         );
 
@@ -867,7 +867,7 @@ mod tests {
                 changes: vec![FieldChange {
                     field: Field::Title,
                     from: None,
-                    to: Some("晴天".into()),
+                    to: Some("晚风".into()),
                 }],
             },
             ConfirmSource::User,

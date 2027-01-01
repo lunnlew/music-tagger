@@ -692,8 +692,8 @@ mod tests {
     fn tags(title: &str) -> TagSet {
         TagSet {
             title: Some(title.into()),
-            artist: Some("周杰伦".into()),
-            album: Some("叶惠美".into()),
+            artist: Some("陆云舟".into()),
+            album: Some("晨雾岭".into()),
             track_no: Some(3),
             ..Default::default()
         }
@@ -759,7 +759,7 @@ mod tests {
         let (p, conn) = fixture("search");
         let t = track(&conn);
         let c = create_commit(&conn, None, "user", None).unwrap();
-        save_version(&conn, t, c, &tags("晴天")).unwrap();
+        save_version(&conn, t, c, &tags("晚风")).unwrap();
         let (norm, py): (Option<String>, Option<String>) = conn
             .query_row(
                 "SELECT title_norm, title_py FROM track WHERE id=?1",
@@ -767,8 +767,8 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!(norm.as_deref(), Some("晴天"));
-        assert_eq!(py.as_deref(), Some("qtqingtian"));
+        assert_eq!(norm.as_deref(), Some("晚风"));
+        assert_eq!(py.as_deref(), Some("wfwanfeng"));
         // 原文仍在 tag
         let title: Option<String> = conn
             .query_row(
@@ -777,7 +777,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(title.as_deref(), Some("晴天"));
+        assert_eq!(title.as_deref(), Some("晚风"));
         drop(conn);
         let _ = std::fs::remove_file(p);
     }
@@ -881,7 +881,7 @@ mod tests {
         let mk = |title: &str, artist: Option<&str>| TagSet {
             title: Some(title.into()),
             artist: artist.map(str::to_string),
-            album: Some("叶惠美".into()), // 始终不变
+            album: Some("晨雾岭".into()), // 始终不变
             ..Default::default()
         };
 
@@ -894,7 +894,7 @@ mod tests {
         let v2 = history(&conn, t, 10).unwrap()[0].version_id;
 
         let c3 = create_commit(&conn, None, "policy:2", None).unwrap();
-        save_version(&conn, t, c3, &mk("B", Some("周杰伦"))).unwrap();
+        save_version(&conn, t, c3, &mk("B", Some("陆云舟"))).unwrap();
         let v3 = history(&conn, t, 10).unwrap()[0].version_id;
 
         let b: std::collections::BTreeMap<String, i64> =
@@ -999,12 +999,12 @@ mod tests {
         let t = track(&conn);
         conn.execute(
             "INSERT INTO tag (track_id, title, artist, year, bpm, pending_write)
-             VALUES (?1, '晴天', '周杰伦', 2003, 96, 1)",
+             VALUES (?1, '晚风', '陆云舟', 2003, 96, 1)",
             params![t.get()],
         )
         .unwrap();
         let got = current_tags_from_tag_row(&conn, t).unwrap().unwrap();
-        assert_eq!(got.title.as_deref(), Some("晴天"));
+        assert_eq!(got.title.as_deref(), Some("晚风"));
         assert_eq!(got.year, Some(2003));
         assert_eq!(got.bpm, Some(96));
         // 置待写盘不影响读值

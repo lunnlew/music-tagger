@@ -10,7 +10,7 @@
 //! - 每条结果含 `songname / songmid / singer[].name / albumname / albummid /
 //!   interval（秒）/ pubtime（发行年）`，正好够补标题、艺术家、专辑、年份、
 //!   时长与"站内 id"（写进 external_ids 便于日后回查）；
-//! - 检索是模糊的：`周杰伦 稻香` 首条可能是翻唱（如"稻香(治愈版)"），
+//! - 检索是模糊的：`陆云舟 麦浪` 首条可能是翻唱（如"麦浪(治愈版)"），
 //!   调用方必须按标题/艺术家/时长相似度打分，不能取第一条。
 
 use std::time::Duration;
@@ -301,11 +301,11 @@ mod tests {
       "data": {
         "song": {
           "list": [
-            {"songname": "稻香", "songmid": "003aAYrm3GE0Ac", "albumname": "魔杰座",
+            {"songname": "麦浪", "songmid": "003aAYrm3GE0Ac", "albumname": "幻月阁",
              "albummid": "002a1b3K3PU4v6", "interval": 223, "pubtime": 2008,
-             "singer": [{"name": "周杰伦"}]},
-            {"songname": "稻香(治愈版)", "songmid": "004Xyz", "albumname": "终究意难平",
-             "interval": 200, "pubtime": 2023, "singer": [{"name": "周杰伦."}, {"name": "街道办GDC"}]}
+             "singer": [{"name": "陆云舟"}]},
+            {"songname": "麦浪(治愈版)", "songmid": "004Xyz", "albumname": "夜风微凉",
+             "interval": 200, "pubtime": 2023, "singer": [{"name": "陆云舟."}, {"name": "西街坊GDC"}]}
           ]
         }
       }
@@ -334,9 +334,9 @@ mod tests {
     fn parses_songs_with_year_and_artist() {
         let hits = parse_search(SAMPLE.as_bytes()).unwrap();
         assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].title, "稻香");
-        assert_eq!(hits[0].artists, vec!["周杰伦".to_string()]);
-        assert_eq!(hits[0].album.as_deref(), Some("魔杰座"));
+        assert_eq!(hits[0].title, "麦浪");
+        assert_eq!(hits[0].artists, vec!["陆云舟".to_string()]);
+        assert_eq!(hits[0].album.as_deref(), Some("幻月阁"));
         assert_eq!(hits[0].year, Some(2008));
         assert_eq!(hits[0].duration_sec, Some(223));
         assert_eq!(hits[0].song_mid.as_deref(), Some("003aAYrm3GE0Ac"));
@@ -363,11 +363,11 @@ mod tests {
 
     #[test]
     fn maps_clean_hit_to_tag_fields() {
-        let h = hit("稻香", &["周杰伦"], Some("魔杰座"), Some(2008));
+        let h = hit("麦浪", &["陆云舟"], Some("幻月阁"), Some(2008));
         let f = hit_to_fields(&h);
-        assert!(f.contains(&("title".to_string(), "稻香".to_string())));
-        assert!(f.contains(&("artist".to_string(), "周杰伦".to_string())));
-        assert!(f.contains(&("album".to_string(), "魔杰座".to_string())));
+        assert!(f.contains(&("title".to_string(), "麦浪".to_string())));
+        assert!(f.contains(&("artist".to_string(), "陆云舟".to_string())));
+        assert!(f.contains(&("album".to_string(), "幻月阁".to_string())));
         assert!(f.contains(&("year".to_string(), "2008".to_string())));
         assert_eq!(f.len(), 4);
     }
@@ -389,28 +389,28 @@ mod tests {
 
     #[test]
     fn pick_best_skips_cover_versions() {
-        // 实测：搜「周杰伦 稻香」首条常是翻唱「稻香(治愈版)」
+        // 实测：搜「陆云舟 麦浪」首条常是翻唱「麦浪(治愈版)」
         let hits = vec![
             TrackHit {
                 song_mid: None,
-                title: "稻香(治愈版)".into(),
-                artists: vec!["周杰伦.".into(), "街道办GDC".into()],
-                album: Some("终究意难平".into()),
+                title: "麦浪(治愈版)".into(),
+                artists: vec!["陆云舟.".into(), "西街坊GDC".into()],
+                album: Some("夜风微凉".into()),
                 album_mid: None,
                 year: Some(2023),
                 duration_sec: Some(200),
             },
             TrackHit {
                 song_mid: None,
-                title: "稻香".into(),
-                artists: vec!["周杰伦".into()],
-                album: Some("魔杰座".into()),
+                title: "麦浪".into(),
+                artists: vec!["陆云舟".into()],
+                album: Some("幻月阁".into()),
                 album_mid: None,
                 year: Some(2008),
                 duration_sec: Some(223),
             },
         ];
-        let (idx, score) = pick_best("稻香", Some("周杰伦"), Some(223), &hits).expect("应命中");
+        let (idx, score) = pick_best("麦浪", Some("陆云舟"), Some(223), &hits).expect("应命中");
         assert_eq!(idx, 1, "应选原版而不是翻唱");
         assert!(score > 0.9, "原版分数应很高，实际 {score}");
     }
@@ -426,22 +426,22 @@ mod tests {
             year: None,
             duration_sec: Some(180),
         }];
-        assert!(pick_best("稻香", Some("周杰伦"), Some(223), &hits).is_none());
+        assert!(pick_best("麦浪", Some("陆云舟"), Some(223), &hits).is_none());
     }
 
     #[test]
     fn pick_best_prefers_duration_match_when_titles_tie() {
         let mk = |dur: u32, year: i32| TrackHit {
             song_mid: None,
-            title: "光辉岁月".into(),
-            artists: vec!["Beyond".into()],
-            album: Some("命运派对".into()),
+            title: "星辉长夜".into(),
+            artists: vec!["Echowave".into()],
+            album: Some("时光列车".into()),
             album_mid: None,
             year: Some(year),
             duration_sec: Some(dur),
         };
         let hits = vec![mk(200, 2010), mk(300, 1990)];
-        let (idx, _) = pick_best("光辉岁月", Some("Beyond"), Some(302), &hits).unwrap();
+        let (idx, _) = pick_best("星辉长夜", Some("Echowave"), Some(302), &hits).unwrap();
         assert_eq!(idx, 1, "时长接近的那条应胜出");
     }
 
@@ -459,7 +459,7 @@ mod tests {
         // 标题完全一致但艺术家毫不相干：不能只凭标题就认定命中
         let hits = vec![TrackHit {
             song_mid: None,
-            title: "波爷".into(),
+            title: "饼爷".into(),
             artists: vec!["完全不同的歌手".into()],
             album: None,
             album_mid: None,
@@ -467,7 +467,7 @@ mod tests {
             duration_sec: Some(223),
         }];
         assert!(
-            pick_best("波爷", Some("周杰伦"), Some(223), &hits).is_none(),
+            pick_best("饼爷", Some("陆云舟"), Some(223), &hits).is_none(),
             "艺术家不匹配应淘汰"
         );
     }
@@ -477,14 +477,14 @@ mod tests {
         // QQ 常把合唱写成 "甲;乙;丙"，拆开后只要有一个对上就算匹配
         let hits = vec![TrackHit {
             song_mid: None,
-            title: "波爷".into(),
-            artists: vec!["周杰伦;曾志伟;麦烝玮(MAI MAI)".into()],
-            album: Some("天台".into()),
+            title: "饼爷".into(),
+            artists: vec!["陆云舟;顾大勇;许嘉明(XU JIAMING)".into()],
+            album: Some("旧巷".into()),
             album_mid: None,
             year: Some(2013),
             duration_sec: Some(223),
         }];
-        let (idx, score) = pick_best("波爷", Some("周杰伦"), Some(223), &hits).expect("应命中");
+        let (idx, score) = pick_best("饼爷", Some("陆云舟"), Some(223), &hits).expect("应命中");
         assert_eq!(idx, 0);
         assert!(score > 0.9, "分数 {score}");
     }

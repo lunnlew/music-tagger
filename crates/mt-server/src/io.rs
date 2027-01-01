@@ -732,7 +732,7 @@ mod tests {
         assert_eq!(csv_esc("+1"), "'+1");
         assert_eq!(csv_esc("-cmd"), "'-cmd");
         assert_eq!(csv_esc("@cmd"), "'@cmd");
-        assert_eq!(csv_esc("晴天"), "晴天");
+        assert_eq!(csv_esc("晚风"), "晚风");
     }
 
     #[test]
@@ -808,7 +808,7 @@ mod tests {
                               bpm, disc_total, track_total, release_date, comment, catalog_no,
                               barcode, script, media, initial_key, release_country,
                               genres_json, external_ids_json)
-             VALUES (1,'晴天','周杰伦','周杰伦','徐若瑄','杰威尔','zh',120,1,12,'2003-07-31',
+             VALUES (1,'晚风','陆云舟','陆云舟','沈听澜','星澜唱片','zh',120,1,12,'2003-07-31',
                      '备注c','CAT-1','4601234567890','Latn','CD','C#m','TW',
                      '[\"pop\"]','{\"mbid\":\"abc\"}')",
             [],
@@ -832,10 +832,10 @@ mod tests {
             .unwrap();
         // 新列：值来自库里，不是空串占位。17 列逐列钉住 —— 只钉几列时，
         // 「列位写串了」（如 comment 取成 label）仍会全绿（#898 验证会话反例 1）。
-        assert_eq!(row["composer"], "周杰伦", "{row}");
-        assert_eq!(row["lyricist"], "徐若瑄", "{row}");
+        assert_eq!(row["composer"], "陆云舟", "{row}");
+        assert_eq!(row["lyricist"], "沈听澜", "{row}");
         assert_eq!(row["comment"], "备注c", "{row}");
-        assert_eq!(row["label"], "杰威尔", "{row}");
+        assert_eq!(row["label"], "星澜唱片", "{row}");
         assert_eq!(row["catalog_no"], "CAT-1", "{row}");
         assert_eq!(row["barcode"], "4601234567890", "{row}");
         assert_eq!(row["language"], "zh", "{row}");
@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(row["genres_json"], "[\"pop\"]", "{row}");
         assert_eq!(row["external_ids_json"], "{\"mbid\":\"abc\"}", "{row}");
         // 老列不变：键名与口径（duration_ms = 秒 × 1000）都不动
-        assert_eq!(row["title"], "晴天", "{row}");
+        assert_eq!(row["title"], "晚风", "{row}");
         assert_eq!(row["duration_ms"], "245000", "{row}");
 
         // 「空值给空串」也钉住：无 tag 行 ⇒ 17 个新键全为 ""，不是 "0" / null
@@ -903,7 +903,7 @@ mod tests {
         )
         .unwrap();
         let req = CsvImportReq {
-            content: "\u{feff}path,name,artist\r\na.flac,以父之名,周杰伦\r\nb.flac,晴天,周杰伦"
+            content: "\u{feff}path,name,artist\r\na.flac,长夜将明,陆云舟\r\nb.flac,晚风,陆云舟"
                 .to_string(),
             column_map: [
                 ("path".to_string(), "path".to_string()),
@@ -946,7 +946,7 @@ mod tests {
         )
         .unwrap();
         let req = CsvImportReq {
-            content: "path,name\r\na.flac,以父之名\r\nb.flac,晴天\r\nc.flac,稻香".to_string(),
+            content: "path,name\r\na.flac,长夜将明\r\nb.flac,晚风\r\nc.flac,麦浪".to_string(),
             column_map: [
                 ("path".to_string(), "path".to_string()),
                 ("name".to_string(), "title".to_string()),
@@ -996,7 +996,7 @@ mod tests {
         )
         .unwrap();
         let req = CsvImportReq {
-            content: "path,name\r\nmusic/a.flac,以父之名\r\nother/b.flac,晴天".to_string(),
+            content: "path,name\r\nmusic/a.flac,长夜将明\r\nother/b.flac,晚风".to_string(),
             column_map: [
                 ("path".to_string(), "path".to_string()),
                 ("name".to_string(), "title".to_string()),

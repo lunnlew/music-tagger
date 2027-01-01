@@ -88,7 +88,7 @@ impl Effect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockScope {
     Library,
-    /// 目录：target_key = 相对库根的目录路径（如 `周杰伦/叶惠美`）
+    /// 目录：target_key = 相对库根的目录路径（如 `陆云舟/晨雾岭`）
     Dir,
     /// 专辑：target_key = album_key（album_artist + album 的稳定归一化）
     Album,
@@ -134,7 +134,7 @@ impl LockScope {
     }
 }
 
-/// 目录级锁的 `target_key`：相对库根的**目录**路径（如 `周杰伦/叶惠美`）。
+/// 目录级锁的 `target_key`：相对库根的**目录**路径（如 `陆云舟/晨雾岭`）。
 ///
 /// 归一走 `path_key` 的同一套规则（`mt_scan::normalize_key`：反斜杠→斜杠、
 /// 压连续分隔符、转小写），只多去掉开头的 `./` 与首尾斜杠。
@@ -361,7 +361,7 @@ pub fn purge_expired_if_any(conn: &Connection) -> rusqlite::Result<usize> {
 ///
 /// 两条判定规则：
 /// - **过期锁不算数**：TTL 到期即自动解除（§20.1）。`expires_at` 是毫秒。
-/// - **目录锁按前缀命中**：锁住 `周杰伦` 同样管到 `周杰伦/叶惠美/01 晴天.flac`
+/// - **目录锁按前缀命中**：锁住 `陆云舟` 同样管到 `陆云舟/晨雾岭/01 晚风.flac`
 ///   （§20.1 继承链）。目录锁在 Rust 侧按归一后的祖先目录比对，
 ///   按路径段对齐，「合集/20」不会命中「合集/2020」。
 pub fn effective_locks(
@@ -747,15 +747,15 @@ mod tests {
     #[test]
     fn five_scopes_are_collected_along_inheritance_chain() {
         let (conn, dir) = db("five-scopes");
-        track(&conn, 7, "周杰伦/叶惠美/01 晴天.flac", "周杰伦", "叶惠美");
+        track(&conn, 7, "陆云舟/晨雾岭/01 晚风.flac", "陆云舟", "晨雾岭");
         lock(&conn, "business", "readonly", "library", "7");
-        lock(&conn, "business", "nomove", "dir", "周杰伦/叶惠美");
+        lock(&conn, "business", "nomove", "dir", "陆云舟/晨雾岭");
         lock(
             &conn,
             "business",
             "nooverwrite",
             "album",
-            &album_key(Some("周杰伦"), Some("叶惠美")),
+            &album_key(Some("陆云舟"), Some("晨雾岭")),
         );
         lock(&conn, "business", "readonly", "track", "1");
         lock(
@@ -865,7 +865,7 @@ mod tests {
     #[test]
     fn expired_lock_does_not_block_writes() {
         let (conn, dir) = db("ttl-expired");
-        track(&conn, 7, "周杰伦/叶惠美/01 晴天.flac", "周杰伦", "叶惠美");
+        track(&conn, 7, "陆云舟/晨雾岭/01 晚风.flac", "陆云舟", "晨雾岭");
         acquire(
             &conn,
             LockKind::SelfProtect,
@@ -968,14 +968,14 @@ mod tests {
     #[test]
     fn dir_lock_covers_subdirectories() {
         let (conn, dir) = db("dir-prefix");
-        track(&conn, 7, "周杰伦/叶惠美/01 晴天.flac", "周杰伦", "叶惠美");
-        lock(&conn, "business", "readonly", "dir", "周杰伦");
+        track(&conn, 7, "陆云舟/晨雾岭/01 晚风.flac", "陆云舟", "晨雾岭");
+        lock(&conn, "business", "readonly", "dir", "陆云舟");
         let got = effective_locks(&conn, 1, 7).unwrap();
         assert_eq!(got.len(), 1, "锁住父目录应命中子目录里的曲目");
         assert_eq!(got[0].scope, "dir");
         // 锁到曲目所在目录本身同样命中
         conn.execute("DELETE FROM lock", []).unwrap();
-        lock(&conn, "business", "readonly", "dir", "周杰伦/叶惠美");
+        lock(&conn, "business", "readonly", "dir", "陆云舟/晨雾岭");
         assert_eq!(
             effective_locks(&conn, 1, 7).unwrap().len(),
             1,
@@ -1004,8 +1004,8 @@ mod tests {
     #[test]
     fn dir_lock_matching_uses_path_key_normalization() {
         let (conn, dir) = db("dir-case");
-        track(&conn, 7, "BEYOND/张三/01.flac", "", "");
-        lock(&conn, "business", "readonly", "dir", "beyond");
+        track(&conn, 7, "ECHOWAVE/张三/01.flac", "", "");
+        lock(&conn, "business", "readonly", "dir", "echowave");
         assert_eq!(
             effective_locks(&conn, 1, 7).unwrap().len(),
             1,
@@ -1013,7 +1013,7 @@ mod tests {
         );
         assert_eq!(dir_key("A//B\\C/"), "a/b/c");
         assert_eq!(dir_key("./A/B"), "a/b");
-        assert_eq!(dir_key("周杰伦/叶惠美"), "周杰伦/叶惠美");
+        assert_eq!(dir_key("陆云舟/晨雾岭"), "陆云舟/晨雾岭");
         let _ = std::fs::remove_dir_all(dir);
     }
 

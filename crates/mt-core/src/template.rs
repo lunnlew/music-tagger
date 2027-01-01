@@ -251,9 +251,9 @@ mod tests {
 
     fn tags() -> TagSet {
         TagSet {
-            artist: Some("周杰伦".into()),
-            album: Some("叶惠美".into()),
-            title: Some("晴天".into()),
+            artist: Some("陆云舟".into()),
+            album: Some("晨雾岭".into()),
+            title: Some("晚风".into()),
             track_no: Some(3),
             year: Some(2003),
             ..Default::default()
@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn basic_render() {
         let t = Template::parse("{artist}/{album}/{track:02} - {title}").unwrap();
-        assert_eq!(t.render(&tags(), None), "周杰伦/叶惠美/03 - 晴天");
+        assert_eq!(t.render(&tags(), None), "陆云舟/晨雾岭/03 - 晚风");
     }
 
     #[test]
@@ -271,8 +271,8 @@ mod tests {
         let t = Template::parse("{album}[ ({year})]/{track:02} {title}").unwrap();
         let mut no_year = tags();
         no_year.year = None;
-        assert_eq!(t.render(&tags(), None), "叶惠美 (2003)/03 晴天");
-        assert_eq!(t.render(&no_year, None), "叶惠美/03 晴天");
+        assert_eq!(t.render(&tags(), None), "晨雾岭 (2003)/03 晚风");
+        assert_eq!(t.render(&no_year, None), "晨雾岭/03 晚风");
     }
 
     #[test]
@@ -280,7 +280,7 @@ mod tests {
         let t = Template::parse("{album}[ / {genre}]").unwrap();
         let mut no_genre = tags();
         no_genre.genre = None;
-        assert_eq!(t.render(&no_genre, None), "叶惠美");
+        assert_eq!(t.render(&no_genre, None), "晨雾岭");
     }
 
     #[test]
@@ -288,7 +288,7 @@ mod tests {
         let t = Template::parse("{artist}/{title}").unwrap();
         let mut bad = tags();
         bad.title = Some("A/B:C*?".into());
-        assert_eq!(t.render_path(&bad, None), "周杰伦/A_B_C__");
+        assert_eq!(t.render_path(&bad, None), "陆云舟/A_B_C__");
     }
 
     #[test]

@@ -436,8 +436,8 @@ mod tests {
             track_id: id,
             meta: TrackMeta {
                 title: Some(title.into()),
-                artist: Some("周杰伦".into()),
-                album: Some("叶惠美".into()),
+                artist: Some("陆云舟".into()),
+                album: Some("晨雾岭".into()),
                 duration_sec: dur,
                 track_no: Some(no),
                 year: Some(2003),
@@ -484,16 +484,16 @@ mod tests {
     #[test]
     fn aligned_order_reports_no_divergence() {
         let local = vec![
-            track(1, 1, "以父之名", 342),
-            track(2, 2, "懦夫", 231),
-            track(3, 3, "晴天", 269),
-            track(4, 4, "三年二班", 284),
+            track(1, 1, "长夜将明", 342),
+            track(2, 2, "旅人", 231),
+            track(3, 3, "晚风", 269),
+            track(4, 4, "五年三班", 284),
         ];
         let r = compare(
-            "叶惠美",
-            "周杰伦",
+            "晨雾岭",
+            "陆云舟",
             &local,
-            &tracks(&["以父之名", "懦夫", "晴天", "三年二班"]),
+            &tracks(&["长夜将明", "旅人", "晚风", "五年三班"]),
         )
         .expect("有专辑结构且有源曲目表必须产出报告");
         assert_eq!(r.tracks, 4);
@@ -508,15 +508,15 @@ mod tests {
     #[test]
     fn shifted_track_numbers_are_counted_as_moved() {
         let local = vec![
-            track(1, 1, "以父之名", 342),
-            track(2, 2, "懦夫", 231),
-            track(3, 3, "晴天", 269),
+            track(1, 1, "长夜将明", 342),
+            track(2, 2, "旅人", 231),
+            track(3, 3, "晚风", 269),
         ];
         let r = compare(
-            "叶惠美",
-            "周杰伦",
+            "晨雾岭",
+            "陆云舟",
             &local,
-            &tracks(&["懦夫", "晴天", "以父之名"]),
+            &tracks(&["旅人", "晚风", "长夜将明"]),
         )
         .expect("应当产出报告");
         assert_eq!(r.paired, 3);
@@ -530,17 +530,17 @@ mod tests {
         assert_eq!(
             r.samples[0].aligned_track_no,
             Some(3),
-            "「以父之名」在源里排第 3"
+            "「长夜将明」在源里排第 3"
         );
     }
 
     /// 缺轨：源曲目表比本地少一首 ⇒ 那首记为 unmatched（缺轨）。
     #[test]
     fn missing_source_track_is_unmatched() {
-        let local = vec![track(1, 1, "晴天", 269), track(2, 2, "东风破", 320)];
-        let r = compare("叶惠美", "周杰伦", &local, &tracks(&["晴天"])).expect("应当产出报告");
+        let local = vec![track(1, 1, "晚风", 269), track(2, 2, "西窗烛", 320)];
+        let r = compare("晨雾岭", "陆云舟", &local, &tracks(&["晚风"])).expect("应当产出报告");
         assert_eq!(r.paired, 1);
-        assert_eq!(r.unmatched, 1, "「东风破」源里没有");
+        assert_eq!(r.unmatched, 1, "「西窗烛」源里没有");
         assert_eq!(r.changed, 1);
         assert_eq!(r.samples[0].track_id, 2);
         assert_eq!(r.samples[0].aligned_track_no, None);
@@ -551,16 +551,16 @@ mod tests {
     #[test]
     fn extra_local_file_is_isolated() {
         let local = vec![
-            track(1, 1, "以父之名", 342),
-            track(2, 2, "懦夫", 231),
-            track(3, 3, "晴天", 269),
+            track(1, 1, "长夜将明", 342),
+            track(2, 2, "旅人", 231),
+            track(3, 3, "晚风", 269),
             track(9, 9, "附赠访谈", 60),
         ];
         let r = compare(
-            "叶惠美",
-            "周杰伦",
+            "晨雾岭",
+            "陆云舟",
             &local,
-            &tracks(&["以父之名", "懦夫", "晴天"]),
+            &tracks(&["长夜将明", "旅人", "晚风"]),
         )
         .expect("应当产出报告");
         assert_eq!(r.paired, 3, "三首正片照常配上");
@@ -573,28 +573,28 @@ mod tests {
     /// 平铺库：没有轨号 / 只有一首 ⇒ 一律不出报告（逐曲路径完全不变）。
     #[test]
     fn flat_library_produces_no_report() {
-        let mut no_track_no = vec![track(1, 1, "晴天", 269), track(2, 2, "东风破", 320)];
+        let mut no_track_no = vec![track(1, 1, "晚风", 269), track(2, 2, "西窗烛", 320)];
         for t in &mut no_track_no {
             t.meta.track_no = None;
         }
-        assert!(compare("叶惠美", "周杰伦", &no_track_no, &tracks(&["晴天"])).is_none());
+        assert!(compare("晨雾岭", "陆云舟", &no_track_no, &tracks(&["晚风"])).is_none());
 
-        let single = vec![track(1, 1, "晴天", 269)];
-        assert!(compare("叶惠美", "周杰伦", &single, &tracks(&["晴天"])).is_none());
+        let single = vec![track(1, 1, "晚风", 269)];
+        assert!(compare("晨雾岭", "陆云舟", &single, &tracks(&["晚风"])).is_none());
 
         // 没有专辑名（平铺库的另一形态）
-        let mut no_album = vec![track(1, 1, "晴天", 269), track(2, 2, "东风破", 320)];
+        let mut no_album = vec![track(1, 1, "晚风", 269), track(2, 2, "西窗烛", 320)];
         for t in &mut no_album {
             t.meta.album = None;
         }
-        assert!(compare("", "", &no_album, &tracks(&["晴天"])).is_none());
+        assert!(compare("", "", &no_album, &tracks(&["晚风"])).is_none());
     }
 
     /// 源没给曲目表（Discogs 不可用）⇒ 不出报告，不凭空造分歧。
     #[test]
     fn no_source_tracklist_produces_no_report() {
-        let local = vec![track(1, 1, "晴天", 269), track(2, 2, "东风破", 320)];
-        assert!(compare("叶惠美", "周杰伦", &local, &[]).is_none());
+        let local = vec![track(1, 1, "晚风", 269), track(2, 2, "西窗烛", 320)];
+        assert!(compare("晨雾岭", "陆云舟", &local, &[]).is_none());
     }
 
     /// 分组：同一张专辑归一组（简繁/大小写归一），不同专辑各一组，
@@ -604,15 +604,15 @@ mod tests {
         let entry = |id: i64, no: u32, album: &str| Entry {
             track_id: id,
             album: album.into(),
-            album_artist: "周杰伦".into(),
+            album_artist: "陆云舟".into(),
             local: track(id, no, &format!("曲{id}"), 200),
             source_tracks: tracks(&["曲1", "曲2"]),
         };
         let entries = vec![
-            entry(1, 1, "叶惠美"),
-            entry(2, 2, "葉惠美"), // 简繁不同写法：归一到同一组
-            entry(3, 1, "七里香"),
-            entry(5, 2, "七里香"),
+            entry(1, 1, "晨雾岭"),
+            entry(2, 2, "晨霧嶺"), // 简繁不同写法：归一到同一组
+            entry(3, 1, "春街雨"),
+            entry(5, 2, "春街雨"),
             // 平铺库：没有专辑名
             Entry {
                 track_id: 4,
@@ -639,21 +639,21 @@ mod tests {
     /// #777 R1：分组键含 `album_artist` —— 同名但艺人不同的两张专辑必须各成一组。
     ///
     /// 变异（分组键只留 album、去掉 `album_artist`）下四首并成一组、`groups.len()==1`，
-    /// 报告里的艺人也挂错（费玉清那张被记成周杰伦）：本用例红。
+    /// 报告里的艺人也挂错（顾清和那张被记成陆云舟）：本用例红。
     #[test]
     fn compare_groups_keeps_same_album_with_distinct_artists_apart() {
         let entry = |id: i64, no: u32, artist: &str| Entry {
             track_id: id,
-            album: "叶惠美".into(),
+            album: "晨雾岭".into(),
             album_artist: artist.into(),
             local: track(id, no, &format!("曲{id}"), 200),
             source_tracks: tracks(&["曲1", "曲2"]),
         };
         let entries = vec![
-            entry(1, 1, "周杰伦"),
-            entry(2, 2, "周杰伦"),
-            entry(3, 1, "费玉清"),
-            entry(4, 2, "费玉清"),
+            entry(1, 1, "陆云舟"),
+            entry(2, 2, "陆云舟"),
+            entry(3, 1, "顾清和"),
+            entry(4, 2, "顾清和"),
         ];
         let groups = compare_groups(&entries);
         assert_eq!(
@@ -661,7 +661,7 @@ mod tests {
             2,
             "同名但艺人不同的两张专辑不得并成一组：{groups:?}"
         );
-        for (artist, ids) in [("周杰伦", vec![1, 2]), ("费玉清", vec![3, 4])] {
+        for (artist, ids) in [("陆云舟", vec![1, 2]), ("顾清和", vec![3, 4])] {
             let g = groups
                 .iter()
                 .find(|g| g.track_ids == ids)
@@ -697,11 +697,11 @@ mod tests {
     #[test]
     fn summary_counts_each_group_once_even_when_pasted_on_every_track() {
         let items = vec![
-            serde_json::json!({"track_id": 1, "album_shadow": shadow_payload("叶惠美", "周杰伦", 4, 3, 1)}),
-            serde_json::json!({"track_id": 2, "album_shadow": shadow_payload("叶惠美", "周杰伦", 4, 3, 1)}),
-            serde_json::json!({"track_id": 3, "album_shadow": shadow_payload("叶惠美", "周杰伦", 4, 3, 1)}),
+            serde_json::json!({"track_id": 1, "album_shadow": shadow_payload("晨雾岭", "陆云舟", 4, 3, 1)}),
+            serde_json::json!({"track_id": 2, "album_shadow": shadow_payload("晨雾岭", "陆云舟", 4, 3, 1)}),
+            serde_json::json!({"track_id": 3, "album_shadow": shadow_payload("晨雾岭", "陆云舟", 4, 3, 1)}),
             // 另一张专辑：2 首、1 条会变、0 未匹配
-            serde_json::json!({"track_id": 4, "album_shadow": shadow_payload("七里香", "周杰伦", 2, 1, 0)}),
+            serde_json::json!({"track_id": 4, "album_shadow": shadow_payload("春街雨", "陆云舟", 2, 1, 0)}),
             // 没有 album_shadow 的项（平铺库 / legacy 档）必须被忽略
             serde_json::json!({"track_id": 9, "proposals": []}),
         ];
@@ -718,8 +718,8 @@ mod tests {
     #[test]
     fn summary_keeps_same_album_with_distinct_artists_apart() {
         let items = vec![
-            serde_json::json!({"track_id": 1, "album_shadow": shadow_payload("叶惠美", "周杰伦", 3, 3, 0)}),
-            serde_json::json!({"track_id": 2, "album_shadow": shadow_payload("叶惠美", "费玉清", 2, 1, 1)}),
+            serde_json::json!({"track_id": 1, "album_shadow": shadow_payload("晨雾岭", "陆云舟", 3, 3, 0)}),
+            serde_json::json!({"track_id": 2, "album_shadow": shadow_payload("晨雾岭", "顾清和", 2, 1, 1)}),
         ];
         let s = summarize_payloads(&items).expect("两张专辑两个组");
         assert_eq!(s.groups, 2, "同名但艺人不同不得并成一组：{s:?}");
@@ -747,7 +747,7 @@ mod tests {
     fn summary_carries_the_offline_only_note() {
         let items = vec![serde_json::json!({
             "track_id": 1,
-            "album_shadow": shadow_payload("叶惠美", "周杰伦", 4, 3, 1),
+            "album_shadow": shadow_payload("晨雾岭", "陆云舟", 4, 3, 1),
         })];
         let s = summarize_payloads(&items).expect("有一组就必须有汇总");
         assert_eq!(
@@ -763,28 +763,28 @@ mod tests {
     /// 且同时钉住生产路径（`compare_groups` 不为该组产出报告）。
     #[test]
     fn partially_numbered_group_produces_no_report() {
-        let mut unnumbered = track(2, 2, "东风破", 320);
+        let mut unnumbered = track(2, 2, "西窗烛", 320);
         unnumbered.meta.track_no = None;
-        let local = vec![track(1, 1, "晴天", 269), unnumbered.clone()];
+        let local = vec![track(1, 1, "晚风", 269), unnumbered.clone()];
         assert!(
-            compare("叶惠美", "周杰伦", &local, &tracks(&["晴天", "东风破"])).is_none(),
+            compare("晨雾岭", "陆云舟", &local, &tracks(&["晚风", "西窗烛"])).is_none(),
             "组内有一首没轨号 ⇒ 整组不参与影子比对"
         );
 
         let entries = vec![
             Entry {
                 track_id: 1,
-                album: "叶惠美".into(),
-                album_artist: "周杰伦".into(),
-                local: track(1, 1, "晴天", 269),
-                source_tracks: tracks(&["晴天", "东风破"]),
+                album: "晨雾岭".into(),
+                album_artist: "陆云舟".into(),
+                local: track(1, 1, "晚风", 269),
+                source_tracks: tracks(&["晚风", "西窗烛"]),
             },
             Entry {
                 track_id: 2,
-                album: "叶惠美".into(),
-                album_artist: "周杰伦".into(),
+                album: "晨雾岭".into(),
+                album_artist: "陆云舟".into(),
                 local: unnumbered,
-                source_tracks: tracks(&["晴天", "东风破"]),
+                source_tracks: tracks(&["晚风", "西窗烛"]),
             },
         ];
         assert!(
@@ -801,8 +801,8 @@ mod tests {
     fn align_conclusions_maps_shifted_group_to_source_positions() {
         let entry = |id: i64, title: &str, no: u32| Entry {
             track_id: id,
-            album: "叶惠美".into(),
-            album_artist: "周杰伦".into(),
+            album: "晨雾岭".into(),
+            album_artist: "陆云舟".into(),
             local: track(id, no, title, 200),
             source_tracks: tracks(&["曲2", "曲3", "曲1"]),
         };
@@ -831,8 +831,8 @@ mod tests {
     fn align_conclusions_carries_the_aligned_row_source_fields() {
         let entry = |id: i64, title: &str, no: u32| Entry {
             track_id: id,
-            album: "叶惠美".into(),
-            album_artist: "周杰伦".into(),
+            album: "晨雾岭".into(),
+            album_artist: "陆云舟".into(),
             local: track(id, no, title, 200),
             // 源顺序反过来 ⇒ 两首各对到不同的一行，两行的源字段也不同。
             source_tracks: vec![
@@ -878,24 +878,24 @@ mod tests {
         let entries = vec![
             Entry {
                 track_id: 1,
-                album: "叶惠美".into(),
-                album_artist: "周杰伦".into(),
-                local: track(1, 1, "晴天", 269),
-                source_tracks: tracks(&["晴天"]),
+                album: "晨雾岭".into(),
+                album_artist: "陆云舟".into(),
+                local: track(1, 1, "晚风", 269),
+                source_tracks: tracks(&["晚风"]),
             },
             Entry {
                 track_id: 2,
-                album: "叶惠美".into(),
-                album_artist: "周杰伦".into(),
-                local: track(2, 2, "东风破", 320),
-                source_tracks: tracks(&["晴天"]),
+                album: "晨雾岭".into(),
+                album_artist: "陆云舟".into(),
+                local: track(2, 2, "西窗烛", 320),
+                source_tracks: tracks(&["晚风"]),
             },
         ];
         let map = align_conclusions(&entries);
         assert_eq!(
             map.pairs.get(&1).map(|a| a.source_track_no),
             Some(1),
-            "「晴天」对到源第 1 首"
+            "「晚风」对到源第 1 首"
         );
         assert!(
             map.considered.contains(&2),
@@ -908,8 +908,8 @@ mod tests {
 
         let flat = vec![Entry {
             track_id: 9,
-            album: "叶惠美".into(),
-            album_artist: "周杰伦".into(),
+            album: "晨雾岭".into(),
+            album_artist: "陆云舟".into(),
             local: LocalTrack {
                 track_id: 9,
                 meta: TrackMeta {

@@ -225,7 +225,7 @@ pub(crate) mod rate_guard {
     pub fn canary_blocked(conn: &rusqlite::Connection, src: &'static str) -> bool {
         pace(src);
         // 中文流行里覆盖最广的几首之一，正常时一定有结果
-        let empty = super::registry_search(conn, src, "周杰伦 稻香").map(|h| h.is_empty());
+        let empty = super::registry_search(conn, src, "陆云舟 麦浪").map(|h| h.is_empty());
         // 网络错误不算「被限流」，交给上层当失败处理
         matches!(empty, Ok(true))
     }
@@ -339,7 +339,7 @@ where
             },
         )
         .unwrap_or((None, None, None, None, None, String::new()));
-    // 库里没有歌手时的兜底线索：库根目录名往往就是歌手（`02.周杰伦 29张 wma…`）。
+    // 库里没有歌手时的兜底线索：库根目录名往往就是歌手（`02.陆云舟 29张 wma…`）。
     // 没有它，绝大多数曲目（文件名只有曲名）就无从校验候选歌手，翻唱版会混进来。
     let artist_hint: Option<String> = known_artist(conn, track_id);
 
@@ -415,7 +415,7 @@ where
 
     // 候选歌手与**已知歌手**矛盾时整条不采用。
     //
-    // 实测错配：周杰伦《乌克丽丽》命中 QQ 上的翻唱《阿头-乌克丽丽》（艺术家「小心绪」），
+    // 实测错配：陆云舟《风铃草》命中 QQ 上的翻唱《阿豆-风铃草》（艺术家「小满」），
     // 标题完全相同 → 仅看标题相似度会以 1.0 分当作正确匹配。
     // 只要曲目自己已经有歌手（来自标签或文件名/目录推断），就要求候选歌手与之
     // 在「简繁归一后」相符；不符则判无命中，交给人看。
@@ -425,7 +425,7 @@ where
     // 拆成多个 artists（`AIKA` + `Moon Jelly`）。旧代码拿 first()=`AIKA` 与
     // known=`AIKA_Moon Jelly` 做原始串包含，`loses_artist_info` 误判成「会抹掉
     // 合作歌手」，把本该命中的候选整条丢掉。用 join(" & ") 后归一串相等，
-    // 集合语义成立；真正从多人变单人（`周杰伦 袁咏琳` → `周杰伦`）仍会被挡。
+    // 集合语义成立；真正从多人变单人（`陆云舟 许知夏` → `陆云舟`）仍会被挡。
     let cand_artist_full = join_artists(&hit.artists);
     if let Some(known) = artist_hint
         .as_deref()
@@ -466,7 +466,7 @@ where
                 hit_album = %a, rel = %rel_path,
                 "fallback: 现场/合辑文件，不使用检索源的录音室专辑");
         } else if !album_needs_source(album.as_deref()) {
-            // 目录已经给了可信的专辑名（`魔天伦 3CD`、`叶惠美`）→ 以目录为准。
+            // 目录已经给了可信的专辑名（`远航 3CD`、`晨雾岭`）→ 以目录为准。
             // 源给的是「这首歌的录音室专辑」，两者不是一回事（实测 2 条错配）。
             tracing::info!(target: "mt_server::fallback", track_id, source = label,
                 hit_album = %a, current = ?album,
@@ -513,7 +513,7 @@ where
 }
 
 /// 把源返回的歌手列表拼成一个名字串：丢掉空白名、按首次出现去重（保留顺序）。
-/// 源偶尔返回 `["周杰伦", ""]` 或重复名，直接 `join(" & ")` 会把空名/重复名
+/// 源偶尔返回 `["陆云舟", ""]` 或重复名，直接 `join(" & ")` 会把空名/重复名
 /// 一起写进提案值和 meta 表。
 fn join_artists(artists: &[String]) -> String {
     let mut names: Vec<&str> = Vec::new();
@@ -572,8 +572,8 @@ pub(crate) fn known_artist(conn: &Connection, track_id: i64) -> Option<String> {
 
 /// 新歌手值是不是「现有歌手的一部分」——即这次改动会让信息**变少**。
 ///
-/// `周杰伦 袁咏琳` → `周杰伦`：合作者被抹掉，不该作为建议；
-/// 反向（`周杰伦` → `周杰伦 袁咏琳`）是补全，允许。
+/// `陆云舟 许知夏` → `陆云舟`：合作者被抹掉，不该作为建议；
+/// 反向（`陆云舟` → `陆云舟 许知夏`）是补全，允许。
 pub(crate) fn loses_artist_info(current: &str, new: &str) -> bool {
     let cur = mt_core::search::normalized(current.trim());
     let nw = mt_core::search::normalized(new.trim());
@@ -623,8 +623,8 @@ pub(crate) fn same_artist(a: &str, b: &str) -> bool {
 /// 这份文件是不是「现场 / 合辑 / 演唱会」这类。
 ///
 /// 这类文件的专辑是**这台演出/这张合辑**，而检索源给的是「这首歌的录音室专辑」。
-/// 实测：434 首的库里 36 条专辑建议 36 条全错（《我很忙》《十二新作》写进了
-/// 魔天伦演唱会目录）——写进去会把专辑分组搞乱。
+/// 实测：434 首的库里 36 条专辑建议 36 条全错（《有点闲》《四季新作》写进了
+/// 远航演唱会目录）——写进去会把专辑分组搞乱。
 pub(crate) fn looks_live_or_compilation(rel_path: &str, title: &str) -> bool {
     const MARKERS: &[&str] = &[
         "live",
@@ -645,7 +645,7 @@ pub(crate) fn is_script_only(from: Option<&str>, to: &str) -> bool {
         Some(f) => {
             let a = mt_core::search::normalized(f.trim());
             let b = mt_core::search::normalized(to.trim());
-            // 只有真正的简繁差异才算：`Beyond`→`BEYOND` 只是大小写，
+            // 只有真正的简繁差异才算：`Echowave`→`ECHOWAVE` 只是大小写，
             // 标成 script_only 会让界面默认跳过它，等于丢了一次修正。
             !a.is_empty()
                 && a == b
@@ -707,11 +707,11 @@ mod tests {
             // 与本地 1992 有差异 → 有提案 → Hit；此时 meta 的时长必须是 0。
             (None, Some(2008), 0, Some(2008), true),
         ] {
-            let conn = db_with("稻香", "周杰伦"); // 本地时长 223，本地年份 1992
+            let conn = db_with("麦浪", "陆云舟"); // 本地时长 223，本地年份 1992
             let f = maybe_with(&conn, 1, "qq", |_q, _n| {
                 Ok(vec![Cand {
-                    title: "稻香".into(),
-                    artists: vec!["周杰伦".into()],
+                    title: "麦浪".into(),
+                    artists: vec!["陆云舟".into()],
                     album: None,
                     year: cand_year,
                     duration_sec: cand_duration,
@@ -766,14 +766,14 @@ mod tests {
                 why: "下划线写法的合作歌手，候选集合相等",
             },
             Case {
-                known: "周杰伦 袁咏琳",
-                cand: &["周杰伦"],
+                known: "陆云舟 许知夏",
+                cand: &["陆云舟"],
                 expect_hit: false,
                 why: "真的从多人变单人，仍要拒绝",
             },
             Case {
-                known: "周杰伦",
-                cand: &["小心绪"],
+                known: "陆云舟",
+                cand: &["小满"],
                 expect_hit: false,
                 why: "翻唱错配，仍要拒绝",
             },
@@ -816,7 +816,7 @@ mod tests {
         }
     }
 
-    /// F-66-3：现有 `周杰伦`/`小心绪` 反例在 `a_sim < 0.35` 处就被召回过滤，
+    /// F-66-3：现有 `陆云舟`/`小满` 反例在 `a_sim < 0.35` 处就被召回过滤，
     /// 削弱歌手守卫也不会让测试变红。这里把四个已知歌手中的一个替换掉：
     /// 集合相似度 0.6 足以通过召回，却仍不满足 `same_artist` 的 0.7 门槛。
     #[test]
@@ -827,12 +827,12 @@ mod tests {
         use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
         const TITLE: &str = "同一首歌";
-        const KNOWN: &str = "周杰伦 & 袁咏琳 & 林俊杰 & 蔡依林";
+        const KNOWN: &str = "陆云舟 & 许知夏 & 沈听澜 & 叶知秋";
         let candidate_artists = vec![
-            "周杰伦".to_string(),
-            "袁咏琳".to_string(),
-            "林俊杰".to_string(),
-            "五月天".to_string(),
+            "陆云舟".to_string(),
+            "许知夏".to_string(),
+            "沈听澜".to_string(),
+            "极光乐队".to_string(),
         ];
         let cand_full = join_artists(&candidate_artists);
         let make_hits = || {
@@ -952,11 +952,14 @@ mod tests {
         );
         let guard = guard_events[0];
         assert!(
-            guard.known.as_deref().is_some_and(|v| v.contains("蔡依林")),
+            guard.known.as_deref().is_some_and(|v| v.contains("叶知秋")),
             "拒绝日志应记录完整已知歌手集合：{guard:?}"
         );
         assert!(
-            guard.cand.as_deref().is_some_and(|v| v.contains("五月天")),
+            guard
+                .cand
+                .as_deref()
+                .is_some_and(|v| v.contains("极光乐队")),
             "拒绝日志应记录完整候选歌手集合：{guard:?}"
         );
     }
@@ -964,19 +967,19 @@ mod tests {
     /// F-59-3：源返回空名/重名时，提案值和 meta 表都不能带垃圾。
     #[test]
     fn join_artists_drops_blank_names_and_deduplicates() {
-        assert_eq!(join_artists(&["周杰伦".into(), "".into()]), "周杰伦");
+        assert_eq!(join_artists(&["陆云舟".into(), "".into()]), "陆云舟");
         assert_eq!(
-            join_artists(&[" ".into(), "周杰伦".into(), "\t".into()]),
-            "周杰伦"
+            join_artists(&[" ".into(), "陆云舟".into(), "\t".into()]),
+            "陆云舟"
         );
         assert_eq!(
             join_artists(&[
-                "周杰伦".into(),
-                "周杰伦".into(),
-                "袁咏琳".into(),
-                "周杰伦".into()
+                "陆云舟".into(),
+                "陆云舟".into(),
+                "许知夏".into(),
+                "陆云舟".into()
             ]),
-            "周杰伦 & 袁咏琳",
+            "陆云舟 & 许知夏",
             "去重保留首次出现顺序"
         );
         assert_eq!(join_artists(&[]), "");
@@ -986,11 +989,11 @@ mod tests {
     #[test]
     fn blank_and_duplicate_artist_names_cleaned_at_both_join_sites() {
         // 本地没有歌手，提案才会真正产出（有歌手且与清洗值相等时 push 会跳过）。
-        let conn = db_with("稻香", "");
+        let conn = db_with("麦浪", "");
         let f = maybe_with(&conn, 1, "qq", |_q, _n| {
             Ok(vec![Cand {
-                title: "稻香".into(),
-                artists: vec!["周杰伦".into(), "".into(), "  ".into(), "周杰伦".into()],
+                title: "麦浪".into(),
+                artists: vec!["陆云舟".into(), "".into(), "  ".into(), "陆云舟".into()],
                 album: None,
                 year: None,
                 duration_sec: Some(223),
@@ -1004,35 +1007,35 @@ mod tests {
             .iter()
             .find(|p| p.field == "artist")
             .map(|p| p.to.as_str());
-        assert_eq!(proposal, Some("周杰伦"), "提案值不能含空白名/重名");
+        assert_eq!(proposal, Some("陆云舟"), "提案值不能含空白名/重名");
         assert_eq!(
             hit.meta.artist.as_deref(),
-            Some("周杰伦"),
+            Some("陆云舟"),
             "meta 表不能含空白名/重名"
         );
     }
 
     #[test]
     fn tries_artist_title_hypothesis_when_first_is_empty() {
-        let conn = db_with("稻香", "周杰伦");
+        let conn = db_with("麦浪", "陆云舟");
         let mut calls = Vec::new();
         let f = maybe_with(&conn, 1, "qq", |q, _n| {
             calls.push(q.to_string());
-            if q == "周杰伦 稻香" {
-                Ok(vec![cand("稻香", "周杰伦", None, Some(2008))])
+            if q == "陆云舟 麦浪" {
+                Ok(vec![cand("麦浪", "陆云舟", None, Some(2008))])
             } else {
                 Ok(vec![])
             }
         });
         assert!(matches!(f, Fallback::Hit(_)), "第二个假设应命中：{calls:?}");
-        assert_eq!(calls, vec!["稻香 周杰伦", "周杰伦 稻香"]);
+        assert_eq!(calls, vec!["麦浪 陆云舟", "陆云舟 麦浪"]);
     }
 
     #[test]
     fn search_error_after_empty_variant_is_reported() {
-        let conn = db_with("稻香", "周杰伦");
+        let conn = db_with("麦浪", "陆云舟");
         let f = maybe_with(&conn, 1, "qq", |q, _n| {
-            if q == "稻香 周杰伦" {
+            if q == "麦浪 陆云舟" {
                 Ok(vec![])
             } else {
                 Err("status code 5".into())
@@ -1046,9 +1049,9 @@ mod tests {
 
     #[test]
     fn produces_proposals_tagged_with_source() {
-        let conn = db_with("稻香", "周杰伦");
+        let conn = db_with("麦浪", "陆云舟");
         let f = maybe_with(&conn, 1, "qq", |_q, _n| {
-            Ok(vec![cand("稻香", "周杰伦", Some("魔杰座"), Some(2008))])
+            Ok(vec![cand("麦浪", "陆云舟", Some("幻月阁"), Some(2008))])
         });
         let Fallback::Hit(hit) = f else {
             panic!("应命中");
@@ -1056,7 +1059,7 @@ mod tests {
         assert!(hit.score > 0.9);
         assert!(hit.reason.contains("QQ"));
         let album = hit.proposals.iter().find(|p| p.field == "album").unwrap();
-        assert_eq!(album.to, "魔杰座");
+        assert_eq!(album.to, "幻月阁");
         assert_eq!(album.source, "qq");
         let year = hit.proposals.iter().find(|p| p.field == "year").unwrap();
         assert_eq!(year.to, "2008");
@@ -1064,9 +1067,9 @@ mod tests {
 
     #[test]
     fn source_label_is_carried_for_netease() {
-        let conn = db_with("稻香", "周杰伦");
+        let conn = db_with("麦浪", "陆云舟");
         let f = maybe_with(&conn, 1, "netease", |_q, _n| {
-            Ok(vec![cand("稻香", "周杰伦", Some("魔杰座"), None)])
+            Ok(vec![cand("麦浪", "陆云舟", Some("幻月阁"), None)])
         });
         let Fallback::Hit(hit) = f else {
             panic!("应命中");
@@ -1077,7 +1080,7 @@ mod tests {
 
     #[test]
     fn no_hit_when_candidate_unrelated() {
-        let conn = db_with("稻香", "周杰伦");
+        let conn = db_with("麦浪", "陆云舟");
         let f = maybe_with(&conn, 1, "qq", |_q, _n| {
             Ok(vec![cand("完全无关", "别人", None, None)])
         });
@@ -1086,7 +1089,7 @@ mod tests {
 
     #[test]
     fn search_error_is_reported() {
-        let conn = db_with("稻香", "周杰伦");
+        let conn = db_with("麦浪", "陆云舟");
         let f = maybe_with(&conn, 1, "qq", |_q, _n| Err("网络错误: 超时".into()));
         assert!(
             matches!(&f, Fallback::Failed(e) if e.contains("超时")),
@@ -1096,40 +1099,40 @@ mod tests {
 
     #[test]
     fn case_only_difference_is_not_script_only() {
-        assert!(!is_script_only(Some("Beyond"), "BEYOND"));
-        assert!(is_script_only(Some("為了你"), "为了你"));
+        assert!(!is_script_only(Some("Echowave"), "ECHOWAVE"));
+        assert!(is_script_only(Some("念歸期"), "念归期"));
     }
 
     #[test]
     fn same_artist_tolerates_script_and_suffix() {
-        assert!(same_artist("周杰伦", "周杰伦"));
-        assert!(same_artist("周杰伦", "周杰倫"), "简繁差异是同一个人");
+        assert!(same_artist("陆云舟", "陆云舟"));
+        assert!(same_artist("陆云舟", "陸雲舟"), "简繁差异是同一个人");
         assert!(
-            same_artist("周杰伦", "周杰伦 (Jay Chou)"),
+            same_artist("陆云舟", "陆云舟 (Lu Yunzhou)"),
             "带英文后缀仍是同一人"
         );
-        assert!(same_artist("BEYOND", "Beyond"));
+        assert!(same_artist("ECHOWAVE", "Echowave"));
         assert!(same_artist("", "某某"), "空串无法判断时不拦");
     }
 
     #[test]
     fn same_artist_rejects_different_artist() {
-        // 实测错配：周杰伦《乌克丽丽》命中翻唱《阿头-乌克丽丽》（艺术家「小心绪」）
-        assert!(!same_artist("周杰伦", "小心绪"));
-        assert!(!same_artist("周杰伦", "G.E.M."));
-        assert!(!same_artist("周杰伦", "Swingamajig"));
+        // 实测错配：陆云舟《风铃草》命中翻唱《阿豆-风铃草》（艺术家「小满」）
+        assert!(!same_artist("陆云舟", "小满"));
+        assert!(!same_artist("陆云舟", "K.O.Z."));
+        assert!(!same_artist("陆云舟", "Tinselbox"));
     }
 
     #[test]
     fn live_or_compilation_is_detected_from_path_and_title() {
         assert!(looks_live_or_compilation(
-            r"2016.05.10 - 魔天伦世界巡回演唱会 2CD\CD1\05. 青花瓷(Live).wma",
-            "青花瓷"
+            r"2016.05.10 - 远航世界巡回演唱会 2CD\CD1\05. 青瓷盏(Live).wma",
+            "青瓷盏"
         ));
         assert!(looks_live_or_compilation(r"合辑\某某.wma", "某某"));
         assert!(looks_live_or_compilation(r"album\01. x.flac", "x (Live)"));
         assert!(
-            !looks_live_or_compilation(r"叶惠美\01. 以父之名.flac", "以父之名"),
+            !looks_live_or_compilation(r"晨雾岭\01. 长夜将明.flac", "长夜将明"),
             "正常录音室专辑不该被拦"
         );
     }
@@ -1137,24 +1140,24 @@ mod tests {
     #[test]
     fn loses_artist_info_detects_downgrade() {
         // 合作歌手列表被主歌手覆盖 = 信息变少，不该建议
-        assert!(loses_artist_info("周杰伦 袁咏琳", "周杰倫"));
-        assert!(loses_artist_info("周杰伦 杨瑞代", "周杰伦"));
-        assert!(loses_artist_info("BEYOND 黄家驹", "Beyond"));
+        assert!(loses_artist_info("陆云舟 许知夏", "陸雲舟"));
+        assert!(loses_artist_info("陆云舟 方知远", "陆云舟"));
+        assert!(loses_artist_info("ECHOWAVE 程远山", "Echowave"));
         // 反向补全是允许的
-        assert!(!loses_artist_info("周杰伦", "周杰伦 袁咏琳"));
+        assert!(!loses_artist_info("陆云舟", "陆云舟 许知夏"));
         // 完全不同的名字不归这条管（由 same_artist 拦）
-        assert!(!loses_artist_info("周杰伦", "溫嵐"));
-        assert!(!loses_artist_info("", "周杰伦"));
+        assert!(!loses_artist_info("陆云舟", "蘇晚"));
+        assert!(!loses_artist_info("", "陆云舟"));
     }
 
     #[test]
     fn album_needs_source_only_for_unusable_dirs() {
         // 目录就是权威：现场专辑、合辑、自建整理目录都不能被源覆盖
-        assert!(!album_needs_source(Some("2015.08.18 - 魔天伦 3CD")));
-        assert!(!album_needs_source(Some("叶惠美")));
-        assert!(!album_needs_source(Some("我很忙")));
+        assert!(!album_needs_source(Some("2015.08.18 - 远航 3CD")));
+        assert!(!album_needs_source(Some("晨雾岭")));
+        assert!(!album_needs_source(Some("有点闲")));
         // 杂项 / 只是分片名 → 源的专辑更有用
-        assert!(album_needs_source(Some("周杰伦 - 其他单曲")));
+        assert!(album_needs_source(Some("陆云舟 - 其他单曲")));
         assert!(album_needs_source(Some("未分类")));
         assert!(album_needs_source(Some("CD1")));
         assert!(album_needs_source(Some("Disc 2")));

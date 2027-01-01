@@ -323,7 +323,7 @@ async fn disc_no_gap_counts_and_lists_tracks_without_disc_number() {
 ///
 /// 夹具覆盖三种「缺」的形态，并留一首**有**艺术家的曲目当反例（条件写反/写成恒真时红）：
 /// 1 号没 tag 行 ⇒ 算缺；2 号 `artist` 是 NULL ⇒ 算缺；3 号 `artist` 是空串 ⇒ 算缺；
-/// 4 号 `artist = '周杰伦'` ⇒ 不算缺。
+/// 4 号 `artist = '陆云舟'` ⇒ 不算缺。
 #[tokio::test]
 async fn artist_gap_counts_and_lists_tracks_without_artist() {
     let st = state();
@@ -347,7 +347,7 @@ async fn artist_gap_counts_and_lists_tracks_without_artist() {
     );
     exec_raw(
         &st,
-        "INSERT INTO tag (track_id, artist) VALUES (4, '周杰伦')",
+        "INSERT INTO tag (track_id, artist) VALUES (4, '陆云舟')",
     );
 
     let res = api_library_gaps(State(st.clone()), AxumPath(LIB)).await;
@@ -379,7 +379,7 @@ async fn artist_gap_counts_and_lists_tracks_without_artist() {
     assert_eq!(
         paths,
         vec!["a.flac", "b.flac", "c.flac"],
-        "缺艺术家清单不该含 artist=周杰伦 的 d.flac：{list}"
+        "缺艺术家清单不该含 artist=陆云舟 的 d.flac：{list}"
     );
 }
 
@@ -445,7 +445,7 @@ async fn language_gap_counts_and_lists_tracks_without_language() {
 ///
 /// 夹具覆盖三种「缺」的形态，并留一首**有**厂牌的曲目当反例（条件写反/写成恒真时红）：
 /// 1 号没 tag 行 ⇒ 算缺；2 号 `label` 是 NULL ⇒ 算缺；3 号 `label` 是空串 ⇒ 算缺；
-/// 4 号 `label = 'EMI'` ⇒ 不算缺。
+/// 4 号 `label = 'LYRA'` ⇒ 不算缺。
 #[tokio::test]
 async fn label_gap_counts_and_lists_tracks_without_label() {
     let st = state();
@@ -467,7 +467,7 @@ async fn label_gap_counts_and_lists_tracks_without_label() {
         "INSERT INTO track (id, library_id, path_key, rel_path)
          VALUES (4, ?1, 'd', 'd.flac')",
     );
-    exec_raw(&st, "INSERT INTO tag (track_id, label) VALUES (4, 'EMI')");
+    exec_raw(&st, "INSERT INTO tag (track_id, label) VALUES (4, 'LYRA')");
 
     let res = api_library_gaps(State(st.clone()), AxumPath(LIB)).await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -495,7 +495,7 @@ async fn label_gap_counts_and_lists_tracks_without_label() {
     assert_eq!(
         paths,
         vec!["a.flac", "b.flac", "c.flac"],
-        "缺厂牌清单不该含 label=EMI 的 d.flac：{list}"
+        "缺厂牌清单不该含 label=LYRA 的 d.flac：{list}"
     );
 }
 
@@ -683,7 +683,7 @@ async fn barcode_gap_counts_and_lists_tracks_without_barcode() {
 ///
 /// 夹具覆盖三种「缺」的形态，并留一首**有**标题的曲目当反例（条件写反/写成恒真时红）：
 /// 1 号没 tag 行 ⇒ 算缺；2 号 `title` 是 NULL ⇒ 算缺；3 号 `title` 是空串 ⇒ 算缺；
-/// 4 号 `title = '七里香'` ⇒ 不算缺。
+/// 4 号 `title = '春街雨'` ⇒ 不算缺。
 #[tokio::test]
 async fn title_gap_counts_and_lists_tracks_without_title() {
     let st = state();
@@ -707,7 +707,7 @@ async fn title_gap_counts_and_lists_tracks_without_title() {
     );
     exec_raw(
         &st,
-        "INSERT INTO tag (track_id, title) VALUES (4, '七里香')",
+        "INSERT INTO tag (track_id, title) VALUES (4, '春街雨')",
     );
 
     let res = api_library_gaps(State(st.clone()), AxumPath(LIB)).await;

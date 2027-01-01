@@ -187,7 +187,7 @@ impl ScoreBreakdown {
 ///
 /// 与 `search::normalized` 是**同一份实现**——识别链路（打分、文本源比对、
 /// 候选去重）必须用同一套口径，否则同一首歌在两条链路上会得到不同分数。
-/// 之前这里另写了一份且**不做简繁转换**，于是「樂與怒」在文本源链路是 1.0、
+/// 之前这里另写了一份且**不做简繁转换**，于是「風暴夜」在文本源链路是 1.0、
 /// 在七维打分链路是 0.0，正确候选被直接淘汰。
 pub fn normalize(s: &str) -> String {
     crate::search::normalized(s)
@@ -197,11 +197,11 @@ pub fn normalize(s: &str) -> String {
 ///
 /// 归一化后比较，三段规则：
 /// 1. 完全相等 → 1.0；
-/// 2. 一方包含另一方 → 0.85（`abbey road` vs `abbey road (remastered)`
+/// 2. 一方包含另一方 → 0.85（`willow lane` vs `willow lane (remastered)`
 ///    仍是同一张专辑；`專輯` vs `另一專輯` 这类也会给到 0.85，是已知偏宽，
 ///    留给「录音版本消歧」那一轮处理）；
 /// 3. 其余 → 取「编辑距离」与「词/字重叠」的较大者：
-///    短标题靠编辑距离兜底（`晴天` vs `雨天` = 0.50，不再是 0），
+///    短标题靠编辑距离兜底（`晚风` vs `晚雨` = 0.50，不再是 0），
 ///    长标题靠重叠度（词序无关的部分仍能匹配）。
 pub fn similarity(a: &str, b: &str) -> f32 {
     // 录音版本标记先比：同一首歌的 Live/Remaster/Deluxe 版不能与录音室版同分。
@@ -416,22 +416,22 @@ mod tests {
     #[test]
     fn text_similarity_ignores_traditional_vs_simplified() {
         assert_eq!(
-            text_similarity("樂與怒", "乐与怒"),
+            text_similarity("風暴夜", "风暴夜"),
             1.0,
             "简繁应当视为同一专辑"
         );
-        assert!(text_similarity("乐与怒", "完全无关") < 0.3);
+        assert!(text_similarity("风暴夜", "完全无关") < 0.3);
         assert_eq!(
-            text_similarity("Abbey Road", "abbey road (Remastered)"),
-            similarity("abbey road", "abbey road remastered")
+            text_similarity("Willow Lane", "willow lane (Remastered)"),
+            similarity("willow lane", "willow lane remastered")
         );
     }
 
     fn local() -> TrackMeta {
         TrackMeta {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
-            album: Some("叶惠美".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
+            album: Some("晨雾岭".into()),
             duration_sec: 269,
             track_no: Some(3),
             year: Some(2003),
@@ -477,7 +477,7 @@ mod tests {
     fn album_artist_fills_missing_track_artist() {
         let mut a = local();
         a.artist = None;
-        a.album_artist = Some("周杰伦".into());
+        a.album_artist = Some("陆云舟".into());
         let b = local();
         let s = score(&a, &b, &Weights::default());
         assert!(s.known[1], "album_artist 应作为艺术家维度的回退");
@@ -497,7 +497,7 @@ mod tests {
         // 一侧 VA、另一侧单人 ⇒ 明确扣分，而不是中性放过。
         let mut single = b.clone();
         single.artist = None;
-        single.album_artist = Some("周杰伦".into());
+        single.album_artist = Some("陆云舟".into());
         let s = score(&va, &single, &Weights::default());
         assert!(s.known[1], "VA 对单人是已知的「不像」");
         assert_eq!(s.artist, 0.2);
@@ -520,9 +520,9 @@ mod tests {
     fn fullwidth_and_case_normalized() {
         assert_eq!(normalize("ＨＥＬＬＯ　World"), "helloworld");
         // 归一化后相同 → 1.0
-        assert_eq!(similarity("晴天 (Live)", "晴天 LIVE"), 1.0);
-        // 错误录音版本要扣分：同为《晴天》，Live 版不能与录音室版同分。
-        let wrong_version = similarity("晴天", "晴天 Live");
+        assert_eq!(similarity("晚风 (Live)", "晚风 LIVE"), 1.0);
+        // 错误录音版本要扣分：同为《晚风》，Live 版不能与录音室版同分。
+        let wrong_version = similarity("晚风", "晚风 Live");
         assert!(
             wrong_version < 0.85,
             "错误录音版本应被扣分：{wrong_version}"
@@ -536,23 +536,23 @@ mod tests {
     #[test]
     fn version_and_artist_tables_prefer_correct_candidate() {
         let local = TrackMeta {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
             ..Default::default()
         };
         let w = Weights::default();
         let cases = [
-            ("晴天", "晴天 (Live)"),
-            ("晴天", "晴天 (Remastered)"),
-            ("晴天", "晴天 (Deluxe)"),
-            ("晴天", "晴天 feat. 周杰伦"),
+            ("晚风", "晚风 (Live)"),
+            ("晚风", "晚风 (Remastered)"),
+            ("晚风", "晚风 (Deluxe)"),
+            ("晚风", "晚风 feat. 陆云舟"),
         ];
         for (right, wrong) in cases {
             let good = score(
                 &local,
                 &TrackMeta {
                     title: Some(right.into()),
-                    artist: Some("周杰伦".into()),
+                    artist: Some("陆云舟".into()),
                     source_trust: 1.0,
                     ..Default::default()
                 },
@@ -562,7 +562,7 @@ mod tests {
                 &local,
                 &TrackMeta {
                     title: Some(wrong.into()),
-                    artist: Some("周杰伦".into()),
+                    artist: Some("陆云舟".into()),
                     source_trust: 1.0,
                     ..Default::default()
                 },
@@ -572,14 +572,14 @@ mod tests {
         }
 
         let va_local = TrackMeta {
-            title: Some("晴天".into()),
+            title: Some("晚风".into()),
             artist: Some("Various Artists".into()),
             ..Default::default()
         };
         let va = score(
             &va_local,
             &TrackMeta {
-                title: Some("晴天".into()),
+                title: Some("晚风".into()),
                 artist: Some("群星".into()),
                 source_trust: 1.0,
                 ..Default::default()
@@ -592,19 +592,19 @@ mod tests {
     #[test]
     fn version_disambiguation_prefers_correct_version() {
         let local = TrackMeta {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
             ..Default::default()
         };
         let good = TrackMeta {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
             source_trust: 1.0,
             ..Default::default()
         };
         let bad = TrackMeta {
-            title: Some("晴天 (Live)".into()),
-            artist: Some("周杰伦".into()),
+            title: Some("晚风 (Live)".into()),
+            artist: Some("陆云舟".into()),
             source_trust: 1.0,
             ..Default::default()
         };
@@ -622,8 +622,8 @@ mod tests {
 
     #[test]
     fn short_cjk_title_uses_edit_distance() {
-        assert_eq!(similarity("晴天", "雨天"), 0.5);
-        assert!(similarity("晴天", "晴天") > similarity("晴天", "雨天"));
+        assert_eq!(similarity("晚风", "晚雨"), 0.5);
+        assert!(similarity("晚风", "晚风") > similarity("晚风", "晚雨"));
     }
 
     #[test]
@@ -661,7 +661,7 @@ mod tests {
     #[test]
     fn sparse_breakdown_sums_to_normalized_total() {
         let local = TrackMeta {
-            title: Some("晴天".into()),
+            title: Some("晚风".into()),
             artist: None,
             album: None,
             duration_sec: 0,
@@ -672,9 +672,9 @@ mod tests {
             disc_no: None,
         };
         let cand = TrackMeta {
-            title: Some("晴天".into()),
-            artist: Some("周杰伦".into()),
-            album: Some("叶惠美".into()),
+            title: Some("晚风".into()),
+            artist: Some("陆云舟".into()),
+            album: Some("晨雾岭".into()),
             duration_sec: 269,
             track_no: Some(3),
             year: Some(2003),
@@ -699,7 +699,7 @@ mod tests {
             ("Demo", "Demo", 1.0),
             // 不同标记仍是不同标题；一侧有标记仍是 spec §6 的 0.5。
             ("Live", "Demo", 0.0),
-            ("晴天", "晴天 Live", 0.5),
+            ("晚风", "晚风 Live", 0.5),
         ];
         for (a, b, expected) in cases {
             assert_eq!(

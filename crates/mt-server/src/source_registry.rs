@@ -158,8 +158,8 @@ mod tests {
             calls: ne_calls.clone(),
         }));
         let q = SearchQuery {
-            title: "晴天".into(),
-            artist: Some("周杰伦".into()),
+            title: "晚风".into(),
+            artist: Some("陆云舟".into()),
             ..Default::default()
         };
 

@@ -4,7 +4,7 @@
 //!
 //! 打分 = 0.60·标题相似 + 0.25·艺术家相似 + 0.15·时长接近度。
 //! 两条硬规则：
-//! - 标题相似 < 0.5 淘汰（`稻香` 会带回 `稻香(治愈版)` 这类翻唱）
+//! - 标题相似 < 0.5 淘汰（`麦浪` 会带回 `麦浪(治愈版)` 这类翻唱）
 //! - 艺术家相似 < 0.35 淘汰（同名不同人；没有艺术家信息的候选不受此限）
 
 /// 各源候选的公共视图。
@@ -40,7 +40,7 @@ pub fn pick_best_with_margin<H: TextHit>(
         return None;
     }
     // 不能先把艺术家 normalize 成一整串：合作歌手的集合边界会丢，
-    // `周杰伦 & 费玉清` 会变成 `周杰伦费玉清`，与乱序的候选集合无法匹配。
+    // `陆云舟 & 顾清和` 会变成 `陆云舟顾清和`，与乱序的候选集合无法匹配。
     let q_artist = artist.map(str::trim).filter(|s| !s.is_empty());
     let mut best: Option<(usize, f32)> = None;
     let mut second: f32 = 0.0;
@@ -87,8 +87,8 @@ fn best_artist_similarity(query: &str, artists: &[String]) -> f32 {
 
 /// 归一化：简繁统一（OpenCC t2s）+ 全角折半角 + 小写 + 只保留字母数字与汉字。
 ///
-/// 必须做 t2s：中文源（网易云/QQ/Deezer）常返回**繁体**（`光輝歲月`/`葉惠美`），
-/// 本地标签可能是简体。只做去标点小写的话，编辑距离会把「光輝歲月」和「光辉岁月」
+/// 必须做 t2s：中文源（网易云/QQ/Deezer）常返回**繁体**（`星輝長夜`/`晨霧嶺`），
+/// 本地标签可能是简体。只做去标点小写的话，编辑距离会把「星輝長夜」和「星辉长夜」
 /// 当成完全不同的串，直接把正确的候选误杀。
 ///
 /// 与 `mt-core` 的 `score::similarity` 共用同一份归一化与相似度，
@@ -128,20 +128,20 @@ mod tests {
 
     #[test]
     fn reversed_order_duet_is_not_killed() {
-        let hits = vec![h("稻香", &["费玉清", "周杰伦"], 223)];
-        let picked = pick_best_with_margin("稻香", Some("周杰伦 & 费玉清"), Some(223), &hits);
+        let hits = vec![h("麦浪", &["顾清和", "陆云舟"], 223)];
+        let picked = pick_best_with_margin("麦浪", Some("陆云舟 & 顾清和"), Some(223), &hits);
         assert!(picked.is_some(), "乱序合作歌手仍应命中：{picked:?}");
     }
 
     #[test]
     fn artist_set_is_shared_with_scoring() {
         assert_eq!(
-            best_artist_similarity("周杰伦", &["周杰伦 & 费玉清".into()]),
+            best_artist_similarity("陆云舟", &["陆云舟 & 顾清和".into()]),
             0.9,
             "合作歌手不该把对唱误杀"
         );
         assert_eq!(
-            best_artist_similarity("周杰伦", &["Various Artists".into()]),
+            best_artist_similarity("陆云舟", &["Various Artists".into()]),
             0.5,
             "VA 不按单人艺术家比较"
         );
@@ -151,29 +151,29 @@ mod tests {
     fn margin_separates_clear_wins_from_ties() {
         // 明显赢：原版 vs 治愈版，分差应该够大
         let clear = vec![
-            h("稻香(治愈版)", &["周杰伦."], 200),
-            h("稻香", &["周杰伦"], 223),
+            h("麦浪(治愈版)", &["陆云舟."], 200),
+            h("麦浪", &["陆云舟"], 223),
         ];
         let (idx, score, margin) =
-            pick_best_with_margin("稻香", Some("周杰伦"), Some(223), &clear).unwrap();
+            pick_best_with_margin("麦浪", Some("陆云舟"), Some(223), &clear).unwrap();
         assert_eq!(idx, 1);
         assert!(score > 0.9, "原版应拿高分: {score}");
         assert!(margin > 0.05, "与原版差距应明显: {margin}");
 
         // 真平局：同名同歌手的两条不同记录（同一首歌收录在两张专辑里）
-        // 注：`稻香(Live)` 这种后缀在文本相似度里已经掉到 0.5 以下被过滤，
+        // 注：`麦浪(Live)` 这种后缀在文本相似度里已经掉到 0.5 以下被过滤，
         // 所以文本源里真正需要 margin 拦的是「完全同分」这种情况。
-        let tie = vec![h("稻香", &["周杰伦"], 223), h("稻香", &["周杰伦"], 223)];
+        let tie = vec![h("麦浪", &["陆云舟"], 223), h("麦浪", &["陆云舟"], 223)];
         let (_, _, margin_tie) =
-            pick_best_with_margin("稻香", Some("周杰伦"), Some(223), &tie).unwrap();
+            pick_best_with_margin("麦浪", Some("陆云舟"), Some(223), &tie).unwrap();
         assert!(margin_tie < 0.05, "同分时 margin 应为 0: {margin_tie}");
     }
 
     #[test]
     fn single_hit_has_full_margin() {
-        let hits = vec![h("稻香", &["周杰伦"], 223)];
+        let hits = vec![h("麦浪", &["陆云舟"], 223)];
         let (idx, score, margin) =
-            pick_best_with_margin("稻香", Some("周杰伦"), Some(223), &hits).unwrap();
+            pick_best_with_margin("麦浪", Some("陆云舟"), Some(223), &hits).unwrap();
         assert_eq!(idx, 0);
         assert!((margin - score).abs() < 1e-6, "只有一个候选时分差等于分数");
     }
@@ -181,24 +181,24 @@ mod tests {
     #[test]
     fn prefers_exact_over_cover_version() {
         let hits = vec![
-            h("稻香(治愈版)", &["周杰伦.", "街道办GDC"], 200),
-            h("稻香", &["周杰伦"], 223),
+            h("麦浪(治愈版)", &["陆云舟.", "西街坊GDC"], 200),
+            h("麦浪", &["陆云舟"], 223),
         ];
-        let (idx, score) = pick_best("稻香", Some("周杰伦"), Some(223), &hits).unwrap();
+        let (idx, score) = pick_best("麦浪", Some("陆云舟"), Some(223), &hits).unwrap();
         assert_eq!(idx, 1);
         assert!(score > 0.9);
     }
 
     #[test]
     fn rejects_same_title_different_artist() {
-        let hits = vec![h("波爷", &["完全不同的歌手"], 223)];
-        assert!(pick_best("波爷", Some("周杰伦"), Some(223), &hits).is_none());
+        let hits = vec![h("饼爷", &["完全不同的歌手"], 223)];
+        assert!(pick_best("饼爷", Some("陆云舟"), Some(223), &hits).is_none());
     }
 
     #[test]
     fn accepts_multi_artist_token_match() {
-        let hits = vec![h("波爷", &["周杰伦;曾志伟;麦烝玮(MAI MAI)"], 223)];
-        let (idx, score) = pick_best("波爷", Some("周杰伦"), Some(223), &hits).unwrap();
+        let hits = vec![h("饼爷", &["陆云舟;顾大勇;许嘉明(XU JIAMING)"], 223)];
+        let (idx, score) = pick_best("饼爷", Some("陆云舟"), Some(223), &hits).unwrap();
         assert_eq!(idx, 0);
         assert!(score > 0.9);
     }
@@ -206,42 +206,42 @@ mod tests {
     #[test]
     fn duration_breaks_ties() {
         let hits = vec![
-            h("光辉岁月", &["Beyond"], 200),
-            h("光辉岁月", &["Beyond"], 300),
+            h("星辉长夜", &["Echowave"], 200),
+            h("星辉长夜", &["Echowave"], 300),
         ];
-        let (idx, _) = pick_best("光辉岁月", Some("Beyond"), Some(302), &hits).unwrap();
+        let (idx, _) = pick_best("星辉长夜", Some("Echowave"), Some(302), &hits).unwrap();
         assert_eq!(idx, 1);
     }
 
     #[test]
     fn no_artist_query_still_matches() {
-        let hits = vec![h("晴天", &[], 269)];
-        assert!(pick_best("晴天", None, Some(269), &hits).is_some());
+        let hits = vec![h("晚风", &[], 269)];
+        assert!(pick_best("晚风", None, Some(269), &hits).is_some());
     }
 
     #[test]
     fn traditional_source_hits_simplified_query() {
-        // 中文源返回繁体时不能被误杀：本地存简体「光辉岁月」，源返回繁体「光輝歲月」
-        let hits = vec![h("光輝歲月", &["Beyond"], 302)];
+        // 中文源返回繁体时不能被误杀：本地存简体「星辉长夜」，源返回繁体「星輝長夜」
+        let hits = vec![h("星輝長夜", &["Echowave"], 302)];
         let (idx, score) =
-            pick_best("光辉岁月", Some("Beyond"), Some(302), &hits).expect("繁体候选应命中");
+            pick_best("星辉长夜", Some("Echowave"), Some(302), &hits).expect("繁体候选应命中");
         assert_eq!(idx, 0);
         assert!(score > 0.9, "简繁应视为同一曲，score={score}");
     }
 
     #[test]
     fn traditional_artist_hits_simplified_query() {
-        // 艺术家也走简繁统一：本地「周杰伦」，源返回「周杰倫」
-        let hits = vec![h("晴天", &["周杰倫"], 269)];
-        let (idx, _) = pick_best("晴天", Some("周杰伦"), Some(269), &hits).expect("繁体歌手应命中");
+        // 艺术家也走简繁统一：本地「陆云舟」，源返回「陸雲舟」
+        let hits = vec![h("晚风", &["陸雲舟"], 269)];
+        let (idx, _) = pick_best("晚风", Some("陆云舟"), Some(269), &hits).expect("繁体歌手应命中");
         assert_eq!(idx, 0);
     }
 
     #[test]
     fn traditional_album_field_in_hit_title() {
         // 混合场景：标题简体、歌手繁体
-        let hits = vec![h("葉惠美", &["周杰倫"], 200)];
-        let result = pick_best("叶惠美", Some("周杰伦"), Some(200), &hits);
+        let hits = vec![h("晨霧嶺", &["陸雲舟"], 200)];
+        let result = pick_best("晨雾岭", Some("陆云舟"), Some(200), &hits);
         assert!(result.is_some(), "标题和歌手都是繁体时仍应命中");
     }
 }

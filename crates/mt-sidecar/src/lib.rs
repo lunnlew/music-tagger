@@ -106,7 +106,7 @@ pub fn render_lrc(t: &AlbumTrack, lyrics: &str) -> String {
     out
 }
 
-/// 按轨生成稳定文件名：`03 - 晴天.lrc`（非法字符安全化）。
+/// 按轨生成稳定文件名：`03 - 晚风.lrc`（非法字符安全化）。
 pub fn track_stem(t: &AlbumTrack, index: usize) -> String {
     let no = t.track_no.unwrap_or((index + 1) as u32);
     let title = mt_core::sanitize_component(t.title.as_deref().unwrap_or("track"));
@@ -228,8 +228,8 @@ mod tests {
     fn tags(title: &str, lyrics: Option<&str>) -> TagSet {
         TagSet {
             title: Some(title.into()),
-            artist: Some("周杰伦".into()),
-            album: Some("叶惠美".into()),
+            artist: Some("陆云舟".into()),
+            album: Some("晨雾岭".into()),
             track_no: Some(1),
             lyrics: lyrics.map(str::to_string),
             ..Default::default()
@@ -239,32 +239,32 @@ mod tests {
     #[test]
     fn nfo_contains_fields_and_escapes() {
         let a = AlbumTrack {
-            title: Some("叶惠美".into()),
-            artist: Some("周杰伦 & 周董".into()),
+            title: Some("晨雾岭".into()),
+            artist: Some("陆云舟 & 白露".into()),
             year: Some(2003),
             genre: Some("Pop/Rock".into()),
             ..Default::default()
         };
-        let tracks = vec![AlbumTrack::from(&tags("晴天", None))];
+        let tracks = vec![AlbumTrack::from(&tags("晚风", None))];
         let nfo = render_nfo(&a, &tracks);
-        assert!(nfo.contains("<title>叶惠美</title>"));
-        assert!(nfo.contains("<artist>周杰伦 &amp; 周董</artist>"));
+        assert!(nfo.contains("<title>晨雾岭</title>"));
+        assert!(nfo.contains("<artist>陆云舟 &amp; 白露</artist>"));
         assert!(nfo.contains("<year>2003</year>"));
-        assert!(nfo.contains("<track><num>1</num><title>晴天</title></track>"));
+        assert!(nfo.contains("<track><num>1</num><title>晚风</title></track>"));
     }
 
     #[test]
     fn mtjson_roundtrips_via_parse() {
-        let t = tags("晴天", Some("行1"));
+        let t = tags("晚风", Some("行1"));
         let back: TagSet = serde_json::from_str(&render_mtjson(&t)).unwrap();
         assert_eq!(back, t);
     }
 
     #[test]
     fn lrc_has_header_and_lines() {
-        let at = AlbumTrack::from(&tags("晴天", Some("第一行\n\n第二行\n")));
+        let at = AlbumTrack::from(&tags("晚风", Some("第一行\n\n第二行\n")));
         let lrc = render_lrc(&at, "第一行\n\n第二行\n");
-        assert!(lrc.starts_with("[ti:晴天]"));
+        assert!(lrc.starts_with("[ti:晚风]"));
         assert!(lrc.contains("第一行"));
         assert!(lrc.contains("第二行"));
     }
@@ -289,8 +289,8 @@ mod tests {
     #[test]
     fn sync_writes_then_is_idempotent_and_protects_user_edits() {
         let dir = test_dir("sync");
-        let album = AlbumTrack::from(&tags("叶惠美专辑", None));
-        let tracks = vec![tags("晴天", Some("行1")), tags("以父之名", None)];
+        let album = AlbumTrack::from(&tags("晨雾岭专辑", None));
+        let tracks = vec![tags("晚风", Some("行1")), tags("长夜将明", None)];
         let cover = vec![0u8, 1, 2, 3, 4];
 
         let (r1, h1) = sync_sidecars(
@@ -302,11 +302,11 @@ mod tests {
         );
         assert!(r1.written.iter().any(|p| p.ends_with("album.nfo")));
         assert!(r1.written.iter().any(|p| p.ends_with("cover.jpg")));
-        assert!(r1.written.iter().any(|p| p.ends_with("01 - 晴天.lrc")));
+        assert!(r1.written.iter().any(|p| p.ends_with("01 - 晚风.lrc")));
         assert!(
             r1.written
                 .iter()
-                .any(|p| p.ends_with("01 - 以父之名.mt.json"))
+                .any(|p| p.ends_with("01 - 长夜将明.mt.json"))
         );
 
         // 第二次：全部命中，不写

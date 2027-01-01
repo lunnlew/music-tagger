@@ -183,17 +183,17 @@ mod tests {
     #[test]
     fn parses_items_from_tail() {
         let buf = apev2(&[
-            ("Title", "夜曲".as_bytes()),
-            ("Artist", b"Jay"),
-            ("Album", "十一月的萧邦".as_bytes()),
+            ("Title", "晨歌".as_bytes()),
+            ("Artist", b"Kai"),
+            ("Album", "十二月的海风".as_bytes()),
             ("Track", b"03/12"),
             ("Year", b"2005"),
             ("Genre", b"Pop\0Rock"),
         ]);
         let tags = parse(&buf).unwrap();
-        assert_eq!(tags.title.as_deref(), Some("夜曲"));
-        assert_eq!(tags.artist.as_deref(), Some("Jay"));
-        assert_eq!(tags.album.as_deref(), Some("十一月的萧邦"));
+        assert_eq!(tags.title.as_deref(), Some("晨歌"));
+        assert_eq!(tags.artist.as_deref(), Some("Kai"));
+        assert_eq!(tags.album.as_deref(), Some("十二月的海风"));
         assert_eq!(tags.track_no, Some(3));
         assert_eq!(tags.year, Some(2005));
         assert_eq!(tags.genres, vec!["Pop", "Rock"]);

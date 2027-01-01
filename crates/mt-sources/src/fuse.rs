@@ -278,9 +278,9 @@ mod tests {
     fn single_source_proposal_is_moderate_confidence() {
         let cands = vec![cand(
             "itunes",
-            "Abbey Road",
-            "The Beatles",
-            "Abbey Road",
+            "Willow Lane",
+            "The Lanterns",
+            "Willow Lane",
             1969,
         )];
         let out = fuse_candidates(&cands, &Current::default());
@@ -292,7 +292,7 @@ mod tests {
             out.iter().map(|p| &p.field).collect::<Vec<_>>()
         );
         let p = out.iter().find(|p| p.field == "title").unwrap();
-        assert_eq!(p.value, "Abbey Road");
+        assert_eq!(p.value, "Willow Lane");
         assert_eq!(p.from.as_deref(), Some("itunes"));
         // 只有一个源 -> 不能算笃定
         assert!(
@@ -314,9 +314,9 @@ mod tests {
     fn single_source_proposal_has_no_alternatives_and_half_confidence() {
         let cands = vec![cand(
             "itunes",
-            "Abbey Road",
-            "The Beatles",
-            "Abbey Road",
+            "Willow Lane",
+            "The Lanterns",
+            "Willow Lane",
             1969,
         )];
         let out = fuse_candidates(&cands, &Current::default());
@@ -353,17 +353,23 @@ mod tests {
         let cands = vec![
             cand(
                 "musicbrainz",
-                "Abbey Road",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
-            cand("discogs", "Abbey Road", "The Beatles", "Abbey Road", 1969),
-            cand("itunes", "Abbey Road", "The Beatles", "Abbey Road", 1969),
+            cand(
+                "discogs",
+                "Willow Lane",
+                "The Lanterns",
+                "Willow Lane",
+                1969,
+            ),
+            cand("itunes", "Willow Lane", "The Lanterns", "Willow Lane", 1969),
         ];
         let out = fuse_candidates(&cands, &Current::default());
         let title = out.iter().find(|p| p.field == "title").unwrap();
-        assert_eq!(title.value, "Abbey Road");
+        assert_eq!(title.value, "Willow Lane");
         assert_eq!(title.confidence, 1.0, "三方一致应满信心");
         assert_eq!(title.sources.len(), 3);
         assert!(title.alternatives.is_empty(), "一致时没有备选");
@@ -375,28 +381,28 @@ mod tests {
             // MB 排在最前（发行权威）
             cand(
                 "musicbrainz",
-                "Abbey Road",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
             // iTunes 说另一回事
             cand(
                 "itunes",
-                "Abbey Road (Remastered)",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane (Remastered)",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
         ];
         let out = fuse_candidates(&cands, &Current::default());
         let title = out.iter().find(|p| p.field == "title").unwrap();
-        assert_eq!(title.value, "Abbey Road", "应按源优先级选 MB 的值");
+        assert_eq!(title.value, "Willow Lane", "应按源优先级选 MB 的值");
         assert_eq!(title.from.as_deref(), Some("musicbrainz"));
         assert_eq!(title.confidence, 0.5, "两源冲突、只有一票 -> 0.5");
         assert_eq!(
             title.alternatives,
-            vec![("itunes".to_string(), "Abbey Road (Remastered)".to_string())],
+            vec![("itunes".to_string(), "Willow Lane (Remastered)".to_string())],
             "冲突值要留作备选，不能悄悄丢掉"
         );
     }
@@ -406,23 +412,29 @@ mod tests {
         let cands = vec![
             cand(
                 "musicbrainz",
-                "Abbey Road",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
-            cand("discogs", "Abbey Road", "The Beatles", "Abbey Road", 1969),
+            cand(
+                "discogs",
+                "Willow Lane",
+                "The Lanterns",
+                "Willow Lane",
+                1969,
+            ),
             cand(
                 "itunes",
-                "Abbey Road (Remastered)",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane (Remastered)",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
         ];
         let out = fuse_candidates(&cands, &Current::default());
         let title = out.iter().find(|p| p.field == "title").unwrap();
-        assert_eq!(title.value, "Abbey Road", "两票胜过一票");
+        assert_eq!(title.value, "Willow Lane", "两票胜过一票");
         assert_eq!(title.confidence, 0.8, "两票对一票但不完全一致 -> 0.8");
     }
 
@@ -430,15 +442,15 @@ mod tests {
     fn same_value_as_current_is_not_a_proposal() {
         let cands = vec![cand(
             "itunes",
-            "Abbey Road",
-            "The Beatles",
-            "Abbey Road",
+            "Willow Lane",
+            "The Lanterns",
+            "Willow Lane",
             1969,
         )];
         let cur = Current {
-            title: Some("Abbey Road".into()),
-            artist: Some("The Beatles".into()),
-            album: Some("Abbey Road".into()),
+            title: Some("Willow Lane".into()),
+            artist: Some("The Lanterns".into()),
+            album: Some("Willow Lane".into()),
             year: Some(1969),
         };
         let out = fuse_candidates(&cands, &cur);
@@ -454,13 +466,13 @@ mod tests {
     fn normalization_ignores_case_and_spacing() {
         let cands = vec![cand(
             "itunes",
-            "  abbey   road ",
-            "The Beatles",
-            "Abbey Road",
+            "  willow   lane ",
+            "The Lanterns",
+            "Willow Lane",
             1969,
         )];
         let cur = Current {
-            title: Some("Abbey Road".into()),
+            title: Some("Willow Lane".into()),
             ..Default::default()
         };
         // 值只是大小写/空格不同 -> 不提建议
@@ -479,18 +491,18 @@ mod tests {
     #[test]
     fn two_sources_with_same_value_are_full_confidence_and_keep_no_alternatives() {
         let cands = vec![
-            cand("itunes", "Abbey Road", "The Beatles", "Abbey Road", 1969),
+            cand("itunes", "Willow Lane", "The Lanterns", "Willow Lane", 1969),
             cand(
                 "musicbrainz",
-                "Abbey Road",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
         ];
         let out = fuse_candidates(&cands, &Current::default());
         let title = out.iter().find(|p| p.field == "title").unwrap();
-        assert_eq!(title.value, "Abbey Road");
+        assert_eq!(title.value, "Willow Lane");
         assert_eq!(title.confidence, 1.0, "两源一致应满信心");
         assert_eq!(
             title.sources,
@@ -514,23 +526,23 @@ mod tests {
         let cands = vec![
             cand(
                 "itunes",
-                "Abbey Road (Remastered)",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane (Remastered)",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
             cand(
                 "musicbrainz",
-                "Abbey Road",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
         ];
         let out = fuse_candidates(&cands, &Current::default());
         let title = out.iter().find(|p| p.field == "title").unwrap();
         assert_eq!(
-            title.value, "Abbey Road",
+            title.value, "Willow Lane",
             "应按源优先级选 MusicBrainz，而不是输入里的第一个源"
         );
         assert_eq!(title.from.as_deref(), Some("musicbrainz"));
@@ -538,7 +550,7 @@ mod tests {
         assert_eq!(title.confidence, 0.5, "两源冲突只有一票 -> 0.5");
         assert_eq!(
             title.alternatives,
-            vec![("itunes".to_string(), "Abbey Road (Remastered)".to_string())],
+            vec![("itunes".to_string(), "Willow Lane (Remastered)".to_string())],
             "落选值要留作备选"
         );
     }
@@ -549,35 +561,35 @@ mod tests {
         let cands = vec![
             cand(
                 "itunes",
-                "Abbey Road III",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane III",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
             cand(
                 "discogs",
-                "Abbey Road II",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane II",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
             cand(
                 "musicbrainz",
-                "Abbey Road",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
         ];
         let out = fuse_candidates(&cands, &Current::default());
         let title = out.iter().find(|p| p.field == "title").unwrap();
-        assert_eq!(title.value, "Abbey Road");
+        assert_eq!(title.value, "Willow Lane");
         assert_eq!(title.confidence, 0.5);
         assert_eq!(
             title.alternatives,
             vec![
-                ("discogs".to_string(), "Abbey Road II".to_string()),
-                ("itunes".to_string(), "Abbey Road III".to_string()),
+                ("discogs".to_string(), "Willow Lane II".to_string()),
+                ("itunes".to_string(), "Willow Lane III".to_string()),
             ],
             "三个不同值：胜者留在顶层，其余两个都进 alternatives"
         );
@@ -595,31 +607,37 @@ mod tests {
         let cands = vec![
             cand(
                 "itunes",
-                "Abbey Road (Remastered)",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane (Remastered)",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
             cand(
                 "nfo",
-                "Abbey Road (Local NFO)",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane (Local NFO)",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
             cand(
                 "musicbrainz",
-                "Abbey Road",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
-            cand("discogs", "Abbey Road", "The Beatles", "Abbey Road", 1969),
+            cand(
+                "discogs",
+                "Willow Lane",
+                "The Lanterns",
+                "Willow Lane",
+                1969,
+            ),
         ];
         let out = fuse_candidates(&cands, &Current::default());
         let title = out.iter().find(|p| p.field == "title").unwrap();
         assert_eq!(
-            title.value, "Abbey Road",
+            title.value, "Willow Lane",
             "两票组（MB + Discogs）后出现，仍必须按票数赢过首现的一票组"
         );
         assert_eq!(title.from.as_deref(), Some("musicbrainz"));
@@ -636,8 +654,8 @@ mod tests {
         assert_eq!(
             title.alternatives,
             vec![
-                ("itunes".to_string(), "Abbey Road (Remastered)".to_string()),
-                ("nfo".to_string(), "Abbey Road (Local NFO)".to_string()),
+                ("itunes".to_string(), "Willow Lane (Remastered)".to_string()),
+                ("nfo".to_string(), "Willow Lane (Local NFO)".to_string()),
             ],
             "alternatives 按 (票数降序, 源优先级升序) 保序；两个 distinct 值都不能丢"
         );
@@ -649,7 +667,7 @@ mod tests {
     /// 两组各两票（2:2）。高优先组 `[iTunes(2), MusicBrainz(0)]` 的 **min=0**，
     /// 但组内首源是 iTunes(2)；低优先组 `[Discogs(1), NFO(9)]` 的 min=1，
     /// 首源也是 1。于是两种退化实现会给出不同结论，本用例都能区分：
-    /// - 丢掉票数排序（退化为输入首现顺序）：低优先组先出现 -> 选 `Abbey Road II`，RED；
+    /// - 丢掉票数排序（退化为输入首现顺序）：低优先组先出现 -> 选 `Willow Lane II`，RED；
     /// - 用「组内首源的优先级」而不是组内 min：1 < 2 -> 也选低优先组，RED。
     ///
     /// 另：alternatives 只带落选组的**首个**来源（`sources.first()`，按插入顺序），
@@ -660,26 +678,26 @@ mod tests {
         let cands = vec![
             cand(
                 "discogs",
-                "Abbey Road II",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane II",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
-            cand("nfo", "Abbey Road II", "The Beatles", "Abbey Road", 1969),
+            cand("nfo", "Willow Lane II", "The Lanterns", "Willow Lane", 1969),
             // 高优先组排在输入最后，且组内先出现的是优先级更低的 iTunes。
-            cand("itunes", "Abbey Road", "The Beatles", "Abbey Road", 1969),
+            cand("itunes", "Willow Lane", "The Lanterns", "Willow Lane", 1969),
             cand(
                 "musicbrainz",
-                "Abbey Road",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
         ];
         let out = fuse_candidates(&cands, &Current::default());
         let title = out.iter().find(|p| p.field == "title").unwrap();
         assert_eq!(
-            title.value, "Abbey Road",
+            title.value, "Willow Lane",
             "2:2 平票时按组内最权威源（min priority 0 < 1）选 MusicBrainz 组"
         );
         assert_eq!(
@@ -695,7 +713,7 @@ mod tests {
         assert_eq!(title.confidence, 0.8, "支持 2 票 / 总票 4 票 -> 0.8");
         assert_eq!(
             title.alternatives,
-            vec![("discogs".to_string(), "Abbey Road II".to_string())],
+            vec![("discogs".to_string(), "Willow Lane II".to_string())],
             "落选的 distinct 值要留作备选"
         );
     }
@@ -710,16 +728,16 @@ mod tests {
         let cands = vec![
             cand(
                 "nfo",
-                "Abbey Road (Local NFO)",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane (Local NFO)",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
             cand(
                 "musicbrainz",
-                "Abbey Road",
-                "The Beatles",
-                "Abbey Road",
+                "Willow Lane",
+                "The Lanterns",
+                "Willow Lane",
                 1969,
             ),
         ];
@@ -729,11 +747,11 @@ mod tests {
             vec![(title.from.clone().unwrap_or_default(), title.value.clone())];
         seen.extend(title.alternatives.iter().cloned());
         assert!(
-            seen.contains(&("nfo".to_string(), "Abbey Road (Local NFO)".to_string())),
+            seen.contains(&("nfo".to_string(), "Willow Lane (Local NFO)".to_string())),
             "NFO 的值必须在顶层或 alternatives 里：{seen:?}"
         );
         assert!(
-            seen.contains(&("musicbrainz".to_string(), "Abbey Road".to_string())),
+            seen.contains(&("musicbrainz".to_string(), "Willow Lane".to_string())),
             "网络源的值必须在顶层或 alternatives 里：{seen:?}"
         );
         assert_eq!(title.confidence, 0.5, "冲突不是笃定");

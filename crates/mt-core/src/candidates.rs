@@ -75,7 +75,7 @@ pub fn query_variants(album: &str, artist: Option<&str>) -> Vec<(String, Option<
     push(&mut out, album.to_string(), artist_owned.clone());
     push(&mut out, normalize(album), artist.map(normalize));
 
-    // 去掉括号内容：`晴天 (Live)` → `晴天`
+    // 去掉括号内容：`晚风 (Live)` → `晚风`
     let mut stripped = String::new();
     let mut depth = 0usize;
     for c in album.chars() {
@@ -208,8 +208,8 @@ mod tests {
     fn track(title: &str, no: u32, dur: u32) -> TrackMeta {
         TrackMeta {
             title: Some(title.into()),
-            artist: Some("周杰伦".into()),
-            album: Some("叶惠美".into()),
+            artist: Some("陆云舟".into()),
+            album: Some("晨雾岭".into()),
             duration_sec: dur,
             track_no: Some(no),
             year: Some(2003),
@@ -222,8 +222,8 @@ mod tests {
     fn cand(id: &str, tracks: Vec<TrackMeta>) -> ReleaseCandidate {
         ReleaseCandidate {
             release_id: id.into(),
-            title: Some("叶惠美".into()),
-            artist: Some("周杰伦".into()),
+            title: Some("晨雾岭".into()),
+            artist: Some("陆云舟".into()),
             year: Some(2003),
             track_count: Some(tracks.len() as u32),
             source_trust: 0.9,
@@ -233,16 +233,16 @@ mod tests {
 
     #[test]
     fn query_variants_dedup_and_strip_parens() {
-        let v = query_variants("叶惠美", Some("周杰伦"));
-        assert!(v.iter().any(|(a, _)| a == "叶惠美"));
-        let v2 = query_variants("叶惠美 (Deluxe)", Some("周杰伦"));
-        assert!(v2.iter().any(|(a, _)| a == "叶惠美 (Deluxe)"));
-        assert!(v2.iter().any(|(a, _)| a == "叶惠美"));
+        let v = query_variants("晨雾岭", Some("陆云舟"));
+        assert!(v.iter().any(|(a, _)| a == "晨雾岭"));
+        let v2 = query_variants("晨雾岭 (Deluxe)", Some("陆云舟"));
+        assert!(v2.iter().any(|(a, _)| a == "晨雾岭 (Deluxe)"));
+        assert!(v2.iter().any(|(a, _)| a == "晨雾岭"));
     }
 
     #[test]
     fn best_candidate_is_selected() {
-        let local = vec![track("以父之名", 1, 342), track("晴天", 3, 269)];
+        let local = vec![track("长夜将明", 1, 342), track("晚风", 3, 269)];
         let good = cand("good", local.clone());
         let bad = cand(
             "bad",
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn close_scores_force_review() {
-        let local = vec![track("晴天", 1, 269)];
+        let local = vec![track("晚风", 1, 269)];
         let a = cand("a", local.clone());
         let b = cand("b", local.clone());
         let w = Weights::default();
@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn weak_candidates_are_no_match() {
-        let local = vec![track("晴天", 1, 269)];
+        let local = vec![track("晚风", 1, 269)];
         let far = ReleaseCandidate {
             release_id: "x".into(),
             title: Some("完全无关".into()),
@@ -289,9 +289,9 @@ mod tests {
     #[test]
     fn track_count_mismatch_penalized() {
         let local = vec![
-            track("以父之名", 1, 342),
-            track("晴天", 2, 269),
-            track("东风破", 3, 320),
+            track("长夜将明", 1, 342),
+            track("晚风", 2, 269),
+            track("西窗烛", 3, 320),
         ];
         let mut c = cand("c", local.clone());
         c.track_count = Some(20);
@@ -299,7 +299,7 @@ mod tests {
         let s = score_album(0, &local, &c, &w);
         assert!(s.track_count_penalty > 0.0);
         // 小样本不罚
-        let small = vec![track("晴天", 1, 269)];
+        let small = vec![track("晚风", 1, 269)];
         let mut c2 = cand("c2", small.clone());
         c2.track_count = Some(20);
         let s2 = score_album(0, &small, &c2, &w);
@@ -324,10 +324,10 @@ mod tests {
 
     fn album4() -> Vec<TrackMeta> {
         vec![
-            track("以父之名", 1, 342),
-            track("懦夫", 2, 231),
-            track("晴天", 3, 269),
-            track("东风破", 4, 320),
+            track("长夜将明", 1, 342),
+            track("旅人", 2, 231),
+            track("晚风", 3, 269),
+            track("西窗烛", 4, 320),
         ]
     }
 
@@ -382,9 +382,9 @@ mod tests {
     #[test]
     fn three_track_album_with_one_wrong_track_is_review() {
         let local = vec![
-            track("以父之名", 1, 342),
-            track("懦夫", 2, 231),
-            track("晴天", 3, 269),
+            track("长夜将明", 1, 342),
+            track("旅人", 2, 231),
+            track("晚风", 3, 269),
         ];
         let mut remote = local.clone();
         remote[2] = garbage_track(7, 265); // 时长只差 4s ⇒ 仍配得上，但内容完全不对
@@ -448,9 +448,9 @@ mod tests {
     #[test]
     fn small_album_with_unpaired_track_blocks_auto() {
         let local = vec![
-            track("以父之名", 1, 342),
-            track("懦夫", 2, 231),
-            track("晴天", 3, 269),
+            track("长夜将明", 1, 342),
+            track("旅人", 2, 231),
+            track("晚风", 3, 269),
         ];
         let mut remote = local.clone();
         // 第 3 首时长差 1231s ⇒ 被时长硬约束拒配 ⇒ 一首都没配上
@@ -539,7 +539,7 @@ mod tests {
         let local: Vec<TrackMeta> = vec![TrackMeta {
             artist: None,
             album_artist: None,
-            ..track("晴天", 3, 269)
+            ..track("晚风", 3, 269)
         }];
         let exact = cand("c", local.clone());
         let w = Weights::default();
@@ -556,8 +556,8 @@ mod tests {
         );
         assert_eq!(decide(&[s], 0.85, 0.50, 0.05), Decision::Review);
         // 对照：清单写了歌手时同样候选必须能 auto。
-        let with_artist = cand("c2", vec![track("晴天", 3, 269)]);
-        let local_with_artist = vec![track("晴天", 3, 269)];
+        let with_artist = cand("c2", vec![track("晚风", 3, 269)]);
+        let local_with_artist = vec![track("晚风", 3, 269)];
         let s2 = score_album(0, &local_with_artist, &with_artist, &w);
         assert_eq!(decide(&[s2], 0.80, 0.50, 0.05), Decision::Auto(0));
     }
@@ -568,7 +568,7 @@ mod tests {
         let blank = vec![TrackMeta {
             artist: Some("   ".into()),
             album_artist: None,
-            ..track("晴天", 3, 269)
+            ..track("晚风", 3, 269)
         }];
         let s = score_album(0, &blank, &cand("c", blank.clone()), &w);
         assert!(
@@ -578,8 +578,8 @@ mod tests {
         );
         let fallback = vec![TrackMeta {
             artist: None,
-            album_artist: Some("周杰伦".into()),
-            ..track("晴天", 3, 269)
+            album_artist: Some("陆云舟".into()),
+            ..track("晚风", 3, 269)
         }];
         let s2 = score_album(0, &fallback, &cand("c2", fallback.clone()), &w);
         assert_eq!(decide(&[s2], 0.80, 0.50, 0.05), Decision::Auto(0));
@@ -629,16 +629,16 @@ mod tests {
     fn album_score_reports_missing_tracks_and_penalty() {
         // 本地 5 首，源只给了 3 首（另 2 首缺轨），且轨号整体 +1
         let local = vec![
-            track("以父之名", 1, 342),
-            track("懦夫", 2, 231),
-            track("晴天", 3, 269),
-            track("东风破", 4, 320),
-            track("你听得到", 5, 300),
+            track("长夜将明", 1, 342),
+            track("旅人", 2, 231),
+            track("晚风", 3, 269),
+            track("西窗烛", 4, 320),
+            track("你能听见", 5, 300),
         ];
         let remote = vec![
-            track("以父之名", 2, 342),
-            track("东风破", 5, 320),
-            track("你听得到", 6, 300),
+            track("长夜将明", 2, 342),
+            track("西窗烛", 5, 320),
+            track("你能听见", 6, 300),
         ];
         let c = cand("c", remote);
         let w = Weights::default();
@@ -661,7 +661,7 @@ mod tests {
     #[test]
     fn no_track_list_means_no_min_pair() {
         // 元数据级粗排没有逐曲对齐，就没有「最差一首」这一票
-        let local = vec![track("晴天", 1, 269)];
+        let local = vec![track("晚风", 1, 269)];
         let mut c = cand("c", local.clone());
         c.tracks.clear();
         let w = Weights::default();

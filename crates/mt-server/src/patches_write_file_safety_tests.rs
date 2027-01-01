@@ -112,7 +112,7 @@ fn write_file_keeps_tags_the_db_does_not_have() {
     // 库里只有艺术家（tag 行稀疏：title 为空）
     e.conn
         .execute(
-            "INSERT INTO tag (track_id, artist) VALUES (1, '周杰伦')",
+            "INSERT INTO tag (track_id, artist) VALUES (1, '陆云舟')",
             [],
         )
         .unwrap();
@@ -128,7 +128,7 @@ fn write_file_keeps_tags_the_db_does_not_have() {
     );
     assert_eq!(
         after.artist.as_deref(),
-        Some("周杰伦"),
+        Some("陆云舟"),
         "DB 有的值要写进文件"
     );
     let _ = std::fs::remove_dir_all(e.dir);
@@ -173,7 +173,7 @@ fn write_file_field_lock_skips_only_that_field() {
     write_file_tag(&path, mt_core::Field::Title, "文件旧标题");
     e.conn
         .execute(
-            "INSERT INTO tag (track_id, title, artist) VALUES (1, '新标题', '周杰伦')",
+            "INSERT INTO tag (track_id, title, artist) VALUES (1, '新标题', '陆云舟')",
             [],
         )
         .unwrap();
@@ -194,7 +194,7 @@ fn write_file_field_lock_skips_only_that_field() {
         Some("文件旧标题"),
         "被锁的字段不能被改"
     );
-    assert_eq!(after.artist.as_deref(), Some("周杰伦"), "没被锁的字段照写");
+    assert_eq!(after.artist.as_deref(), Some("陆云舟"), "没被锁的字段照写");
     // 库里被锁字段的值要保住（不能被文件旧值回灌）
     let db = mt_db::repo::current_tags_from_tag_row(&e.conn, TrackId(1))
         .unwrap()
@@ -217,7 +217,7 @@ fn write_file_respects_track_level_nooverwrite_lock() {
     write_file_tag(&path, mt_core::Field::Title, "文件旧标题");
     e.conn
         .execute(
-            "INSERT INTO tag (track_id, title, album) VALUES (1, '新标题', '叶惠美')",
+            "INSERT INTO tag (track_id, title, album) VALUES (1, '新标题', '晨雾岭')",
             [],
         )
         .unwrap();
@@ -234,7 +234,7 @@ fn write_file_respects_track_level_nooverwrite_lock() {
     );
     assert_eq!(
         after.album.as_deref(),
-        Some("叶惠美"),
+        Some("晨雾岭"),
         "禁覆盖只拦覆盖，空字段照写"
     );
     let _ = std::fs::remove_dir_all(e.dir);

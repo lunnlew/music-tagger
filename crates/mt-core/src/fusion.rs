@@ -82,12 +82,12 @@ mod tests {
         let c = FieldCandidate {
             field: "album".into(),
             source: "musicbrainz".into(),
-            to: Some("Abbey Road".into()),
+            to: Some("Willow Lane".into()),
             score: None,
             alternatives: vec![FieldCandidate {
                 field: "album".into(),
                 source: "nfo".into(),
-                to: Some("Abbey Road (Remaster)".into()),
+                to: Some("Willow Lane (Remaster)".into()),
                 score: None,
                 alternatives: Vec::new(),
             }],
@@ -95,7 +95,7 @@ mod tests {
         let v = serde_json::to_value(&c).expect("serialize candidate");
         assert_eq!(v["field"], "album");
         assert_eq!(v["source"], "musicbrainz");
-        assert_eq!(v["to"], "Abbey Road");
+        assert_eq!(v["to"], "Willow Lane");
         assert_eq!(v["alternatives"][0]["source"], "nfo");
     }
 }

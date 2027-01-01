@@ -20,7 +20,7 @@ pub struct SearchKeys {
     pub title_norm: Option<String>,
     pub artist_norm: Option<String>,
     pub album_norm: Option<String>,
-    /// 首字母 + 全拼拼接（如 `qtqingtian`）：首字母在前，前缀索引更常用
+    /// 首字母 + 全拼拼接（如 `wfwanfeng`）：首字母在前，前缀索引更常用
     pub title_py: Option<String>,
     pub artist_py: Option<String>,
     pub album_py: Option<String>,
@@ -31,7 +31,7 @@ pub struct SearchKeys {
 /// 这是**唯一**的归一化实现：打分（`score`）、文本源比对、搜索键都用它。
 /// 之前有四份（`score::normalize` 不做简繁、`search::normalized` 不做全角、
 /// `textsearch::normalize`、`matcher::norm`），同一首歌在不同链路上会得到
-/// 不同结论——「樂與怒」在文本源链路是 1.0，在七维打分链路是 0.0。
+/// 不同结论——「風暴夜」在文本源链路是 1.0，在七维打分链路是 0.0。
 pub fn normalized(s: &str) -> String {
     let simp = to_simplified(s);
     let mut out = String::with_capacity(simp.len());
@@ -125,14 +125,14 @@ mod tests {
     #[test]
     fn pinyin_initials_then_full() {
         // 首字母在前：q t q i n g t i a n
-        assert_eq!(pinyin_key("晴天"), "qtqingtian");
-        assert_eq!(pinyin_key("周杰伦"), "zjlzhoujielun");
+        assert_eq!(pinyin_key("晚风"), "wfwanfeng");
+        assert_eq!(pinyin_key("陆云舟"), "lyzluyunzhou");
     }
 
     #[test]
     fn traditional_is_normalized_to_simplified() {
-        assert_eq!(normalized("葉惠美"), "叶惠美");
-        assert_eq!(pinyin_key("葉惠美"), "yhmyehuimei");
+        assert_eq!(normalized("晨霧嶺"), "晨雾岭");
+        assert_eq!(pinyin_key("晨霧嶺"), "cwlchenwuling");
     }
 
     #[test]
@@ -144,18 +144,18 @@ mod tests {
     #[test]
     fn search_keys_keep_raw_values_untouched() {
         let t = TagSet {
-            title: Some("晴天 (Live)".into()),
-            artist: Some("周杰倫".into()),
-            album: Some("葉惠美".into()),
+            title: Some("晚风 (Live)".into()),
+            artist: Some("陸雲舟".into()),
+            album: Some("晨霧嶺".into()),
             ..Default::default()
         };
         let k = search_keys(&t);
-        assert_eq!(k.title_norm.as_deref(), Some("晴天live"));
-        assert_eq!(k.artist_norm.as_deref(), Some("周杰伦"));
-        assert_eq!(k.album_py.as_deref(), Some("yhmyehuimei"));
+        assert_eq!(k.title_norm.as_deref(), Some("晚风live"));
+        assert_eq!(k.artist_norm.as_deref(), Some("陆云舟"));
+        assert_eq!(k.album_py.as_deref(), Some("cwlchenwuling"));
         // 原文不动
-        assert_eq!(t.artist.as_deref(), Some("周杰倫"));
-        assert_eq!(t.album.as_deref(), Some("葉惠美"));
+        assert_eq!(t.artist.as_deref(), Some("陸雲舟"));
+        assert_eq!(t.album.as_deref(), Some("晨霧嶺"));
     }
 
     #[test]

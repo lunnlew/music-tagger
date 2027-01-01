@@ -3,7 +3,7 @@
 //! 为什么自己写：`lofty` 0.22 的格式枚举里**没有 ASF**（Aac/Aiff/Ape/Flac/Mpeg/
 //! Mp4/Mpc/Opus/Vorbis/Speex/Wav/WavPack），WMA 一律报
 //! 「No format could be determined」。而真实曲库里 WMA 并不少见（本机曲库有
-//! 434 个，含整张《周杰伦 29 张 wma》），读不出来就等于这些专辑永远没有标签。
+//! 434 个，含整张《陆云舟 29 张 wma》），读不出来就等于这些专辑永远没有标签。
 //!
 //! 只读不写：这里只解析 ASF 头里的几个对象，绝不修改文件。
 //!
@@ -378,29 +378,29 @@ mod tests {
 
     #[test]
     fn parses_title_and_artist_from_content_description() {
-        let bytes = header(&[content_desc("Mojito", "周杰伦")]);
+        let bytes = header(&[content_desc("Lemonade", "陆云舟")]);
         let out = parse(&bytes).unwrap();
-        assert_eq!(out.tags.title.as_deref(), Some("Mojito"));
-        assert_eq!(out.tags.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(out.tags.title.as_deref(), Some("Lemonade"));
+        assert_eq!(out.tags.artist.as_deref(), Some("陆云舟"));
     }
 
     #[test]
     fn parses_album_year_track_from_extended() {
         let bytes = header(&[
-            content_desc("Mojito", "周杰伦"),
+            content_desc("Lemonade", "陆云舟"),
             ext_desc(&[
-                ("WM/AlbumTitle", "Mojito"),
+                ("WM/AlbumTitle", "Lemonade"),
                 ("WM/Year", "2020"),
                 ("WM/TrackNumber", "3"),
-                ("WM/AlbumArtist", "周杰伦"),
+                ("WM/AlbumArtist", "陆云舟"),
                 ("WM/Genre", "Pop"),
             ]),
         ]);
         let out = parse(&bytes).unwrap();
-        assert_eq!(out.tags.album.as_deref(), Some("Mojito"));
+        assert_eq!(out.tags.album.as_deref(), Some("Lemonade"));
         assert_eq!(out.tags.year, Some(2020));
         assert_eq!(out.tags.track_no, Some(3));
-        assert_eq!(out.tags.album_artist.as_deref(), Some("周杰伦"));
+        assert_eq!(out.tags.album_artist.as_deref(), Some("陆云舟"));
         assert_eq!(out.tags.genre.as_deref(), Some("Pop"));
     }
 
