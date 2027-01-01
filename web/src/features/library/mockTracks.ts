@@ -24,12 +24,12 @@ export interface MockTrack {
 }
 
 const TITLES = [
-  "以父之名", "懦夫", "晴天", "三年二班", "东风破", "你听得到",
-  "同一种调调", "她的睫毛", "爱情悬崖", "梯田", "双刀",
+  "长夜将明", "沉默的人", "晚风", "三年五班", "西窗月", "你听得见",
+  "不一样的节拍", "他的眼睛", "爱情海岸", "山野", "双刃",
 ] as const;
 
-const ARTISTS = ["周杰伦", "王菲", "五月天", "陈奕迅", "Radiohead"] as const;
-const ALBUMS = ["叶惠美", "寓言", "后青春期的诗", "In Rainbows"] as const;
+const ARTISTS = ["顾云舟", "苏晚晴", "极光乐队", "陈北屿", "Signalfield"] as const;
+const ALBUMS = ["旧时光", "晨雾", "远方的诗", "In Starlight"] as const;
 const SOURCES = ["MusicBrainz", "网易云", "Discogs", ""] as const;
 
 // 简单确定性伪随机（无 Math.random，保证每次一致）
@@ -75,23 +75,23 @@ export const STATUS_META: Record<TrackStatus, { cls: string; label: string }> = 
 };
 /** 与 design/library.html 完全一致的 11 首（用于视觉比对与首屏演示）。 */
 export const DESIGN_ALBUM: MockTrack[] = [
-  ["以父之名", 1, 342, "matched", "MusicBrainz"],
-  ["懦夫", 2, 208, "matched", "MusicBrainz"],
-  ["晴天", 3, 269, "pending", "网易云"],
-  ["三年二班", 4, 280, "matched", "MusicBrainz"],
-  ["东风破", 5, 315, "pending", "网易云"],
-  ["你听得到", 6, 243, "none", ""],
-  ["同一种调调", 7, 232, "none", ""],
-  ["她的睫毛", 8, 264, "matched", "MusicBrainz"],
-  ["爱情悬崖", 9, 262, "matched", "MusicBrainz"],
-  ["梯田", 10, 253, "matched", "MusicBrainz"],
-  ["双刀", 11, 292, "failed", "MusicBrainz"],
+  ["长夜将明", 1, 342, "matched", "MusicBrainz"],
+  ["沉默的人", 2, 208, "matched", "MusicBrainz"],
+  ["晚风", 3, 269, "pending", "网易云"],
+  ["三年五班", 4, 280, "matched", "MusicBrainz"],
+  ["西窗月", 5, 315, "pending", "网易云"],
+  ["你听得见", 6, 243, "none", ""],
+  ["不一样的节拍", 7, 232, "none", ""],
+  ["他的眼睛", 8, 264, "matched", "MusicBrainz"],
+  ["爱情海岸", 9, 262, "matched", "MusicBrainz"],
+  ["山野", 10, 253, "matched", "MusicBrainz"],
+  ["双刃", 11, 292, "failed", "MusicBrainz"],
 ].map(([title, track, dur, status, source], i) => ({
   id: i,
   checked: i === 1 || i === 2,
   title: title as string,
-  artist: "周杰伦",
-  album: title === "你听得到" || title === "同一种调调" ? "" : "叶惠美",
+  artist: "顾云舟",
+  album: title === "你听得见" || title === "不一样的节拍" ? "" : "旧时光",
   track: track as number,
   durationSec: dur as number,
   status: status as TrackStatus,

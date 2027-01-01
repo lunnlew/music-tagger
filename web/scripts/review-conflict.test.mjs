@@ -99,9 +99,9 @@ test("只标有分歧的字段，其它字段不受牵连", () => {
   const p = item([
     field({
       field: "title",
-      conflict_alternatives: [{ source: "qq", value: "晴天 (Live)" }],
+      conflict_alternatives: [{ source: "qq", value: "晚风 (Live)" }],
     }),
-    field({ field: "artist", to: "周杰伦" }),
+    field({ field: "artist", to: "顾云舟" }),
     field({ field: "year", to: "2003" }),
   ]);
   assert.deepEqual(conflictFields(p), ["title"]);

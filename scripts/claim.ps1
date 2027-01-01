@@ -88,7 +88,7 @@ param(
     # 生产路径不传它，行为完全不变。
     [string]$IssuesFile = '',
 
-    [string]$Repo = 'D:\workspace\music-tagger'
+    [string]$Repo = '<LOCAL_WORK>\music-tagger'
 )
 
 $ErrorActionPreference = 'Stop'

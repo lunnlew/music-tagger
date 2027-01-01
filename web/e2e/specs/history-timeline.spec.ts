@@ -23,8 +23,8 @@ const timelinePayload = {
       version_id: VERSION_ID,
       track_id: TRACK_ID,
       created_at: CREATED_AT,
-      title: "晴天",
-      artist: "周杰伦",
+      title: "晚风",
+      artist: "顾云舟",
       actor: "scrape",
       reason: "api-patch",
     },
@@ -41,7 +41,7 @@ const versionChainPayload = {
       id: VERSION_ID,
       commit_id: 1,
       tags_hash: "h",
-      tags: { title: "晴天", artist: "周杰伦" },
+      tags: { title: "晚风", artist: "顾云舟" },
       created_at: CREATED_AT,
       decision: { origin: "scrape" },
     },
@@ -67,7 +67,7 @@ test.describe("#875 全库写入时间线 [OL-38]", () => {
     // 这一条必须是真的：标题来自接口，行 id 就是版本 id。
     const row = tid(page, `history-timeline-row-${VERSION_ID}`);
     await expect(row, "接口里的版本应出现在时间线里").toBeVisible();
-    await expect(row).toContainText("晴天");
+    await expect(row).toContainText("晚风");
 
     // 计数是全库总数、列表只取最近一页（后端上限 200）：对不上时必须明说。
     await expect(tid(page, "history-timeline-truncated"), "总数大于本页时要注明只显示最近几条").toBeVisible();

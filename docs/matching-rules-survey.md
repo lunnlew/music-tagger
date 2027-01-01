@@ -225,7 +225,7 @@ results[1].distance - min_dist >= rec_gap_thresh(0.25) -> low
 - **全半角 / 兼容字符**：Unicode NFKC 把 `ＡＢＣ１２３`、`㈱`、`½` 等兼容字符折叠为常规形式；NFC/NFD 决定「é」是一个码位还是两个，直接影响编辑距离。规范：UAX #15。<https://unicode.org/reports/tr15/>
 - **简繁**：OpenCC 提供 `s2t`/`t2s`/`s2tw`/`t2hk` 等转换配置，并区分「字符级」与「词组级」转换（`邋遢`/`裡`/`著` 这类一对多必须靠词表）。<https://github.com/BYVoid/OpenCC>
   实践上要注意：**简繁统一是有损的**——「发」→「發/髮」不可逆，写回标签时不能用转换后的串覆盖原文，只能用于「比较用的归一化视图」。
-- **罗马化（romanization）**：pypinyin 支持多音字、`lazy_pinyin` 非汉字透传、声调/无声调输出；用于「周杰伦」↔「Jay Chou」这类跨语言比对时，只能作为**额外候选通道**（拼音命中给部分分），不能替代原名匹配——因为同音字极多（`张`/`章`、`丽`/`莉`）。<https://github.com/mozillazg/python-pinyin>
+- **罗马化（romanization）**：pypinyin 支持多音字、`lazy_pinyin` 非汉字透传、声调/无声调输出；用于「顾云舟」↔「Gu Yunzhou」这类跨语言比对时，只能作为**额外候选通道**（拼音命中给部分分），不能替代原名匹配——因为同音字极多（`张`/`章`、`丽`/`莉`）。<https://github.com/mozillazg/python-pinyin>
 - **反例参考**：beets 的 `unidecode` 把 CJK 转成拼音串后与拉丁标题直接比编辑距离，实际效果是「中文标题之间几乎总是低分」，它自己也没打算解决这个问题。
 
 ---

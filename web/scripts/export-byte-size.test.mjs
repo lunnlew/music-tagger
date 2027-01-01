@@ -106,8 +106,8 @@ function downloadWith(text) {
   }));
 }
 
-const CJK_CSV = "路径,标题,艺术家\nE:\\Music\\周杰伦\\七里香.flac,七里香,周杰伦\n";
-const EMOJI_CSV = "path,title\nE:\\Music\\a.flac,晴天 ☀️🎵\n";
+const CJK_CSV = "路径,标题,艺术家\nE:\\Music\\顾云舟\\九月桂.flac,九月桂,顾云舟\n";
+const EMOJI_CSV = "path,title\nE:\\Music\\a.flac,晚风 ☀️🎵\n";
 const ASCII_CSV = "path,title\nE:\\Music\\a.flac,Sunny Day\n";
 
 test("中文导出：报的字节数等于交给浏览器的 Blob 大小", async () => {

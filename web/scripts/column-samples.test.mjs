@@ -53,15 +53,15 @@ const { columnSamples } = compile();
 
 test("第一行某列为空时取后面第一个非空值", () => {
   const rows = [
-    ["晴天", "", ""],
-    ["稻香", "", "华语"],
-    ["以父之名", "USRC17607839", "华语"],
+    ["晚风", "", ""],
+    ["麦浪", "", "华语"],
+    ["长夜将明", "USRC17607839", "华语"],
   ];
-  assert.deepEqual(columnSamples(["title", "isrc", "language"], rows), ["晴天", "USRC17607839", "华语"]);
+  assert.deepEqual(columnSamples(["title", "isrc", "language"], rows), ["晚风", "USRC17607839", "华语"]);
 });
 
 test("整列都空才返回空串（界面继续显示破折号）", () => {
-  assert.deepEqual(columnSamples(["title", "isrc"], [["晴天", ""], ["稻香", ""]]), ["晴天", ""]);
+  assert.deepEqual(columnSamples(["title", "isrc"], [["晚风", ""], ["麦浪", ""]]), ["晚风", ""]);
   assert.deepEqual(columnSamples(["title"], []), [""]);
 });
 
@@ -70,7 +70,7 @@ test("纯空白单元格不算非空值", () => {
 });
 
 test("短行按空处理、不越界，列顺序与表头一一对应", () => {
-  const samples = columnSamples(["path", "title", "artist", "year"], [["t1.flac"], ["t2.flac", "稻香", "周杰伦", "2004"]]);
-  assert.deepEqual(samples, ["t1.flac", "稻香", "周杰伦", "2004"]);
+  const samples = columnSamples(["path", "title", "artist", "year"], [["t1.flac"], ["t2.flac", "麦浪", "顾云舟", "2004"]]);
+  assert.deepEqual(samples, ["t1.flac", "麦浪", "顾云舟", "2004"]);
   assert.equal(samples.length, 4);
 });

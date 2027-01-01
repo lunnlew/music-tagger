@@ -18,10 +18,10 @@ import { pairComparison } from "../src/features/library/duplicates.ts";
 
 const m = (over = {}) => ({
   track_id: 1,
-  rel_path: "lossless/晴天.flac",
+  rel_path: "lossless/晚风.flac",
   file_size: 1024,
-  title: "晴天",
-  artist: "周杰伦",
+  title: "晚风",
+  artist: "顾云舟",
   format: "flac",
   lossless: true,
   ...over,
@@ -31,18 +31,18 @@ const g = (over = {}) => ({
   key: "exact:1,2",
   count: 2,
   total_bytes: 2048,
-  paths: ["lossless/晴天.flac", "lossless/晴天.flac"],
+  paths: ["lossless/晚风.flac", "lossless/晚风.flac"],
   track_ids: [1, 2],
   members: [m(), m({ track_id: 2 })],
-  title: "晴天",
-  artist: "周杰伦",
+  title: "晚风",
+  artist: "顾云舟",
   ...over,
 });
 
 test("#746 两条成员指向同一路径 → same-path，不按「两版差异」比对", () => {
   const pair = pairComparison(g({ members: [m(), m({ track_id: 2 })] }));
   assert.equal(pair.kind, "same-path", "同一个文件不是两个副本");
-  assert.equal(pair.path, "lossless/晴天.flac");
+  assert.equal(pair.path, "lossless/晚风.flac");
 });
 
 test("#746 成员不足两条 → insufficient（整块不出现，不能取 [0]/[1]）", () => {
@@ -62,7 +62,7 @@ test("#746 两个不同文件 → diff，逐项列出真的不同的地方", () 
         m(),
         m({
           track_id: 2,
-          rel_path: "mp3/晴天.mp3",
+          rel_path: "mp3/晚风.mp3",
           file_size: 1024 * 1024,
           format: "mp3",
           lossless: false,

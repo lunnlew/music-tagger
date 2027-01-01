@@ -32,8 +32,8 @@ const m = (over = {}) => ({
   track_id: 1,
   rel_path: "a/b.flac",
   file_size: 1024,
-  title: "晴天",
-  artist: "周杰伦",
+  title: "晚风",
+  artist: "顾云舟",
   format: "flac",
   lossless: true,
   ...over,
@@ -43,21 +43,21 @@ const g = (over = {}) => ({
   key: "exact:1,2",
   count: 2,
   total_bytes: 3 * 1024 * 1024,
-  paths: ["lossless/晴天.flac", "mp3/晴天.mp3"],
+  paths: ["lossless/晚风.flac", "mp3/晚风.mp3"],
   track_ids: [1, 2],
   members: [
-    m({ track_id: 1, rel_path: "lossless/晴天.flac", file_size: 3 * 1024 * 1024 }),
+    m({ track_id: 1, rel_path: "lossless/晚风.flac", file_size: 3 * 1024 * 1024 }),
     m({
       track_id: 2,
-      rel_path: "mp3/晴天.mp3",
+      rel_path: "mp3/晚风.mp3",
       file_size: 1024 * 1024,
       format: "mp3",
       lossless: false,
     }),
   ],
   suggested_keep_track_id: 1,
-  title: "晴天",
-  artist: "周杰伦",
+  title: "晚风",
+  artist: "顾云舟",
   ...over,
 });
 
@@ -125,11 +125,11 @@ test("#491 体积格式化：B 不带小数，KB/MB/GB 保留一位", () => {
 });
 
 test("#491 组标签优先「标题 · 艺术家」，退化到文件名", () => {
-  assert.equal(groupLabel(g()), "晴天 · 周杰伦");
-  assert.equal(groupLabel(g({ artist: "" })), "晴天");
+  assert.equal(groupLabel(g()), "晚风 · 顾云舟");
+  assert.equal(groupLabel(g({ artist: "" })), "晚风");
   assert.equal(
-    groupLabel(g({ title: "", artist: "", paths: ["x/以父之名.flac"] })),
-    "以父之名.flac",
+    groupLabel(g({ title: "", artist: "", paths: ["x/长夜将明.flac"] })),
+    "长夜将明.flac",
     "没有标签时要退回文件名，不能显示空标题",
   );
 });
@@ -155,15 +155,15 @@ test("#491 组内差异只列真的不同的项（相同值不上屏）", () => 
 
 test("#491 搜索按组标签或任一成员路径命中，不区分大小写", () => {
   const groups = [
-    g({ key: "a", title: "晴天", paths: ["lossless/晴天.flac", "mp3/晴天.mp3"] }),
+    g({ key: "a", title: "晚风", paths: ["lossless/晚风.flac", "mp3/晚风.mp3"] }),
     g({
       key: "b",
-      title: "夜曲",
-      paths: ["other/夜曲.flac"],
-      members: [m({ rel_path: "other/夜曲.flac", title: "夜曲" })],
+      title: "晚歌",
+      paths: ["other/晚歌.flac"],
+      members: [m({ rel_path: "other/晚歌.flac", title: "晚歌" })],
     }),
   ];
-  assert.deepEqual(filterGroups(groups, "夜曲").map((x) => x.key), ["b"]);
+  assert.deepEqual(filterGroups(groups, "晚歌").map((x) => x.key), ["b"]);
   assert.deepEqual(filterGroups(groups, "MP3").map((x) => x.key), ["a"], "应按成员路径匹配");
   assert.deepEqual(filterGroups(groups, "  ").map((x) => x.key), ["a", "b"], "空词不过滤");
   assert.deepEqual(filterGroups(groups, "不存在"), []);
@@ -230,7 +230,7 @@ test("#746 组里没有 members 字段时降级成空，不抛 TypeError", () =>
   assert.equal(reclaimableBytes(noMembers), 0, "算不出可回收体积时按 0 显示");
 
   assert.deepEqual(
-    filterGroups([noMembers], "晴天").map((x) => x.key),
+    filterGroups([noMembers], "晚风").map((x) => x.key),
     ["exact:1,2"],
     "搜索仍按标题命中，不能因为缺 members 整组消失",
   );

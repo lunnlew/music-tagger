@@ -90,14 +90,14 @@ function scanWith(payload) {
 
 test("scan 把 `<编码>: <文本>` 候选归一成结构化对象", async () => {
   const res = await scanWith({
-    rows: [{ ...baseRow, candidates: ["GB18030: 晴天", "BIG5: 晴天"] }],
+    rows: [{ ...baseRow, candidates: ["GB18030: 晚风", "BIG5: 晚风"] }],
     scanned: 1,
     repair: 0,
     ambiguous: 1,
   });
   assert.deepEqual(res.rows[0].candidates, [
-    { encoding: "GB18030", text: "晴天" },
-    { encoding: "BIG5", text: "晴天" },
+    { encoding: "GB18030", text: "晚风" },
+    { encoding: "BIG5", text: "晚风" },
   ]);
 });
 

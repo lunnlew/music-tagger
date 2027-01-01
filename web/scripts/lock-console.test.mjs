@@ -37,15 +37,15 @@ const row = (over = {}) => ({
   owner: "ui",
   acquired_at: 1_760_000_000,
   track_id: 42,
-  track_title: "晴天",
+  track_title: "晚风",
   ...over,
 });
 
 test("#492 按范围筛选：只留该范围，`all` 原样返回全部", () => {
   const items = [
     row({ id: 1, scope: "library", target_key: "7", track_id: null, track_title: null }),
-    row({ id: 2, scope: "dir", target_key: "周杰伦/叶惠美", track_id: null, track_title: null }),
-    row({ id: 3, scope: "album", target_key: "周杰伦\u001f叶惠美", track_id: null, track_title: null }),
+    row({ id: 2, scope: "dir", target_key: "顾云舟/旧时光", track_id: null, track_title: null }),
+    row({ id: 3, scope: "album", target_key: "顾云舟\u001f旧时光", track_id: null, track_title: null }),
     row({ id: 4, scope: "track", target_key: "42", track_id: 42 }),
     row({ id: 5, scope: "field", target_key: "42:title", track_id: 42 }),
   ];
@@ -99,18 +99,18 @@ test("#492 行标题：库给编号，目录/专辑给键，曲目/字段给歌�
     "整个库 #7",
   );
   assert.equal(
-    targetLabel(row({ scope: "dir", target_key: "周杰伦/叶惠美", track_id: null, track_title: null }), identity),
-    "周杰伦/叶惠美",
+    targetLabel(row({ scope: "dir", target_key: "顾云舟/旧时光", track_id: null, track_title: null }), identity),
+    "顾云舟/旧时光",
   );
   assert.equal(
-    targetLabel(row({ scope: "album", target_key: "周杰伦\u001f叶惠美", track_id: null, track_title: null }), identity),
-    "周杰伦\u001f叶惠美",
+    targetLabel(row({ scope: "album", target_key: "顾云舟\u001f旧时光", track_id: null, track_title: null }), identity),
+    "顾云舟\u001f旧时光",
   );
-  assert.equal(targetLabel(row({ scope: "track", track_title: "晴天" }), identity), "晴天");
+  assert.equal(targetLabel(row({ scope: "track", track_title: "晚风" }), identity), "晚风");
   // 字段锁：`42:title` → 歌名 + 字段名，不能让曲目 id 把字段名挤掉
   assert.equal(
-    targetLabel(row({ scope: "field", target_key: "42:title", track_title: "晴天" }), identity),
-    "晴天 · title",
+    targetLabel(row({ scope: "field", target_key: "42:title", track_title: "晚风" }), identity),
+    "晚风 · title",
   );
   // 没有 join 到曲目信息时也不能显示空标题
   assert.equal(

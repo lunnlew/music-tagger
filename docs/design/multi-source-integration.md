@@ -200,10 +200,10 @@ pub struct FusedProposal {
 
 | 输入 | 结果 |
 |---|---|
-| Abbey Road / The Beatles | 10 条，`pick_best` → **The Beatles - Abbey Road（2019）**，厂牌已净化成 `Apple Records` |
-| 乐与怒 / Beyond | 0 条（Discogs 对中文专辑名覆盖差，符合 M3 评估） |
+| Harbour Road / The Pebbles | 10 条，`pick_best` → **The Pebbles - Harbour Road（2019）**，厂牌已净化成 `Orchard Records` |
+| 海风与火 / Farland | 0 条（Discogs 对中文专辑名覆盖差，符合 M3 评估） |
 
-- 配置来源：`.env` 的 `MT_DISCOGS_KEY` → `source=env`、`key_hint=…JXPW`。
+- 配置来源：`.env` 的 `MT_DISCOGS_KEY` → `source=env`、`key_hint=…AB12`。
 - 单元测试：`mt-sources` 6 个（搜索解析/详情解析/缓存/标题拆分）+ `mt-server` 5 个
   （pick_best/缓存/空专辑/建议只补缺失/env 优先级）；mt-server 共 96 个全绿。
 - 桌面回归 23/23、控制台 0 错误。
@@ -236,18 +236,18 @@ pub struct FusedProposal {
 
 实测踩到的坑（都已处理）：
 
-- `country=CN` 会让华语专辑**返回 0 条**（`Abbey Road The Beatles` 加 CN 也是 0）；
+- `country=CN` 会让华语专辑**返回 0 条**（`Harbour Road The Pebbles` 加 CN 也是 0）；
   去掉 country 反而正常，所以**不传 country**。
 - 响应 `Content-Type` 是 `text/javascript`，按 JSON 解析即可。
-- 检索很模糊：`叶惠美 周杰伦` 会返回完全无关的古典专辑 →
+- 检索很模糊：`旧时光 顾云舟` 会返回完全无关的古典专辑 →
   必须用专辑/艺术家相似度过滤（阈值 0.6 / 0.5）。
 - 大图：把 `artworkUrl100` 里的 `100x100bb` 换成 `600x600bb`（同 CDN，无需额外请求）。
-- **中文覆盖好**：`乐与怒 Beyond` 能命中 Beyond - 樂與怒（Discogs 同查询 0 条）。
+- **中文覆盖好**：`海风与火 Farland` 能命中 Farland - 海風與火（Discogs 同查询 0 条）。
 
 ### 8.3 简繁问题（顺带修的一个真 bug）
 
 `mt_core::score::similarity` 只做小写/去标点，不做简繁转换，于是
-「樂與怒」与「乐与怒」相似度极低 → iTunes 结果被误过滤。
+「海風與火」与「海风与火」相似度极低 → iTunes 结果被误过滤。
 新增 `mt_core::score::text_similarity`（先 OpenCC t2s 归一化再比），
 封面与 Discogs 的匹配都改用它，并有测试
 `text_similarity_ignores_traditional_vs_simplified`。
@@ -293,11 +293,11 @@ groups_detail[]`。`groups_detail` 每张专辑给出 `tracks / need / source / 
 | 执行 | 16.4 s，落地 `covers/5.jpg`（64013 B） |
 | 再执行一次 | `applied=0, skipped_existing=1`（幂等） |
 | UI 预览 | “Can fill 1 tracks (1 albums)… 1 more albums had no cover found” |
-| UI 执行 | “Filled 1 tracks (failed 0, no source 12) · No cover found: 黄家驹原作精选集” |
+| UI 执行 | “Filled 1 tracks (failed 0, no source 12) · No cover found: 方远作品精选集” |
 
-**诚实的失败**：`黄家驹原作精选集` 是合辑，CAA/iTunes 都没有这张，
+**诚实的失败**：`方远作品精选集` 是合辑，CAA/iTunes 都没有这张，
 所以 11 首被判「没找到封面」而不是随便配一张错图——这是刻意的取舍。
-同专辑简繁混写（`乐与怒` / `樂與怒`）会归到同一组，
+同专辑简繁混写（`海风与火` / `海風與火`）会归到同一组，
 有单测 `groups_by_album_with_script_normalization` 锁定。
 
 ### 8.7 列表页封面可见性（2026-11-23）
@@ -359,7 +359,7 @@ Discogs 详情的 `tracklist[]` 本来就拿得到，但没有被用起来。现
 实测（容器内，把一首临时改成 Discogs 认识的专辑）：建议 `track_no: "7" → "1"`、`source=discogs`，
 同批其它字段来自 MusicBrainz 不冲突。
 
-**刻意的取舍**：不做模糊匹配。`冲开一切 (Live)` 若模糊命中碟里的 `冲开一切`，
+**刻意的取舍**：不做模糊匹配。`一路向前 (Live)` 若模糊命中碟里的 `一路向前`，
 会把现场版写成录音室版的序号——写错序号比不给建议更糟。
 
 ### 8.11 批量写音频（T52，2026-11-23）
@@ -408,8 +408,8 @@ Discogs 之前只用了 `cover_image` 这个**小缩略图**字段，大图白�
   - iTunes 是通用数字封面（干净但可能不是同一版），放最后
 - 没配 token → `lookup` 返回 None → 静默跳过，不影响原有链路
 
-实测（真实 API，token 走 env）：`Abbey Road` release 14186441 有 5 张图，
-primary 592×600，排序后 primary 在最前。中文专辑 Discogs 覆盖仍差（`乐与怒` 搜不到），
+实测（真实 API，token 走 env）：`Harbour Road` release 14186441 有 5 张图，
+primary 592×600，排序后 primary 在最前。中文专辑 Discogs 覆盖仍差（`海风与火` 搜不到），
 所以这条源主要补西方专辑。
 
 ### 8.14 端到端冒烟进 CI（2026-11-23）

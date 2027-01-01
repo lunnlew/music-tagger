@@ -117,7 +117,7 @@ const KINDS = ["artists", "albums", "folders"];
 function oneItem(kind) {
   return kind === "folders"
     ? [{ name: "Rock", count: 12 }]
-    : [{ name: "Queen", count: 3, scraped: 2, coverage: 0.66 }];
+    : [{ name: "Monarch", count: 3, scraped: 2, coverage: 0.66 }];
 }
 
 /**
@@ -221,7 +221,7 @@ const CLASSES = {
       "bv-scroll",
       "bv-grid",
       "bv-card",
-      "bv-avatar bv-tone-0",
+      "bv-avatar bv-tone-4",
       "bv-name",
       "bv-meta num",
       "bv-dot",
@@ -247,7 +247,7 @@ const CLASSES = {
       "bv-scroll",
       "bv-grid",
       "bv-card",
-      "bv-cover bv-tone-0",
+      "bv-cover bv-tone-4",
       "bv-cover-label",
       "bv-name",
       "bv-meta num",
@@ -329,21 +329,21 @@ test("特征化：三视角的 placeholder / empty / unit / hint 逐字不变（
 
 test("特征化：items 与 total 的渲染结果不变", () => {
   const artists = renderBrowse("artists", {
-    items: [{ name: "Queen", count: 3, scraped: 2, coverage: 0.66 }],
+    items: [{ name: "Monarch", count: 3, scraped: 2, coverage: 0.66 }],
     total: 7,
   });
   assert.equal((artists.match(/class="bv-card"/g) || []).length, 1, "艺术家视图按卡片渲染");
   assert.ok(artists.includes('class="bv-avatar'), "艺术家视图用头像格");
-  assert.ok(artists.includes("Queen"), "艺术家视图渲染条目名");
+  assert.ok(artists.includes("Monarch"), "艺术家视图渲染条目名");
   assert.ok(artists.includes('<b class="num">7</b>'), "底部渲染总条数");
 
   const albums = renderBrowse("albums", {
-    items: [{ name: "A Night at the Opera", count: 3, scraped: 2, coverage: 0.66 }],
+    items: [{ name: "An Evening at the Theatre", count: 3, scraped: 2, coverage: 0.66 }],
     total: 7,
   });
   assert.equal((albums.match(/class="bv-card"/g) || []).length, 1, "专辑视图按卡片渲染");
   assert.ok(albums.includes('class="bv-cover'), "专辑视图用封面格");
-  assert.ok(albums.includes("A Night at the Opera"), "专辑视图渲染条目名");
+  assert.ok(albums.includes("An Evening at the Theatre"), "专辑视图渲染条目名");
 
   const folders = renderBrowse("folders", {
     items: [{ name: "Rock", count: 12 }],

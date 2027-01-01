@@ -32,7 +32,7 @@ import { confirmDialog } from "../../components/Dialog";
 export function LibraryPage() {
   const lang = useLang();
   const [sp, setSp] = useSearchParams();
-  // 侧栏点艺术家 → /library?artist=Beyond，这里把它落成搜索词
+  // 侧栏点艺术家 → /library?artist=Farland，这里把它落成搜索词
   const artistParam = sp.get("artist") ?? "";
   // ?smart= 让「复核 / 重复 / 已锁定」能有直达链接。
   // 这三个功能本来就是曲库内的原地筛选（见 Sidebar 注释），

@@ -1009,7 +1009,7 @@ test("[SWEEP-18] 设置·数据源全区：源开关可逆、Discogs 凭据与�
   await expect(page.getByText("已保存").or(page.getByText(/保存失败/)).first()).toBeVisible();
   const dgTest = page.getByRole("button", { name: "测试连接" });
   await expect(dgTest).toBeDisabled();
-  await page.getByPlaceholder("专辑名").fill("叶惠美");
+  await page.getByPlaceholder("专辑名").fill("旧时光");
   await expect(dgTest).toBeEnabled();
 
   // AcoustID：key 保存有回执；凭据摘要存在

@@ -1,13 +1,13 @@
 ﻿# 自动化契约（music-tagger）
 
-> 本文件是**唯一权威来源**。`D:\workspace\.dsh-automation\music-tagger-contract.md`
+> 本文件是**唯一权威来源**。`<LOCAL_WORK>\.dsh-automation\music-tagger-contract.md`
 > 只剩一行指向这里，不要再在那里改规则。
 >
 > 启动后先读本文件，再读它点名的子文件。**子文件里写过的细节这里不重复。**
 
 ## 1. 授权
 
-仓库 `lunnlew/music-tagger`，本地 `D:\workspace\music-tagger`，主分支 `main`。
+仓库 `lunnlew/music-tagger`，本地 `<LOCAL_WORK>\music-tagger`，主分支 `main`。
 
 **已授权**：改代码、commit、push、开 PR、过门禁后 squash merge、建/关 `auto-detected` issue、
 建 `needs-decision` issue、按 §8 关闭验收已满足的 issue。
@@ -405,7 +405,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\claim.ps1 `
 
 ## 12. 并发与 worktree
 
-- 主仓库工作树只读。每任务一棵 `D:\workspace\music-tagger-wt-<slug>` +
+- 主仓库工作树只读。每任务一棵 `<LOCAL_WORK>\music-tagger-wt-<slug>` +
   分支 `auto/YYYYMMDD-<slug>`，从 `origin/main` 建。
 - **同一文件的多个任务必须合并成一个任务**。机械执行：`claim.ps1 -Scope` 重叠即 exit 5。
 - **Docker 卷隔离**：每棵 worktree 一个 `mt-target-<slug>`，禁止共用 `mt-target`（会假红）。

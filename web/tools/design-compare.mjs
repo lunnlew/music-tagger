@@ -3,8 +3,8 @@ import { PNG } from "pngjs";
 import fs from "node:fs";
 
 const APP = "http://127.0.0.1:8087";
-const DESIGN_DIR = "D:/workspace/music-tagger/design";
-const OUT = "D:/workspace/music-tagger/research/compare";
+const DESIGN_DIR = "<LOCAL_WORK>/music-tagger/design";
+const OUT = "<LOCAL_WORK>/music-tagger/research/compare";
 fs.mkdirSync(OUT, { recursive: true });
 
 const MAP = [

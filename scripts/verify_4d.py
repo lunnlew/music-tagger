@@ -356,7 +356,7 @@ def cmd_probe(args):
                              "total": tr.get("total") if isinstance(tr, dict) else None}
         tr2, tms2 = timed(f"/api/tracks?library_id={lib_id}&limit=50&offset=60000", 3)
         res["tracks_offset_60000"] = {"ms": tms2, "items": len(tr2.get("items", [])) if isinstance(tr2, dict) else None}
-        q = urllib.parse.quote("周杰伦")
+        q = urllib.parse.quote("顾云舟")
         sr, sms = timed(f"/api/tracks?library_id={lib_id}&q={q}&limit=50", 3)
         res["search_zh"] = {"ms": sms, "items": len(sr.get("items", [])) if isinstance(sr, dict) else None}
         for name, path in [("artists", f"/api/artists?library_id={lib_id}&limit=50"),

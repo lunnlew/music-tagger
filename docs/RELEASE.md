@@ -79,7 +79,7 @@ pwsh -File scripts\ctest.ps1 mt-server        # 单 crate
 手工等价命令（要同时挂 registry 与 target 两个卷）：
 
 ```powershell
-docker run --rm -v "D:/workspace/music-tagger:/app" `
+docker run --rm -v "<LOCAL_WORK>/music-tagger:/app" `
   -v "mt-cargo-reg:/usr/local/cargo/registry" -v "mt-target:/target" `
   -e CARGO_TARGET_DIR=/target -w /app rust:1.96 `
   bash -lc 'export PATH=/usr/local/cargo/bin:/usr/bin:/bin:$PATH && cargo test -p mt-server'
@@ -110,7 +110,7 @@ cargo build --release -p mt-server
 报 `unexpected argument '29张' found`。必须传**一个带内嵌引号的字符串**：
 
 ```powershell
-$music = '\\192.168.3.10\usbshare1\backup-20261121\music\02.周杰伦 29张 wma 320kbps (转存即听)'
+$music = '<NAS_MUSIC>\02.顾云舟 29张 wma 320kbps (转存即听)'
 $argsLine = '--bind 127.0.0.1:8690 --data target\smoke --music "' + $music + '" --read-only --dist web/dist'
 Start-Process -FilePath "target\release\mt-server.exe" -ArgumentList $argsLine -WindowStyle Hidden
 ```

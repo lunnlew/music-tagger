@@ -32,7 +32,7 @@ fn main() {
             let _ = stream.write_all(resp.as_bytes());
         } else {
             // 一条最小可用的 MB release 搜索结果
-            let body = r#"{"releases":[{"id":"11111111-2222-3333-4444-555555555555","title":"Abbey Road","artist-credit":[{"name":"The Beatles"}],"date":"1969-09-26","track-count":17}]}"#;
+            let body = r#"{"releases":[{"id":"11111111-2222-3333-4444-555555555555","title":"Harbour Road","artist-credit":[{"name":"The Pebbles"}],"date":"1969-09-26","track-count":17}]}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),

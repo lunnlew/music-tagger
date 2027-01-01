@@ -376,7 +376,7 @@ export function ImportPage() {
                     setContent(e.target.value);
                     setPlan(null);
                   }}
-                  placeholder={"path,title,artist,album,year\nmusic/01.flac,冲开一切,Beyond,黄家驹原作精选集,2005"}
+                  placeholder={"path,title,artist,album,year\nmusic/01.flac,一路向前,Farland,方远作品精选集,2005"}
                 />
                 <p className="wnote" style={{ margin: "var(--s2) 0 0" }}>
                   {t("列名会自动识别（如 title / 标题 → 曲库的「标题」字段），下一步可再调整。", lang)}

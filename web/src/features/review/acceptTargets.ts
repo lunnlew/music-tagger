@@ -435,7 +435,7 @@ export function signalSummary(item: Pick<ScrapeProposalItem, "proposals">): Sign
     // - `alternatives`：其它来源给出的**同值**候选 = 一致证据（`collect_multi_source_evidence`
     //   原话「同值 = 一致证据，只进 alternatives」；后端用例 `merge_agreement_keeps_consensus_evidence`）；
     // - `conflict_alternatives`：`annotate_conflicts` 归一化后**异值**的那一半（是前者的子集口径）。
-    // 只读后者时，「两个源都说是晴天」会被判成单来源，界面于是说出
+    // 只读后者时，「两个源都说是晚风」会被判成单来源，界面于是说出
     // 「没有独立来源信号：高分只说明文字相似」——替用户下了错结论。
     for (const alt of p.alternatives ?? []) {
       if (alt.source) sources.add(alt.source);

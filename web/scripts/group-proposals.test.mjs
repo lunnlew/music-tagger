@@ -23,9 +23,9 @@ function assertNativeBaseline() {
 test("same album key groups together, different album splits, null stays single", () => {
   const groups = groupProposals(
     [
-      item(1, "周杰伦\x1f叶惠美", "叶惠美"),
-      item(2, "周杰伦\x1f叶惠美", "叶惠美"),
-      item(3, "周杰伦\x1f七里香", "七里香"),
+      item(1, "顾云舟\x1f旧时光", "旧时光"),
+      item(2, "顾云舟\x1f旧时光", "旧时光"),
+      item(3, "顾云舟\x1f九月桂", "九月桂"),
       item(4, null, ""),
       item(5, null, ""),
     ],
@@ -37,7 +37,7 @@ test("same album key groups together, different album splits, null stays single"
     [[1, 2], [3], [4], [5]],
     "同专辑合并；不同专辑与无专辑各自成组",
   );
-  assert.equal(groups[0].album, "叶惠美");
+  assert.equal(groups[0].album, "旧时光");
   assert.equal(groups[3].album, "未知专辑");
 });
 
@@ -61,9 +61,9 @@ test("grouping preserves first-seen (risk-sorted) order", () => {
 
 test("falls back to Map grouping when Object.groupBy is unavailable", () => {
   const items = [
-    item(1, "周杰伦\x1f叶惠美", "叶惠美"),
-    item(2, "周杰伦\x1f叶惠美", "叶惠美"),
-    item(3, "周杰伦\x1f七里香", "七里香"),
+    item(1, "顾云舟\x1f旧时光", "旧时光"),
+    item(2, "顾云舟\x1f旧时光", "旧时光"),
+    item(3, "顾云舟\x1f九月桂", "九月桂"),
     item(4, null, ""),
     item(5, null, ""),
   ];

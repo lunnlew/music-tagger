@@ -32,12 +32,12 @@
 
 ```sh
 # 常规（含 ignored 统计）
-docker run --rm -v "D:\workspace\music-tagger-wt-marginbounds:/app" \
+docker run --rm -v "<LOCAL_WORK>\music-tagger-wt-marginbounds:/app" \
   -v mt-cargo-reg:/usr/local/cargo/registry -v mt-target-marginbounds:/target \
   -e CARGO_TARGET_DIR=/target -w /app rust:1.96 cargo test -p mt-core
 
 # 只看 5 条 #[ignore] 用例（它们在当前实现下应全红）
-docker run --rm -v "D:\workspace\music-tagger-wt-marginbounds:/app" \
+docker run --rm -v "<LOCAL_WORK>\music-tagger-wt-marginbounds:/app" \
   -v mt-cargo-reg:/usr/local/cargo/registry -v mt-target-marginbounds:/target \
   -e CARGO_TARGET_DIR=/target -w /app rust:1.96 \
   cargo test -p mt-core --lib -- --ignored

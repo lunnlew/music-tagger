@@ -103,15 +103,15 @@ Idle
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <album>
-  <title>叶惠美</title>
-  <artist>周杰伦</artist>
-  <albumartist>周杰伦</albumartist>
+  <title>旧时光</title>
+  <artist>顾云舟</artist>
+  <albumartist>顾云舟</albumartist>
   <year>2003</year>
   <genre>华语流行</genre>
   <musicbrainzalbumid>...</musicbrainzalbumid>
   <track>
     <position>1</position>
-    <title>以父之名</title>
+    <title>长夜将明</title>
     <duration>342</duration>
   </track>
 </album>
@@ -141,7 +141,7 @@ Idle
 
 - 支持 `{field}`、`{field:02}` 补零、`[...]` 条件段（字段为空时整段省略）。
 - 默认模板把年份与碟号**连同它们的分隔符**一起收进条件段：字段为空时只少那一段，
-  不会把相邻的字面量 `-` 留在原处变成 `-01 晴天.flac` / `- 叶惠美/` 这种畸形路径段
+  不会把相邻的字面量 `-` 留在原处变成 `-01 晚风.flac` / `- 旧时光/` 这种畸形路径段
   （#498 验收 5）。字段齐全时渲染结果与旧模板逐字相同。
 - 提供 3 个预设：Picard 风格、foobar 风格、扁平（`{artist} - {title}`）。
 - 渲染结果实时预览（选 3 个样本文件），避免"批量执行后才发现模板写错"。

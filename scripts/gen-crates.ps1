@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$proj = 'D:\workspace\music-tagger'
+$proj = '<LOCAL_WORK>\music-tagger'
 
 $crates = [ordered]@{
   'core'    = 'Domain model, scoring, templates, version semantics. spec/SPEC-m-core.md'

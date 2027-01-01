@@ -90,14 +90,14 @@ test("#496 凭据：没配置时说明怎么填，不留「看不出是哪一个
 test("#496 凭据：界面配置的已保存值显示尾号与来源，placeholder 只回答「要不要改」", () => {
   const client = require(compileClient());
   const lines = client.credentialLines(
-    { has_key: true, key_hint: "…JXPW", source: "db" },
+    { has_key: true, key_hint: "…AB12", source: "db" },
     t,
     LABEL,
     MISSING,
   );
   assert.equal(lines.state, "saved-ui");
-  assert.equal(lines.tail, "…JXPW");
-  assert.match(lines.summary, /…JXPW/, "尾号要出现在说明行里");
+  assert.equal(lines.tail, "…AB12");
+  assert.match(lines.summary, /…AB12/, "尾号要出现在说明行里");
   assert.match(lines.summary, /界面配置/, "来源必须写明");
   assert.doesNotMatch(lines.summary, /覆盖/, "界面配置不需要再解释「谁覆盖谁」");
   assert.match(lines.placeholder, /留空/, "placeholder 只提示留空的语义");

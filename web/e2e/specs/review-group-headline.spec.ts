@@ -44,11 +44,11 @@ test("[OL-11:review-group-headline] 专辑组头显示建议条数与组内最�
   // 第一组三首：风险 0.20 / 0.62 / 0.35 ⇒ 组头必须报 62（最大值，不是平均 39）
   // 第二组两首：都没有 risk 键 ⇒ 只显示「2 条建议」，没有风险段
   const items = [
-    item(911, "k-a", "叶惠美", 0.2),
-    item(912, "k-a", "叶惠美", 0.62),
-    item(913, "k-a", "叶惠美", 0.35),
-    item(921, "k-b", "七里香"),
-    item(922, "k-b", "七里香"),
+    item(911, "k-a", "旧时光", 0.2),
+    item(912, "k-a", "旧时光", 0.62),
+    item(913, "k-a", "旧时光", 0.35),
+    item(921, "k-b", "九月桂"),
+    item(922, "k-b", "九月桂"),
   ];
   await page.route("**/api/scrape/proposals*", (route) =>
     route.fulfill({

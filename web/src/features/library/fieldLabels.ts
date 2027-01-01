@@ -3,7 +3,7 @@
  *
  * 之前这张表在 5 个文件里各抄一份（`DetailPanel` / `QueueBar` / `MatchPage` /
  * `ReviewPage` / `TrackPage`），而**写盘确认弹窗根本没有它** —— 用户点「写入文件」
- * 看到的是 `title: 晴天 → 晴天`、`album: …` 这样的原始字段 key。
+ * 看到的是 `title: 晚风 → 晚风`、`album: …` 这样的原始字段 key。
  *
  * 现在统一在这里定义，调用点一律 `t(FIELD_LABEL[x.field] ?? x.field)`：
  * 拿不到标签时退回 key 本身，绝不吞掉字段信息。

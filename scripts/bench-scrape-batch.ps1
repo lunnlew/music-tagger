@@ -13,7 +13,7 @@
 #
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-scrape-batch.ps1 `
-#     -Music "\\192.168.3.10\usbshare1\backup-20261121\music\BEYOND"
+#     -Music "<NAS_MUSIC>\FARLAND"
 #
 # 说明：
 #   - 音乐目录**只读**使用（服务端带 --read-only 启动），不写、不改名、不删除
@@ -118,7 +118,7 @@ function Start-Server([string]$DataDir) {
     $out = Join-Path $DataDir "srv.out"
     $err = Join-Path $DataDir "srv.err"
     # 整条命令行自己拼并**显式加引号**：Start-Process -ArgumentList 数组不会给带空格的
-    # 参数加引号（"豆瓣音乐TOP榜 无损音乐合集\002 ..." 会被拆成两个参数，服务端直接报
+    # 参数加引号（"云端音乐TOP榜 无损音乐合集\002 ..." 会被拆成两个参数，服务端直接报
     # "unexpected argument" 起不来）。这里按 Windows 命令行规则手动加引号。
     $argLine = '--bind "127.0.0.1:{0}" --data "{1}" --music "{2}" --read-only --dist "web/dist"' -f $Port, $DataDir, $MusicDir
     $p = Start-Process -FilePath $ServerBin -WindowStyle Hidden -PassThru -WorkingDirectory $root `

@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
-$dir = 'D:\workspace\music-tagger\crates\mt-app\icons'
+$dir = '<LOCAL_WORK>\music-tagger\crates\mt-app\icons'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
 $bg = [System.Drawing.Color]::FromArgb(255, 204, 69, 32)

@@ -13,7 +13,7 @@
    - 自动刮削：AcoustID 置信度 + `textsearch` 的 0.60/0.25/0.15；
    - 手动匹配：`mt-core` 七维加权 + `normalized_total`；
    - 专辑级：`align` + `score_album` + `decide`，**只被 mt-eval 调用，线上零接入**。
-3. **最大正确性缺陷**：主打分链路 `score::similarity` 不做简繁转换，而 `text_similarity` 做。结果「樂與怒/乐与怒」在 MB/七维链路是 0 分，在文本源链路是 1 分；正确候选可能因简体/繁体差异被直接淘汰。
+3. **最大正确性缺陷**：主打分链路 `score::similarity` 不做简繁转换，而 `text_similarity` 做。结果「海風與火/海风与火」在 MB/七维链路是 0 分，在文本源链路是 1 分；正确候选可能因简体/繁体差异被直接淘汰。
 4. **最大召回缺陷**：AcoustID 返回「没有匹配结果」时直接记 `noop`，**不再走任何文本源**。AcoustID 覆盖约 54%，剩余约 46%（含无指纹/指纹算不出）在自动链路里没有第二次机会。
 5. **最大自动化缺陷**：应用自身提供的入口从不请求 L2/L3（交互接受都是 `User`，后台批量固定 `Policy{L1}`），所以设置里的 L2/L3 实际不生效；熔断后的「确认恢复」接口 404，默认配置下一旦熔断无法从界面恢复。
 6. **最大度量缺陷**：golden set 只有 21 张（15 known-good + 6 ambiguous），候选由答案自身合成，holdout 从不评估，CI 只在 tag/手动触发；现有 `recall=1.000` 不能证明线上精度，更不能支撑「auto precision ≥ 99%」。
@@ -81,7 +81,7 @@ track
 
 后果：
 
-- 「樂與怒」/「乐与怒」在七维链路 **0.000**，在文本源链路 **1.000**；同一首歌在 MB 分支被杀、在网易云分支通过。
+- 「海風與火」/「海风与火」在七维链路 **0.000**，在文本源链路 **1.000**；同一首歌在 MB 分支被杀、在网易云分支通过。
 - 全角字母「ＡＢＣ」在七维链路被折成 `abc`，在文本源链路保留全角，无法与 `ABC` 相等。
 - `fuse.rs` 用 `score::normalize`，即使接线也做不了简繁融合。
 
@@ -95,12 +95,12 @@ track
 
 | 输入 | 七维 `similarity` | 说明 |
 |---|---|---|
-| 樂與怒 / 乐与怒 | 0.000 | 简繁不统一 |
-| 晴天 / 雨天 | 0.000 | 两字标题只有一个 bigram，错一字即 0 |
-| 晴天 / 晴 | 0.850 | 子串规则 |
-| Love / Love Story | 0.850 | 子串规则过宽 |
-| 晴天 / 晴天 (Live) | 0.850 | 版本标记没有独立维度 |
-| Lemon / レモン | 0.000 | 跨脚本无解 |
+| 海風與火 / 海风与火 | 0.000 | 简繁不统一 |
+| 晚风 / 细雨 | 0.000 | 两字标题只有一个 bigram，错一字即 0 |
+| 晚风 / 晚 | 0.850 | 子串规则 |
+| Love / Love Letter | 0.850 | 子串规则过宽 |
+| 晚风 / 晚天 (Live) | 0.850 | 版本标记没有独立维度 |
+| Melon / メロン | 0.000 | 跨脚本无解 |
 
 ### 2.3 七维打分（`score.rs`）
 
@@ -111,7 +111,7 @@ track
 - `duration_sim` 是 `1 - Δ/30` 线性（`score.rs:134-140`），不是文档的 ≤2/≤5/≤10 分级；Δ=10s 得 0.667，Δ=30s 才归零。
 - `track_sim` 相等 1.0 / ±1 0.6 / 其它 0.1 / 缺 0.5；**没有 disc_no**，CD1#1 与 CD2#1 等价。
 - `year_sim` 差 ≤1 年 1.0，否则 0.0；差 2 年直接归零，过严。
-- `opt_sim` 把 `Some("")` 当「有值」→ `similarity("", "晴天")` 返回 0.0，不是中性 0.5（`score.rs:159-164`）。
+- `opt_sim` 把 `Some("")` 当「有值」→ `similarity("", "晚风")` 返回 0.0，不是中性 0.5（`score.rs:159-164`）。
 - **没有版本标记维度**：Live/Remaster/Deluxe/feat. 只靠子串 0.85。
 - **没有 album_artist**：VA 规则（文档 §7.4-3）无法实现。
 - `ScoreBreakdown` 只有 `f32`，没有 `known` 标记，UI 无法区分「0.5 = 中性缺值」和「0.5 = 真算了 0.5」（`score.rs:45-55`）。
@@ -207,14 +207,14 @@ margin：top1 - top2 < 0.05 → 判「不确定」，整条不采用
 | 场景 | 现状 | 风险 | 证据 |
 |---|---|---|---|
 | 简体/繁体混用 | 文本源已统一 t2s（工作区改动）；七维/`fuse` 未统一 | **高**：MB 分支把正确候选判 0.476 < 0.6 | `score.rs:102-164`、`textsearch.rs:108-110` |
-| 短中文标题（2–3 字） | bigram 无编辑距离容忍 | 高：晴天/雨天 0.0，晴天/晴 0.85 | `score.rs:102-132` |
-| 英文大小写/标点 | 小写/去标点 | 中：子串 0.85 过宽（Love/Love Story） | 同上 |
+| 短中文标题（2–3 字） | bigram 无编辑距离容忍 | 高：晚风/细雨 0.0，晚风/晚 0.85 | `score.rs:102-132` |
+| 英文大小写/标点 | 小写/去标点 | 中：子串 0.85 过宽（Love/Love Letter） | 同上 |
 | feat./合作歌手 | 标题 feat. 只被子串吸收；艺术家只写第一位；MB 有 `loses_artist_info`，文本源没有 | 高：合作信息被抹、对唱被误杀 | `qqsource.rs:395-427`、`musicbrainz.rs:254-263` |
 | Live/Remaster/Deluxe | 无版本维度；只靠子串 0.85 | 高：同名不同版差 0.048，恰好低于 margin；发行级又可能 0.085 跨过 | `score.rs:102-132`、`matcher.rs:54-55` |
 | 合辑 VA | `TrackMeta` 无 album_artist；`Various Artists` 对单人 artist=0 | 高：VA 候选仍 0.802 > 0.6 | `score.rs:8-17`、复算 |
 | 多碟 | 无 disc_no；track_no 只看序号 | 高：CD1#1 与 CD2#1 等价 | `score.rs:142-149` |
-| 古典 composer/performer | 只有单 artist 字段；composer 不进 TrackMeta | 高：Bach/Gould 类多角色无法表达 | `score.rs:8-17` |
-| 日文罗马字/假名 | 无 romanization；跨脚本相似度 0 | 高：Lemon/レモン = 0，但其余维度全对仍 0.668 | `score.rs:102-132` |
+| 古典 composer/performer | 只有单 artist 字段；composer 不进 TrackMeta | 高：作曲家/演奏家类多角色无法表达 | `score.rs:8-17` |
+| 日文罗马字/假名 | 无 romanization；跨脚本相似度 0 | 高：Melon/メロン = 0，但其余维度全对仍 0.668 | `score.rs:102-132` |
 | OST/ACG | 同「版本/合作/罗马字」叠加 | 中高 | 无专门规则 |
 | 无标签/平铺文件 | 文件名推断两套解析器；推断值 trust 恒 1.0 | 中：推断标题与人工确认标题等价 | `matcher.rs:272-280`、`infer.rs` vs `nametag.rs` |
 | 时长缺失 | 从分母剔除；只剩标题 | 高：标题相等即 0.968，歌手错也高 | `matcher.rs:163-205` |
@@ -386,7 +386,7 @@ margin：top1 - top2 < 0.05 → 判「不确定」，整条不采用
 
 | # | 动作 | 位置 | 验收 |
 |---|---|---|---|
-| 1 | 主打分链路接 t2s：`similarity` 先走 `search::normalized`，或 `opt_sim` 调 `text_similarity`；`Some("")` 视为缺值 | `score.rs:102-164` | 新增 `score()` 级测试：樂與怒/乐与怒 = 1.0；空串走中性 0.5；87+ 测试全绿 |
+| 1 | 主打分链路接 t2s：`similarity` 先走 `search::normalized`，或 `opt_sim` 调 `text_similarity`；`Some("")` 视为缺值 | `score.rs:102-164` | 新增 `score()` 级测试：海風與火/海风与火 = 1.0；空串走中性 0.5；87+ 测试全绿 |
 | 2 | 统一归一化：`score::normalize` / `search::normalized` / `textsearch::normalize` / `fuse::norm` / `same_artist` 共用一份（含全角 + t2s） | `mt-core::search` | 同一字符串在四条链路结果一致；补表驱动测试 |
 | 3 | AcoustID miss 也走文本兜底：把 `noop` 拆成 `noop_fp_miss`，复用现有 MB 文本→QQ→网易云链；对无标签/低标签曲目限量+冷却 | `routes/scrape.rs:1082-1136`、`lib.rs:1277-1284` | 指纹 miss 的曲目能产出文本建议；文本源不被打爆（限速/冷却测试） |
 | 4 | 评估门禁进 PR/主干：`ci.yml` 加 `pull_request` / `push branches`；gate 增加 precision、字段 F1、Wilson；holdout 必须评估 | `ci.yml:12-21`、`mt-eval/src/eval.rs` | PR 能看到 eval 结果；holdout 有指标；不再只有「21 条全绿」 |

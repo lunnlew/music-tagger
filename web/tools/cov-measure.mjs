@@ -24,5 +24,5 @@ const m = await page.evaluate(() => {
   };
 });
 console.log(JSON.stringify(m, null, 1));
-await page.screenshot({ path: "D:/workspace/music-tagger/target/cover-ui2.png", clip: { x: 940, y: 60, width: 340, height: 320 } });
+await page.screenshot({ path: "<LOCAL_WORK>/music-tagger/target/cover-ui2.png", clip: { x: 940, y: 60, width: 340, height: 320 } });
 await browser.close();

@@ -52,14 +52,14 @@ Remove-Item Env:MT_STAGE
 **接口**：
 
 ```bash
-POST /api/pipeline/scope   {"prefix": "Z - 周杰伦"}   # 只处理该目录
+POST /api/pipeline/scope   {"prefix": "Z - 顾云舟"}   # 只处理该目录
 POST /api/pipeline/scope   {"prefix": ""}             # 恢复全库
 ```
 
 **环境变量**（作为默认值，界面设置为空时生效）：
 
 ```powershell
-$env:MT_SCOPE_PREFIX="Z - 周杰伦"
+$env:MT_SCOPE_PREFIX="Z - 顾云舟"
 ```
 
 已验证：设置前缀后，越界曲目零增长。
