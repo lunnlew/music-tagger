@@ -533,6 +533,9 @@ pub(crate) struct MatchReq {
 /// #1031 第 3b-2 片：每个候选带 `fusion`（多源投票置信度 + 分档 + 字段证据），
 /// 顶层带 `fusion`（全部融合字段 + 总体档位）。置信度只作展示，不改变 `pick`
 /// 与采纳判定（安全阈值 0.85 / `MIN_MARGIN` 保持原样）。
+// 生产 handler 已走 `match_payload_with_current`；本无现值封装保留给契约测试
+// 与确实没有本地现值的调用方，避免库目标构建把它判成 dead_code。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn match_payload(cands: Vec<matcher::MatchCand>) -> serde_json::Value {
     match_payload_with_current(cands, &mt_sources::fuse::Current::default())
 }
@@ -776,12 +779,15 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
         // 曲目路径：一次查询不行时，用它从文件名生成别的读法再查
         let rel = matcher::rel_path_of(&conn, req.track_id);
         let (title, artist) = matcher::tag_of(&conn, req.track_id);
+        // 融合视图要按本地现值过滤「与现值相同」的字段（与 `fuse_candidates`
+        // 的提案语义一致）：从库里读 title/artist/album/year 构造 `Current`。
+        let current = matcher::current_from_meta(&matcher::local_meta(&conn, req.track_id));
         match matcher::query_for(&conn, req.track_id) {
-            Ok(q) => (q, rel, title, artist),
+            Ok(q) => (q, rel, title, artist, current),
             Err(e) => return api_err(StatusCode::BAD_REQUEST, 2, e),
         }
     };
-    let (q, rel, title, artist) = q;
+    let (q, rel, title, artist, current) = q;
     let db_path = st.db_path.clone();
     let track_id = req.track_id;
     match tokio::task::spawn_blocking(move || {
@@ -857,7 +863,7 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
     })
     .await
     {
-        Ok(Ok(cands)) => Json(match_payload(cands)).into_response(),
+        Ok(Ok(cands)) => Json(match_payload_with_current(cands, &current)).into_response(),
         Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 1, format!("源请求失败：{e}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }

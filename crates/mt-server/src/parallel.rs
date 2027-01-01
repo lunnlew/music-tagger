@@ -100,15 +100,35 @@ mod tests {
     }
 
     /// 并发有上限：同时在跑的活不得超过 `concurrency`。
+    /// 确定性并发闸门：等至少 `target` 个 worker 同时进入后再放行（替代固定 sleep）。
+    /// 超时只作兜底防死锁：真没起够线程时让下面的峰值断言如实变红，而不是挂住测试。
+    fn wait_for_entrants(gate: &(std::sync::Mutex<usize>, std::sync::Condvar), target: usize) {
+        let (lock, cv) = gate;
+        let mut entered = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *entered += 1;
+        cv.notify_all();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while *entered < target {
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            entered = cv
+                .wait_timeout(entered, remaining)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
     #[test]
     fn concurrency_never_exceeds_the_cap() {
         let ids: Vec<i64> = (0..24).collect();
         let live = AtomicUsize::new(0);
         let peak = AtomicUsize::new(0);
+        let gate = (std::sync::Mutex::new(0usize), std::sync::Condvar::new());
         let out = map_bounded(&ids, 3, mem_conn, |_conn, _id| {
             let now = live.fetch_add(1, Ordering::SeqCst) + 1;
             peak.fetch_max(now, Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            wait_for_entrants(&gate, 3);
             live.fetch_sub(1, Ordering::SeqCst);
             Ok(now)
         });
@@ -126,10 +146,11 @@ mod tests {
         let ids: Vec<i64> = (0..8).collect();
         let live = AtomicUsize::new(0);
         let peak = AtomicUsize::new(0);
+        let gate = (std::sync::Mutex::new(0usize), std::sync::Condvar::new());
         let _ = map_bounded(&ids, 4, mem_conn, |_conn, _id| {
             let now = live.fetch_add(1, Ordering::SeqCst) + 1;
             peak.fetch_max(now, Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            wait_for_entrants(&gate, 2);
             live.fetch_sub(1, Ordering::SeqCst);
             Ok(now)
         });
