@@ -1676,8 +1676,8 @@ mod tests {
     fn itunes_filters_unrelated_album() {
         let hits = vec![
             hit(
-                "Peter Warlock: English Songs",
-                "Jennifer Partridge",
+                "Owen Harrow: English Songs",
+                "Mira Partridge",
                 Some("https://i/a/100x100bb.jpg"),
             ),
             hit("晨雾岭", "陆云舟", Some("https://i/b/100x100bb.jpg")),

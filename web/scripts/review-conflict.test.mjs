@@ -59,7 +59,7 @@ test("只有 script_only 提案的字段不标冲突（抽屉不会渲染这一�
   const p = item([
     field({
       script_only: true,
-      conflict_alternatives: [{ source: "qq", value: "为了你 (Live)" }],
+      conflict_alternatives: [{ source: "qq", value: "念归期 (Live)" }],
     }),
   ]);
   assert.deepEqual(conflictFields(p), [], "标了冲突却看不到备选，比不标更糟");
@@ -69,13 +69,13 @@ test("同字段还有实质改动提案时，script_only 行里的备选也能�
   const p = item([
     field({
       script_only: true,
-      conflict_alternatives: [{ source: "qq", value: "为了你 (Live)" }],
+      conflict_alternatives: [{ source: "qq", value: "念归期 (Live)" }],
     }),
     field({ script_only: false, from: "旧", to: "新", conflict_alternatives: [] }),
   ]);
   assert.deepEqual(conflictFields(p), ["title"]);
   assert.deepEqual(conflictingAlternatives(p, "title"), [
-    { source: "qq", value: "为了你 (Live)" },
+    { source: "qq", value: "念归期 (Live)" },
   ]);
 });
 
