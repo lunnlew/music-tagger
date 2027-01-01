@@ -542,6 +542,7 @@ export const EN: Record<string, string> = {
   "进行中": "Running",
   "已完成": "Completed",
   "失败": "Failed",
+  "重试失败项": "Retry failed",
   "已处理": "Processed",
   "待处理": "Open",
   "最近刷新": "Last refreshed",

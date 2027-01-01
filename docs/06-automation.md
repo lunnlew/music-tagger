@@ -250,6 +250,18 @@ PROBATION ──(任一批失败)──> SUSPENDED
 | **磁盘/带宽池** | 标签补全、指纹 | 同时跑时指纹从 **115 首/分掉到 10 首/分**（SMB 随机读互相打断） | 共享一个并发上限（默认 8 槽），**互斥而非并行** |
 | **网络池** | AcoustID、MusicBrainz、网易云、封面源 | 互不影响（占 RTT 不占带宽） | 独立并发，**永远不因磁盘任务让路** |
 
+#### 刮削 worker 的连接与进度口径（迭代 10）
+
+- **连接复用**：每个刮削分片线程启动时开一条 `worker_conn(&wdb_path)` 长连接并在循环内复用，
+  不再每处理一首 `open_migrated`（含升级前备份探测 + PRAGMA + 迁移检查）。`worker_conn` 带
+  30 秒 `busy_timeout` 并关闭自动 checkpoint，与指纹 worker 同一约定；SQLite 连接不跨线程
+  共享，所以是「每分片一条」，不是全局一条。`/api/scrape/batch` 的并行工厂
+  `batch_propose_parallel_with` 同样只在每个 worker 线程开一条连接。
+- **进度口径**：`/api/scrape/state` 的 `total` / `processed` / `pending` / `rate_per_min` /
+  `eta_minutes` 以及 worker 写入 `job` 表的进度，统一只看带 `chromaprint` 指纹的曲目
+  （`routes/scrape.rs` 的 `scrape_progress`）。没有 chromaprint 指纹、只走文本召回的
+  `scrape_proposal` 行不进入分子/分母/速率，保证 `processed <= total`、ETA 不被虚增。
+
 `stage=auto` 用 180 秒时间片在「标签 / 指纹」之间轮转，是磁盘池互斥的**粗粒度实现**；
 更彻底的做法是共享信号量（队列空即让位），但收益只有几分钟，暂不做。
 

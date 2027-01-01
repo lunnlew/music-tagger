@@ -72,6 +72,14 @@ $env:MT_SCOPE_PREFIX="Z - 顾云舟"
 | `MT_SCRAPE_THREADS` | 8（1–16） | 刮削线程数。每线程真开一个 OS 线程，取值被夹在 1–16；受 MusicBrainz 1 请求/秒限制，加线程收益有限 |
 | `MT_TAG_THREADS` | 8 | 标签补全线程数 |
 
+每个刮削分片线程启动时开一条数据库长连接并在整个循环复用（不再每首 `open_migrated`）；
+连接带 30 秒 `busy_timeout`、关闭自动 checkpoint，避免与主写连接抢 WAL 锁。
+
+`/api/scrape/state` 的 `total` / `processed` / `pending` / `rate_per_min` / `eta_minutes`
+是**同一口径**：只统计带 `chromaprint` 指纹的曲目。只走文本召回、没有 chromaprint 指纹
+的曲目即使写进了 `scrape_proposal`，也不计入刮削进度的分子/分母/速率（因此
+`processed <= total` 恒成立）。
+
 ## 六、只读库
 
 以 `--read-only` 启动（或挂载为只读）时：

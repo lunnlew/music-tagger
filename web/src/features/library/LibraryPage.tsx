@@ -704,6 +704,15 @@ export function LibraryPage() {
           >
             {t("未匹配", lang)}<span className="n num" data-testid="badge-no-match">{num(lv.noMatch)}</span>
           </button>
+          {/* 失败筛选的唯一入口：原来「失败 N · 重试」按钮和筛选菜单的「只看失败」各出现一次，
+              功能重叠。现在这里一个 chip 管筛选，重试只在筛选激活后作为操作出现（见 ops 行）。 */}
+          <button
+            data-testid="viewtab-failed"
+            className={`vtab${scrapeFilter === "failed" ? " on" : ""}`}
+            onClick={() => setScrapeFilter(scrapeFilter === "failed" ? "" : "failed")}
+          >
+            {t("失败", lang)}<span className="n num" data-testid="badge-failed">{num(failedCount)}</span>
+          </button>
 
           {/* 已选中的次要筛选显示成可关掉的 chip，避免「我开了什么筛选」看不见 */}
           {SECONDARY_FILTERS.map((f) =>
@@ -717,10 +726,10 @@ export function LibraryPage() {
               </button>
             ) : null,
           )}
-          {scrapeFilter && (
+          {scrapeFilter === "noop" && (
             <button className="vtab on" onClick={() => setScrapeFilter("")}>
-              {scrapeFilter === "noop" ? t("无需改动", lang) : t("只看失败", lang)}
-              <span className="n num">{scrapeFilter === "noop" ? (countsQ.data?.noop ?? 0) : failedCount}</span>
+              {t("无需改动", lang)}
+              <span className="n num">{countsQ.data?.noop ?? 0}</span>
               <svg className="vtab-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round">
                 <path d="M6 6l12 12M18 6 6 18" />
               </svg>
@@ -753,11 +762,6 @@ export function LibraryPage() {
             {(countsQ.data?.noop ?? 0) > 0 && (
               <MenuItem active={scrapeFilter === "noop"} count={countsQ.data?.noop} onClick={() => setScrapeFilter(scrapeFilter === "noop" ? "" : "noop")}>
                 {t("无需改动", lang)}
-              </MenuItem>
-            )}
-            {failedCount > 0 && (
-              <MenuItem active={scrapeFilter === "failed"} count={failedCount} onClick={() => setScrapeFilter(scrapeFilter === "failed" ? "" : "failed")}>
-                {t("只看失败", lang)}
               </MenuItem>
             )}
           </Menu>
@@ -814,9 +818,9 @@ export function LibraryPage() {
         >
           {rechecking ? t("重查中…", lang) : t("重新匹配")}
         </button>
-        {failedCount > 0 && (
-          <button className="btn" onClick={() => void retryFailed()}>
-            {t("失败")} {failedCount} · {t("重试", lang)}
+        {scrapeFilter === "failed" && failedCount > 0 && (
+          <button className="btn" data-testid="retry-failed" onClick={() => void retryFailed()}>
+            {t("重试失败项")} {failedCount}
           </button>
         )}
 

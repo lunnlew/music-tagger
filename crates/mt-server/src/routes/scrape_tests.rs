@@ -5561,6 +5561,47 @@ fn batch_parallel_results_match_the_serial_path() {
     );
 }
 
+/// #105 / 迭代 10 P2-9：`open_conn` 的工厂语义是「每个 worker 线程开一条连接」，
+/// 不是「每首一条」——12 首、并发 3 路时最多 3（worker）+1（合成阶段）次。
+/// 同时结果仍必须与串行逐曲一致：复用连接只是少开连接，不改变任何输出。
+#[test]
+fn batch_parallel_opens_one_connection_per_worker_not_per_track() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let ids: Vec<i64> = (1..=12).collect();
+    let opens = AtomicUsize::new(0);
+    let propose =
+        |_conn: &rusqlite::Connection, id: i64, _min: f64| -> Result<ProposeOutcome, String> {
+            if id % 5 == 0 {
+                Err(format!("track {id} 刮削失败"))
+            } else {
+                Ok(ok_outcome(0.5 + id as f64 * 0.01))
+            }
+        };
+    let fetch = |_conn: &rusqlite::Connection, ok_ids: &[i64]| -> Vec<AlbumSources> {
+        ok_ids.iter().map(|_| Default::default()).collect()
+    };
+    let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+    let serial = batch_propose_with(&conn, &ids, 0.85, fetch, propose);
+    let parallel = batch_propose_parallel_with(
+        &ids,
+        0.85,
+        3,
+        || {
+            opens.fetch_add(1, Ordering::SeqCst);
+            Ok(mt_db::open_migrated(":memory:").expect("内存库应可迁移"))
+        },
+        fetch,
+        propose,
+    );
+    assert_eq!(serial, parallel, "复用连接后并行结果仍必须与串行逐项一致");
+    let n = opens.load(Ordering::SeqCst);
+    assert!(
+        (2..=4).contains(&n),
+        "3 路 worker + 1 条合成连接最多 4 次开连接，实测 {n}（每首一条会是 12+ 次）"
+    );
+}
+
 /// #105 AC2：并发不得突破 MB 的全局 1 rps 预算（计数器 + 时间断言）。
 ///
 /// 4 路并发各发一次 MB 发行查询，走的是生产用的 `MusicBrainz::default()`——

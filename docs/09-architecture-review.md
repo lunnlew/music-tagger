@@ -75,6 +75,7 @@
 #### P1-F 连接创建策略不一致，指纹的教训没推广
 
 - 指纹已改复用连接；刮削仍**每首** `open_migrated`（`lib.rs:4237`），标签 worker 每轮开 4 次（`lib.rs:4030/4045/4075/4122`）。
+  **（2027-01-02 迭代 10 更新：刮削分片已改为每线程一条 `worker_conn(&wdb_path)` 长连接、循环内复用，见 `lib.rs` 后台刮削段；标签 worker 仍未统一。）**
 - `open_migrated` 内部要跑 `backup_before_upgrade`（再开一条连接读 `user_version`）+ 3 条 PRAGMA + 迁移检查。
 - 建议：每个 worker 持一条长连接；`open_migrated` 不该出现在热路径。
 
