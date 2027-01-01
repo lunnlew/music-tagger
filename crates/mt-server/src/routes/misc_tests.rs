@@ -428,11 +428,7 @@ async fn match_returns_409_when_mb_disabled() {
 
 #[test]
 fn stalled_workers_thresholds_are_strict_and_ignore_null_beats() {
-    let wd = crate::watchdog::WatchdogStats {
-        active: 0,
-        timed_out: 0,
-        last_timeout_age_secs: None,
-    };
+    let wd = crate::watchdog::WatchdogStats::default();
     let workers = serde_json::json!({"fp": 120, "tags": 121, "scrape": null});
     assert_eq!(
         stalled_workers(&workers, 120, &wd),
@@ -451,27 +447,297 @@ fn stalled_workers_thresholds_are_strict_and_ignore_null_beats() {
     );
 }
 
-#[test]
-fn stalled_workers_watchdog_threshold_is_at_cap() {
-    let workers = serde_json::json!({"fp": 1, "tags": 1, "scrape": 1});
-    let mk = |active| crate::watchdog::WatchdogStats {
+/// 手工构造看门狗统计（`by_kind` 走默认全零，本组用例只关心进程级判定）。
+fn wd_stats(
+    active: usize,
+    last_timeout_age_secs: Option<u64>,
+    last_success_age_secs: Option<u64>,
+) -> crate::watchdog::WatchdogStats {
+    crate::watchdog::WatchdogStats {
         active,
-        timed_out: 0,
-        last_timeout_age_secs: None,
-    };
+        last_timeout_age_secs,
+        last_success_age_secs,
+        ..Default::default()
+    }
+}
+
+/// #1024 残留：看门狗槽位饱和本身不再构成停滞——只有「真挂住」才进名单。
+/// 45 分钟 NAS 长跑里 active=64 触发了一次误报 503（verify-4d §4.2），
+/// 当时 worker 心跳 12s 内还在推进；这条用例钉住那个形态不得再报。
+#[test]
+fn stalled_workers_watchdog_reports_only_true_hangs() {
+    let workers = serde_json::json!({"fp": 1, "tags": 1, "scrape": 1});
+    // 饱和但最近 1 秒还有成功返回 = 仍在推进，不进名单。
+    let progressing = wd_stats(crate::watchdog::MAX_ACTIVE, Some(1), Some(1));
     assert!(
-        stalled_workers(&workers, 120, &mk(63)).is_empty(),
-        "watchdog 未达上限不报"
+        stalled_workers(&workers, 300, &progressing).is_empty(),
+        "槽位饱和但仍在推进不能报 watchdog 停滞（这就是那次 503 误报）"
     );
+    // 没饱和、最近也没有成功返回，但超时比成功更早 = 空闲，不报。
+    assert!(
+        stalled_workers(&workers, 300, &wd_stats(0, Some(5000), Some(4000))).is_empty(),
+        "空闲（超时早于成功）不报"
+    );
+    // 新进程刚起步（从未成功过，成功基线=启动至今 2 秒）不报。
+    assert!(
+        stalled_workers(&workers, 300, &wd_stats(8, Some(1), Some(2))).is_empty(),
+        "刚起步的超时不能立刻判挂"
+    );
+    // 饱和且 300 秒内零成功 = 真挂住。
     assert_eq!(
-        stalled_workers(&workers, 120, &mk(crate::watchdog::MAX_ACTIVE)),
+        stalled_workers(
+            &workers,
+            300,
+            &wd_stats(crate::watchdog::MAX_ACTIVE, Some(1), Some(400))
+        ),
         vec!["watchdog".to_string()],
-        "达到上限即报 watchdog"
+        "槽位持续饱和且零成功必须报 watchdog"
     );
+    // 没饱和但持续超时、零成功（例如拷贝名额被没返回的读占满）也必须报。
     assert_eq!(
-        stalled_workers(&workers, 120, &mk(100)),
-        vec!["watchdog".to_string()]
+        stalled_workers(&workers, 300, &wd_stats(8, Some(10), Some(400))),
+        vec!["watchdog".to_string()],
+        "持续超时零成功即使槽位没满也要报"
     );
+}
+
+/// deep health 的输入快照（默认全健康；用例按需覆盖字段）。
+fn deep_ctx(wd: crate::watchdog::WatchdogStats) -> HealthDeepCtx {
+    HealthDeepCtx {
+        version: "test",
+        read_only: false,
+        db_ok: true,
+        db_ms: 5,
+        workers_age: serde_json::json!({"fp": null, "tags": null, "scrape": null}),
+        stale_secs: 300,
+        wd,
+        shutting_down: false,
+        journal_recovered: 0,
+        journal_suspicious: 0,
+    }
+}
+
+/// #1024 残留的核心行为：饱和但仍在推进 → HTTP 200 + degraded + 说明，不再 503。
+#[test]
+fn health_deep_payload_reports_saturated_progressing_as_degraded_200() {
+    // verify-4d §4.2 的实测形态：active=64、超时风暴，但 worker 心跳 12 秒内
+    // 还在推进、看门狗最近 1 秒还有成功返回。
+    let wd = crate::watchdog::WatchdogStats {
+        active: crate::watchdog::MAX_ACTIVE,
+        timed_out: 190,
+        last_timeout_age_secs: Some(1),
+        last_success_age_secs: Some(1),
+        ..Default::default()
+    };
+    let mut ctx = deep_ctx(wd);
+    ctx.workers_age = serde_json::json!({"fp": 0, "tags": 12, "scrape": 2});
+    let (body, status) = health_deep_payload(&ctx);
+    assert_eq!(status, StatusCode::OK, "饱和但仍在推进不得再回 503");
+    assert_eq!(body["ok"], false, "但也不是 ok：degraded 要如实暴露");
+    assert_eq!(body["status"], "degraded");
+    assert_eq!(body["stalled"], serde_json::json!([]), "不能误报 stalled");
+    assert_eq!(body["watchdog"]["saturated"], true);
+    assert_eq!(body["watchdog"]["stalled"], false);
+    assert_eq!(body["watchdog"]["last_success_age_secs"], 1);
+    let note = body["watchdog"]["note"].as_str().unwrap_or_default();
+    assert!(note.contains("降级"), "说明要讲清这是降级不是停滞：{note}");
+}
+
+/// 真挂住（饱和且零成功）必须保持 503 + stalled 名单 —— 修误报不能把真报修没。
+#[test]
+fn health_deep_payload_keeps_503_for_real_watchdog_hang() {
+    let wd = wd_stats(crate::watchdog::MAX_ACTIVE, Some(1), Some(400));
+    let (body, status) = health_deep_payload(&deep_ctx(wd));
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "真挂住必须保持 503"
+    );
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["status"], "degraded");
+    assert_eq!(body["stalled"], serde_json::json!(["watchdog"]));
+    assert_eq!(body["watchdog"]["stalled"], true);
+    assert!(
+        body["watchdog"]["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("停滞")
+    );
+}
+
+/// 与看门狗无关的既有 503 语义保持不变：db 探针失败/过慢、worker 心跳超时。
+#[test]
+fn health_deep_payload_keeps_503_for_db_and_worker_failures() {
+    let mut ctx = deep_ctx(crate::watchdog::WatchdogStats::default());
+    ctx.db_ok = false;
+    let (body, status) = health_deep_payload(&ctx);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["status"], "degraded");
+
+    let mut ctx = deep_ctx(crate::watchdog::WatchdogStats::default());
+    ctx.db_ms = 1200;
+    let (_, status) = health_deep_payload(&ctx);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "db 过慢仍是 503");
+
+    let mut ctx = deep_ctx(crate::watchdog::WatchdogStats::default());
+    ctx.workers_age = serde_json::json!({"fp": 320, "tags": 1, "scrape": 1});
+    let (body, status) = health_deep_payload(&ctx);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["stalled"], serde_json::json!(["fp"]));
+}
+
+/// 响应体形状契约：既有字段（nas-soak.ps1 与前端 HealthDeepDto 依赖）全部保留，
+/// 新字段（按调用点分类）按固定顺序暴露。
+#[test]
+fn health_deep_payload_keeps_legacy_fields_and_exposes_by_kind() {
+    let wd = crate::watchdog::WatchdogStats {
+        active: 3,
+        timed_out: 7,
+        last_timeout_age_secs: Some(20),
+        last_success_age_secs: Some(2),
+        by_kind: crate::watchdog::WatchdogKind::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, k)| crate::watchdog::KindStats {
+                kind: k.as_str(),
+                active: 1,
+                attempts: i as u64 + 1,
+                timeouts: if i == 1 { 2 } else { 0 },
+                slot_timeouts: if i == 1 { 1 } else { 0 },
+            })
+            .collect(),
+    };
+    let (body, status) = health_deep_payload(&deep_ctx(wd));
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["status"], "ok");
+    for key in [
+        "version",
+        "read_only",
+        "db_ok",
+        "db_ms",
+        "workers_age_secs",
+        "stalled",
+        "shutting_down",
+        "journal_recovered",
+        "journal_suspicious",
+    ] {
+        assert!(body.get(key).is_some(), "既有字段 {key} 不能丢：{body}");
+    }
+    for key in ["active", "timed_out", "last_timeout_age_secs"] {
+        assert!(
+            body["watchdog"].get(key).is_some(),
+            "watchdog.{key} 不能丢：{}",
+            body["watchdog"]
+        );
+    }
+    assert_eq!(body["watchdog"]["active"], 3);
+    assert_eq!(body["watchdog"]["timed_out"], 7);
+    assert_eq!(body["watchdog"]["last_timeout_age_secs"], 20);
+    assert_eq!(body["watchdog"]["last_success_age_secs"], 2);
+    assert_eq!(body["watchdog"]["saturated"], false);
+    assert_eq!(body["watchdog"]["stalled"], false);
+    assert!(body["watchdog"]["note"].is_null(), "健康时不需要说明");
+
+    let by_kind = body["watchdog"]["by_kind"]
+        .as_array()
+        .expect("by_kind 必须是数组");
+    assert_eq!(by_kind.len(), crate::watchdog::WatchdogKind::COUNT);
+    let want: Vec<&str> = crate::watchdog::WatchdogKind::ALL
+        .iter()
+        .map(|k| k.as_str())
+        .collect();
+    let got: Vec<&str> = by_kind
+        .iter()
+        .map(|k| k["kind"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(got, want, "by_kind 顺序与 WatchdogKind::ALL 一致");
+    assert_eq!(by_kind[0]["attempts"], 1);
+    assert_eq!(by_kind[1]["timeouts"], 2);
+    assert_eq!(
+        by_kind[1]["slot_timeouts"], 1,
+        "等槽位超时要能在 by_kind 里看到"
+    );
+    for k in by_kind {
+        for key in ["active", "attempts", "timeouts", "slot_timeouts"] {
+            assert!(k[key].is_u64(), "by_kind.{key} 必须是数字：{k}");
+        }
+    }
+}
+
+/// 走真实 router 的契约测试：deep healthz 的新字段真的从 handler 冒出来。
+/// 看门狗统计是进程级全局、无法注入，这里只断言形状与「503 ⟺ 探针失败/停滞」
+/// 的自洽，不断言具体数值（并发跑的看门狗单元测试会改这些全局计数）。
+#[tokio::test]
+async fn healthz_deep_exposes_watchdog_by_kind_over_http() {
+    let dir = std::env::current_dir()
+        .expect("current_dir")
+        .join("target/tmp-test/mt-server-healthz-deep");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create fixture dir");
+    let db_path = dir.join("t.db");
+    let conn = mt_db::open_migrated(&db_path).expect("migrated db");
+    let db = Arc::new(std::sync::Mutex::new(conn));
+    let state = AppState {
+        data_dir: dir.clone(),
+        db_path,
+        music_dir: None,
+        read_only: false,
+        db: db.clone(),
+        auth: Arc::new(Auth::new(None, None, false)),
+        jobs: crate::JobHub::new(db),
+        cancel: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+    };
+    let res = crate::routes::build(state)
+        .oneshot(
+            HttpRequest::get("/healthz?deep=1")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let status = res.status();
+    let body = to_bytes(res.into_body(), 1_000_000)
+        .await
+        .expect("body bytes");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("deep health JSON");
+
+    let by_kind = json["watchdog"]["by_kind"]
+        .as_array()
+        .expect("deep healthz 必须暴露 watchdog.by_kind");
+    assert_eq!(by_kind.len(), crate::watchdog::WatchdogKind::COUNT);
+    for (k, kind) in by_kind
+        .iter()
+        .zip(crate::watchdog::WatchdogKind::ALL.iter())
+    {
+        assert_eq!(k["kind"], kind.as_str());
+        assert!(k["active"].is_u64());
+        assert!(k["attempts"].is_u64());
+        assert!(k["timeouts"].is_u64());
+        assert!(k["slot_timeouts"].is_u64());
+    }
+    assert!(
+        json["watchdog"]["saturated"].is_boolean()
+            && json["watchdog"]["stalled"].is_boolean()
+            && json["watchdog"]["last_success_age_secs"].is_u64(),
+        "饱和/停滞/最近成功必须如实暴露：{}",
+        json["watchdog"]
+    );
+    // 与生产口径完全一致的自洽性：探针健康且无停滞 ⇒ 200，否则 503。
+    let stalled = json["stalled"].as_array().cloned().unwrap_or_default();
+    let db_ok = json["db_ok"].as_bool().unwrap_or(false);
+    let db_ms = json["db_ms"].as_u64().unwrap_or(0);
+    if db_ok && db_ms < 1000 && stalled.is_empty() {
+        assert_eq!(status, StatusCode::OK);
+    } else {
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "stalled={stalled:?} db_ok={db_ok} db_ms={db_ms}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 预算覆盖的串行锁（R399-L1，仅测试态）：`millis()` 取到后存进守卫，

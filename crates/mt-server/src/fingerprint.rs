@@ -90,12 +90,13 @@ fn content_fp(path: &Path) -> std::io::Result<(String, u64)> {
 /// SMB 上 `exists`/`metadata` 本身就可能挂住；统一套看门狗。
 fn exists_with_timeout(path: &Path) -> bool {
     let p = path.to_path_buf();
-    crate::watchdog::run_with_timeout(5, move || p.exists()).unwrap_or(false)
+    crate::watchdog::run_with_timeout(crate::watchdog::WatchdogKind::Exists, 5, move || p.exists())
+        .unwrap_or(false)
 }
 
 fn metadata_len_with_timeout(path: &Path) -> u64 {
     let p = path.to_path_buf();
-    crate::watchdog::run_with_timeout(10, move || {
+    crate::watchdog::run_with_timeout(crate::watchdog::WatchdogKind::Metadata, 10, move || {
         std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0)
     })
     .unwrap_or(0)
@@ -129,7 +130,11 @@ fn copy_prefix(src: &Path, dst: &Path, size: u64) -> bool {
 }
 
 /// 等子进程结束，超时则 kill（#1024：fpcalc 卡住时不能拖死整个 worker）。
+///
+/// 子进程等待不占看门狗线程槽位，但同样进分类统计（`WatchdogKind::FpCalc`）：
+/// `/healthz?deep=1` 的 by_kind 要能回答「超时到底是不是 fpcalc 拖的」。
 fn output_with_timeout(cmd: &mut std::process::Command, secs: u64) -> Option<std::process::Output> {
+    crate::watchdog::note_attempt(crate::watchdog::WatchdogKind::FpCalc);
     let mut child = cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -138,13 +143,19 @@ fn output_with_timeout(cmd: &mut std::process::Command, secs: u64) -> Option<std
     let start = std::time::Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(Some(_)) => {
+                // 在预算内回来（无论退出码）就是「受保护调用正常返回」：
+                // healthz 用它区分「fpcalc 慢但在推进」与「真挂住」。
+                crate::watchdog::note_success();
+                return child.wait_with_output().ok();
+            }
             Ok(None) => {}
             Err(_) => return None,
         }
         if start.elapsed() > std::time::Duration::from_secs(secs) {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = crate::watchdog::note_timeout(crate::watchdog::WatchdogKind::FpCalc, secs);
             return None;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -245,8 +256,12 @@ fn chromaprint_once(
     if full > 0
         && {
             let p = path.to_path_buf();
-            crate::watchdog::run_with_timeout(10, move || container_streams_from_head(&p, full))
-                .unwrap_or(false)
+            crate::watchdog::run_with_timeout(
+                crate::watchdog::WatchdogKind::ContainerProbe,
+                10,
+                move || container_streams_from_head(&p, full),
+            )
+            .unwrap_or(false)
         }
         && let Some(n) = head_bytes_for_fpclac(path, full, duration_sec)
         && n < full
@@ -382,6 +397,7 @@ fn run_fpcalc(
     let src_owned = path.to_path_buf();
     let tmp_owned = tmp.clone();
     let copied = match crate::watchdog::run_with_timeout(
+        crate::watchdog::WatchdogKind::FpCopy,
         crate::watchdog::CONTENT_FP_TIMEOUT_SECS,
         move || copy_prefix(&src_owned, &tmp_owned, size),
     ) {
@@ -545,6 +561,7 @@ pub fn compute_one(
                 None => {
                     let p = p.to_path_buf();
                     match crate::watchdog::run_with_timeout(
+                        crate::watchdog::WatchdogKind::ContentFp,
                         crate::watchdog::CONTENT_FP_TIMEOUT_SECS,
                         move || content_fp(&p),
                     ) {

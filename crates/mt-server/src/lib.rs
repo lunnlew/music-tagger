@@ -811,7 +811,11 @@ pub async fn run_server_with_hooks(
                     let p = p.to_path_buf();
                     // 超时按「仍在」处理：根目录 stat 慢不该把整个 fp worker 停掉；
                     // 单文件读有自己的看门狗。
-                    match crate::watchdog::run_with_timeout(5, move || p.exists()) {
+                    match crate::watchdog::run_with_timeout(
+                        crate::watchdog::WatchdogKind::Exists,
+                        5,
+                        move || p.exists(),
+                    ) {
                         Ok(exists) => !exists,
                         Err(_) => false,
                     }
@@ -1281,6 +1285,7 @@ pub async fn run_server_with_hooks(
                                 // UnreadableFormat 会永久放弃这些曲目（实测库里
                                 // 1400 个 m4a 里就有一批 moov 在尾部的大文件）。
                                 let read = crate::watchdog::run_with_timeout(
+                                    crate::watchdog::WatchdogKind::TagRead,
                                     crate::watchdog::TAG_READ_TIMEOUT_SECS,
                                     move || {
                                         let mut full_read = 0u64;

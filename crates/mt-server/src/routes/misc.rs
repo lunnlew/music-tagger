@@ -84,8 +84,11 @@ pub(crate) fn stalled_workers(
         })
         .map(|n| n.to_string())
         .collect();
-    // 超时线程长期不降 = 大量读卡在系统调用里；达到上限 64 视为异常（正常并发远低于）。
-    if wd.active >= crate::watchdog::MAX_ACTIVE {
+    // 看门狗只有「真挂住」才进停滞名单（#1024 残留）：超过 stale_secs 没有任何
+    // 受保护调用成功返回，且槽位饱和或超时仍在发生。只是槽位饱和但最近还有
+    // 成功返回 = 仍在推进，属于 degraded，由 deep health 的说明字段交代，
+    // 不进这里（也就不再误报 503 / 「可能停滞」通知）。
+    if wd.stalled(stale_secs) {
         stalled.push("watchdog".to_string());
     }
     stalled
@@ -98,6 +101,111 @@ pub(crate) fn stalled_now() -> Vec<String> {
         .filter(|v| *v > 0)
         .unwrap_or(300) as u64;
     stalled_workers(&workers, stale_secs, &crate::watchdog::stats())
+}
+
+/// `/healthz?deep=1` 的输入快照：`health_deep_payload` 是纯函数，行为测试直接构造。
+pub(crate) struct HealthDeepCtx {
+    pub version: &'static str,
+    pub read_only: bool,
+    pub db_ok: bool,
+    pub db_ms: u64,
+    /// 各后台 worker 心跳年龄（`beats_age()`；null = 未启动）。
+    pub workers_age: serde_json::Value,
+    /// 停滞阈值（秒），与停滞通知共用。
+    pub stale_secs: u64,
+    pub wd: crate::watchdog::WatchdogStats,
+    pub shutting_down: bool,
+    pub journal_recovered: u32,
+    pub journal_suspicious: u32,
+}
+
+/// watchdog 说明字段：把 active=64 这种内部数字翻译成运维能直接行动的一句话。
+fn watchdog_note(
+    wd: &crate::watchdog::WatchdogStats,
+    stale_secs: u64,
+    wd_stalled: bool,
+) -> Option<String> {
+    let cap = crate::watchdog::MAX_ACTIVE;
+    if wd_stalled {
+        if wd.saturated() {
+            Some(format!(
+                "看门狗停滞：槽位持续饱和（active={}/{}），最近 {stale_secs} 秒内没有任何受保护调用成功返回",
+                wd.active, cap
+            ))
+        } else {
+            Some(format!(
+                "看门狗停滞：最近 {stale_secs} 秒内没有受保护调用成功返回，且超时仍在发生（持续超时、零成功）"
+            ))
+        }
+    } else if wd.saturated() {
+        // 走到这里 = 饱和但没判停滞：stalled() 为假说明最近 stale_secs 内有成功返回。
+        Some(format!(
+            "看门狗槽位饱和（active={}/{}），但 {} 秒前仍有受保护调用成功返回：读超时频繁，判降级不判停滞",
+            wd.active,
+            cap,
+            wd.last_success_age_secs.unwrap_or(0)
+        ))
+    } else {
+        None
+    }
+}
+
+/// `/healthz?deep=1` 的判定与响应体（纯函数，行为测试见 misc_tests.rs）。
+///
+/// 503 与 ok 解耦（#1024 残留）：503 只留给真故障——db 探针失败/过慢，或停滞名单
+/// 非空（worker 心跳超时、或看门狗真挂住）。看门狗槽位饱和但最近仍有受保护调用
+/// 成功返回 = 「饱和但仍在推进」（NAS 读超时风暴，worker 实际还在干活）：
+/// HTTP 200 + status=degraded + watchdog 说明，不再误报 503；
+/// 真挂住（超过 stale_secs 零成功，且饱和或持续超时）仍然报 503 + stalled。
+pub(crate) fn health_deep_payload(ctx: &HealthDeepCtx) -> (serde_json::Value, StatusCode) {
+    let wd_stalled = ctx.wd.stalled(ctx.stale_secs);
+    let stalled = stalled_workers(&ctx.workers_age, ctx.stale_secs, &ctx.wd);
+    let stalled_empty = stalled.is_empty();
+    // 饱和但仍在推进：不进停滞名单，但也不是「ok」——status=degraded 如实暴露。
+    let saturated_progressing = ctx.wd.saturated() && !wd_stalled;
+    let ok = ctx.db_ok && ctx.db_ms < 1000 && stalled_empty && !saturated_progressing;
+    let body = serde_json::json!({
+        "ok": ok,
+        "status": if ok { "ok" } else { "degraded" },
+        "version": ctx.version,
+        "read_only": ctx.read_only,
+        "db_ok": ctx.db_ok,
+        "db_ms": ctx.db_ms,
+        "workers_age_secs": ctx.workers_age,
+        "stalled": stalled,
+        // 看门狗线程：active 长时间不降 = 超时后仍挂在系统调用里的读在累积；
+        // by_kind（#1024 残留）回答「超时到底来自哪类操作」。
+        "watchdog": {
+            "active": ctx.wd.active,
+            "timed_out": ctx.wd.timed_out,
+            "last_timeout_age_secs": ctx.wd.last_timeout_age_secs,
+            "last_success_age_secs": ctx.wd.last_success_age_secs,
+            "saturated": ctx.wd.saturated(),
+            "stalled": wd_stalled,
+            "note": watchdog_note(&ctx.wd, ctx.stale_secs, wd_stalled),
+            "by_kind": ctx
+                .wd
+                .by_kind
+                .iter()
+                .map(|k| serde_json::json!({
+                    "kind": k.kind,
+                    "active": k.active,
+                    "attempts": k.attempts,
+                    "timeouts": k.timeouts,
+                    "slot_timeouts": k.slot_timeouts,
+                }))
+                .collect::<Vec<_>>(),
+        },
+        "shutting_down": ctx.shutting_down,
+        "journal_recovered": ctx.journal_recovered,
+        "journal_suspicious": ctx.journal_suspicious,
+    });
+    let status = if !ctx.db_ok || ctx.db_ms >= 1000 || !stalled_empty {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    };
+    (body, status)
 }
 
 pub(crate) async fn healthz(
@@ -122,40 +230,25 @@ pub(crate) async fn healthz(
         .map(|v| v == 1)
         .unwrap_or(false);
     let db_ms = t0.elapsed().as_millis() as u64;
-    let workers = beats_age();
     // 默认超过 5 分钟没动视为停滞（阶段轮换周期 180 秒）；可在界面收紧，便于自测
     let stale_secs: u64 = config::cached_i64("health.stale_secs")
         .filter(|v| *v > 0)
         .unwrap_or(300) as u64;
-    let wd = crate::watchdog::stats();
-    let stalled = stalled_workers(&workers, stale_secs, &wd);
-    let ok = db_ok && db_ms < 1000 && stalled.is_empty();
     // 启动时的写盘 journal 收尾（#1003）：>0 说明上次是被硬杀的，值得看一眼
     let (journal_recovered, journal_suspicious) = super::infra::journal_recovery_stats();
-    let body = serde_json::json!({
-        "ok": ok,
-        "status": if ok { "ok" } else { "degraded" },
-        "version": env!("CARGO_PKG_VERSION"),
-        "read_only": st.read_only,
-        "db_ok": db_ok,
-        "db_ms": db_ms,
-        "workers_age_secs": workers,
-        "stalled": stalled,
-        // 看门狗线程：active 长时间不降 = 超时后仍挂在系统调用里的读在累积。
-        "watchdog": {
-            "active": wd.active,
-            "timed_out": wd.timed_out,
-            "last_timeout_age_secs": wd.last_timeout_age_secs,
-        },
-        "shutting_down": shutting_down(),
-        "journal_recovered": journal_recovered,
-        "journal_suspicious": journal_suspicious,
-    });
-    let status = if ok {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
+    let ctx = HealthDeepCtx {
+        version: env!("CARGO_PKG_VERSION"),
+        read_only: st.read_only,
+        db_ok,
+        db_ms,
+        workers_age: beats_age(),
+        stale_secs,
+        wd: crate::watchdog::stats(),
+        shutting_down: shutting_down(),
+        journal_recovered,
+        journal_suspicious,
     };
+    let (body, status) = health_deep_payload(&ctx);
     (status, Json(body)).into_response()
 }
 
