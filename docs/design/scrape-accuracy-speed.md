@@ -229,7 +229,7 @@ pub fn pause(&self, id: i32) {
 |---|---|
 | track 6（一路向前） | 命中 MB 候选「一路向前」→ 1 条 title 建议（Review） |
 | track 3 / 11 | `MusicBrainz 文本搜索无结果`（真实：MB 无对应发行） |
-| track 4（交织千个心） | `MusicBrainz 文本搜索失败：... status code 503`（MB 真返回 503） |
+| track 4（点亮万盏灯） | `MusicBrainz 文本搜索失败：... status code 503`（MB 真返回 503） |
 
 - 语义正确性：命中项 score=0.5、`ok=false`，不会被自动采纳。
 - 单测 6 个：命中 / 无标题 / 无结果 / 搜索失败 / album 过滤 / 一致时不产建议。
@@ -251,7 +251,7 @@ pub fn pause(&self, id: i32) {
 - `lookup_with(conn, album, artist, search)`：先查 preference 缓存
   （键 `mb.release.v2.<fnv>`，30 天），未命中才 `search` 并回写。
   v1 键 `mb.release.<fnv>` 仅为历史遗留，现已不再读取（PR #188 起）。
-- 键做了归一化（小写、去空格标点），所以「海风与火」「 海风与火 」「beyond/"
+- 键做了归一化（小写、去空格标点），所以「海风与火」「 海风与火 」「farland/"
   Farland」都命中同一缓存。
 - 只补**缺失**的专辑名：已有专辑名时不建议改（发行名可能是单曲/合集）。
 - `propose_one` 包装为 `propose_one_core` + `album_level_proposals`，

@@ -485,7 +485,7 @@ pub fn fingerprint_cand(conn: &Connection, track_id: i64) -> Option<MatchCand> {
 ///
 /// 为什么重要：MusicBrainz 对中文流行覆盖极差（本库实测只匹配到 0.4%），
 /// 而且它本身会整站 503/不可达。网易云搜索实测 146ms 就能精确命中
-/// （「万疆 / 李玉刚 / 万疆」），QQ 音乐接口目前返回 500，所以两者都试、谁通用谁。
+/// （「山河 / 季宁 / 山河」），QQ 音乐接口目前返回 500，所以两者都试、谁通用谁。
 ///
 /// 返回的候选 `source` 标 `netease` / `qq`，界面据此显示来源；
 /// `release_id` 放站内 id（没有就是空串），不会和 MusicBrainz 的 release 混淆。
