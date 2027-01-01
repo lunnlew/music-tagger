@@ -2,6 +2,11 @@
 //!
 //! 这是最高可信的数据源之一（用户自己维护），但以前只有解析器、没有调用方。
 //! 这里把它接进统一召回链：AcoustID 没命中时也会看曲目同目录的 sidecar。
+//!
+//! #1031 迭代 9：sidecar 读取已统一为 `mt_sources::NfoSource`（注册在
+//! `source_registry` 的 `nfo` 文件源），本模块保留「读到的候选 → 相对当前
+//! 标签的提案/统一候选」这一宿主侧语义，并通过 `source_registry::search_all_with_context`
+//! 派发（宿主注入曲目路径上下文）。对外 `maybe` 行为与既有版本一致。
 
 use mt_core::TrackMeta;
 use rusqlite::{Connection, params};
@@ -54,6 +59,11 @@ fn push_proposal(out: &mut Vec<Proposal>, field: &str, from: Option<&str>, to: &
 }
 
 /// 读取曲目同目录的 sidecar，命中则返回统一候选。
+///
+/// 经 `SourceRegistry` 的本地文件源（`nfo`）派发：宿主在此注入曲目路径上下文，
+/// 文件源据路径读 `album.nfo` / `.mt.json` 产出 `SourceCandidate`。配置开关
+/// `config::source_enabled(conn, "nfo")` 仍在这里把关（关闭时直接 `Disabled`，
+/// 不派发、不读文件）。
 pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
     // issue #102：`/api/sources` 里的「本地 NFO / mt.json」就是本模块的两个 sidecar，
     // 用户关闭后不得再读它们（与 MB / QQ / 网易云的门闩同一语义）。
@@ -68,9 +78,33 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
     let Some(file) = crate::acoustid::track_file(conn, track_id) else {
         return Fallback::NoHit;
     };
-    let Some(dir) = file.parent() else {
+    let ctx = mt_sources::SourceContext::from_track_file(file);
+    // 文件源不依赖查询文本（侧车内容由路径上下文定位）；仍走统一派发 seam，
+    // 只派发 nfo 本地源，不重复请求文本源。
+    let query = mt_sources::SearchQuery::default();
+    let outcomes = crate::source_registry::search_all_with_context(
+        conn,
+        &query,
+        &[mt_sources::NFO_SOURCE_ID],
+        Some(&ctx),
+    );
+    let Some((_, result)) = outcomes
+        .into_iter()
+        .find(|(id, _)| id == mt_sources::NFO_SOURCE_ID)
+    else {
         return Fallback::NoHit;
     };
+    let candidates = match result {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::debug!(track_id, error = %e, "本地 sidecar 派发失败，跳过");
+            return Fallback::NoHit;
+        }
+    };
+    let Some(cand) = candidates.into_iter().next() else {
+        return Fallback::NoHit;
+    };
+
     let row: (
         Option<String>,
         Option<String>,
@@ -85,142 +119,115 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .unwrap_or((None, None, None, None, String::new()));
-    let cur = current_tags(&row);
+    hit_from_candidate(&row, cand)
+}
+
+/// 把本地文件源产出的 [`mt_sources::SourceCandidate`] 还原成统一候选
+/// （提案按当前标签差量计算，规则与拆分前逐字一致）。
+fn hit_from_candidate(
+    row: &(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        String,
+    ),
+    cand: mt_sources::SourceCandidate,
+) -> Fallback {
+    let cur = current_tags(row);
     let skip_album = looks_live_or_compilation(cur.rel_path, cur.title.unwrap_or(""));
+    let album_ok = !skip_album && album_needs_source(cur.album);
+    let is_mt_json = cand.source_id == mt_sources::MT_JSON_SOURCE_ID;
+    let source = if is_mt_json { "mt.json" } else { "nfo" };
 
-    // .mt.json 是本项目自己的无损格式，优先于 album.nfo。
-    // 写侧按曲目生成 `<stem>.mt.json`；读侧先找曲目级，再回退旧的专辑级 `.mt.json`。
-    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let track_json = dir.join(format!("{stem}.mt.json"));
-    let json_path = if track_json.is_file() {
-        track_json
+    let mut props = Vec::new();
+    if is_mt_json {
+        push_proposal(
+            &mut props,
+            "title",
+            cur.title,
+            cand.title.as_deref().unwrap_or(""),
+            source,
+        );
+    }
+    if let Some(a) = cand.artist.as_deref()
+        && cur
+            .artist
+            .is_some_and(|known| !same_artist(known, a) || loses_artist_info(known, a))
+    {
+        // 与已知歌手矛盾：不覆盖，避免把对唱写成其中一位
+    } else if let Some(a) = cand.artist.as_deref() {
+        push_proposal(&mut props, "artist", cur.artist, a, source);
+    }
+    if album_ok {
+        push_proposal(
+            &mut props,
+            "album",
+            cur.album,
+            cand.album.as_deref().unwrap_or(""),
+            source,
+        );
+    }
+    if let Some(y) = cand.year {
+        push_proposal(
+            &mut props,
+            "year",
+            cur.year.map(|v| v.to_string()).as_deref(),
+            &y.to_string(),
+            source,
+        );
+    }
+
+    // 即使没有字段差异也要参与排序：本地 sidecar 与现有标签一致时，
+    // 它是最强的「不要信在线源」信号，不能因为没有提案就缺席。
+    let (meta, reason) = if is_mt_json {
+        let track_no = cand
+            .raw
+            .get("track_no")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok());
+        (
+            TrackMeta {
+                title: cand.title,
+                artist: cand.artist,
+                album: if album_ok { cand.album } else { None },
+                duration_sec: 0,
+                track_no,
+                year: cand.year,
+                // §6.5：两者的可信度只在一处申明，运行时接回常量避免漂移。
+                source_trust: mt_sources::nfo::TRUST_MT_JSON,
+                album_artist: None,
+                disc_no: None,
+            },
+            "本地 .mt.json（用户维护，最高可信）",
+        )
     } else {
-        dir.join(".mt.json")
+        (
+            TrackMeta {
+                // album.nfo 没有曲目标题：留空，让该维度按未知处理。
+                title: None,
+                artist: cand.artist,
+                album: if album_ok { cand.album } else { None },
+                duration_sec: 0,
+                track_no: None,
+                year: cand.year,
+                source_trust: mt_sources::nfo::TRUST_NFO,
+                album_artist: None,
+                disc_no: None,
+            },
+            // §6.5：album.nfo 可信度低于 .mt.json，不能再声称「同可信」。
+            "本地 album.nfo（用户维护，可信度低于 .mt.json）",
+        )
     };
-    if json_path.is_file() {
-        match mt_sources::nfo::read_mt_json(&json_path) {
-            Ok(tags) => {
-                let mut props = Vec::new();
-                push_proposal(
-                    &mut props,
-                    "title",
-                    cur.title,
-                    tags.title.as_deref().unwrap_or(""),
-                    "mt.json",
-                );
-                if let Some(a) = tags.artist.as_deref()
-                    && cur
-                        .artist
-                        .is_some_and(|known| !same_artist(known, a) || loses_artist_info(known, a))
-                {
-                    // 与已知歌手矛盾：不覆盖，避免把对唱写成其中一位
-                } else if let Some(a) = tags.artist.as_deref() {
-                    push_proposal(&mut props, "artist", cur.artist, a, "mt.json");
-                }
-                let album_ok = !skip_album && album_needs_source(cur.album);
-                if album_ok {
-                    push_proposal(
-                        &mut props,
-                        "album",
-                        cur.album,
-                        tags.album.as_deref().unwrap_or(""),
-                        "mt.json",
-                    );
-                }
-                if let Some(y) = tags.year {
-                    push_proposal(
-                        &mut props,
-                        "year",
-                        cur.year.map(|v| v.to_string()).as_deref(),
-                        &y.to_string(),
-                        "mt.json",
-                    );
-                }
-                // 即使没有字段差异也要参与排序：本地 sidecar 与现有标签一致时，
-                // 它是最强的「不要信在线源」信号，不能因为没有提案就缺席。
-                return Fallback::Hit(UnifiedHit {
-                    source: "mt.json".into(),
-                    score: 1.0,
-                    proposals: props,
-                    reason: "本地 .mt.json（用户维护，最高可信）".into(),
-                    meta: TrackMeta {
-                        title: tags.title,
-                        artist: tags.artist,
-                        album: if album_ok { tags.album } else { None },
-                        duration_sec: 0,
-                        track_no: tags.track_no,
-                        year: tags.year,
-                        // §6.5：两者的可信度只在一处申明，运行时接回常量避免漂移。
-                        source_trust: mt_sources::nfo::TRUST_MT_JSON,
-                        album_artist: None,
-                        disc_no: None,
-                    },
-                    fingerprint_miss: false,
-                });
-            }
-            Err(e) => tracing::debug!(track_id, error = %e, "读取 .mt.json 失败，跳过"),
-        }
-    }
 
-    let nfo_path = dir.join("album.nfo");
-    if nfo_path.is_file() {
-        match mt_sources::nfo::read_nfo(&nfo_path) {
-            Ok(nfo) => {
-                let mut props = Vec::new();
-                if let Some(a) = nfo.artist.as_deref()
-                    && cur
-                        .artist
-                        .is_some_and(|known| !same_artist(known, a) || loses_artist_info(known, a))
-                {
-                    // 与已知歌手矛盾：不覆盖
-                } else if let Some(a) = nfo.artist.as_deref() {
-                    push_proposal(&mut props, "artist", cur.artist, a, "nfo");
-                }
-                let album_ok = !skip_album && album_needs_source(cur.album);
-                if album_ok {
-                    push_proposal(
-                        &mut props,
-                        "album",
-                        cur.album,
-                        nfo.title.as_deref().unwrap_or(""),
-                        "nfo",
-                    );
-                }
-                if let Some(y) = nfo.year {
-                    push_proposal(
-                        &mut props,
-                        "year",
-                        cur.year.map(|v| v.to_string()).as_deref(),
-                        &y.to_string(),
-                        "nfo",
-                    );
-                }
-                return Fallback::Hit(UnifiedHit {
-                    source: "nfo".into(),
-                    score: 1.0,
-                    proposals: props,
-                    // §6.5：album.nfo 可信度低于 .mt.json，不能再声称「同可信」。
-                    reason: "本地 album.nfo（用户维护，可信度低于 .mt.json）".into(),
-                    // album.nfo 没有曲目标题：留空，让该维度按未知处理。
-                    meta: TrackMeta {
-                        title: None,
-                        artist: nfo.artist,
-                        album: if album_ok { nfo.title } else { None },
-                        duration_sec: 0,
-                        track_no: None,
-                        year: nfo.year,
-                        source_trust: mt_sources::nfo::TRUST_NFO,
-                        album_artist: None,
-                        disc_no: None,
-                    },
-                    fingerprint_miss: false,
-                });
-            }
-            Err(e) => tracing::debug!(track_id, error = %e, "读取 album.nfo 失败，跳过"),
-        }
-    }
-
-    Fallback::NoHit
+    Fallback::Hit(UnifiedHit {
+        source: cand.source_id,
+        score: 1.0,
+        proposals: props,
+        reason: reason.into(),
+        meta,
+        fingerprint_miss: false,
+    })
 }
 
 #[cfg(test)]

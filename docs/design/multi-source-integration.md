@@ -444,3 +444,61 @@ CI 里没有 UI 回归网 —— 改封面/列表这类改动只能靠人眼。
 - Discogs 详情里的 `images[]` 作为第三个来源（`cover_url` 已解析，未接）；
 - 批量 `embed`（现在批量只存本地，写音频逐首做）。
 
+
+## 9. 已落地：本地 NFO / `.mt.json` 文件源接入 SourceRegistry（迭代 9，2027-01-02）
+
+`album.nfo` / `.mt.json` 是**文件源**：数据在曲目同目录的磁盘上，不契合
+`search(query)` 的「按标题/歌手检索」语义。迭代 9 不改文本源语义，而是给派发 seam
+增加宿主注入的路径上下文，把侧车作为独立文件源接入统一多源派发与融合。
+
+### 9.1 派发接口（`crates/mt-sources/src/provider.rs`）
+
+- `SourceContext { track_file: Option<PathBuf> }`：宿主按 `library.base_dir + track.rel_path`
+  构造后注入；辅助方法 `track_dir()` / `track_stem()`。只存路径、不持 DB 句柄。
+- `MetadataSource::search_with_context(&self, q, ctx: Option<&SourceContext>)`：默认委托给
+  `search(q)` 并忽略上下文（文本源行为零改动）。文件源覆盖它：无上下文返回 `Ok(vec![])`
+  （安全跳过、不报错、不熔断），有上下文只读 `track_file` 同目录的侧车，不做任意遍历。
+- `SourceRegistry::search_all_with_context(q, only, ctx)`：与 `search_all` 相同的确定性
+  顺序 / enabled / 熔断 / 健康记录规则，只多透传 `ctx`。既有 `search_all(q, only)` 保持
+  签名不变（等价 `ctx = None`），所有既有文本源调用方与测试无需修改。
+
+### 9.2 文件源实现（`crates/mt-sources/src/nfo.rs`）
+
+- `NfoSource`（注册 id `nfo`，清单显示「本地 NFO / mt.json」）：`search()` 恒返回空；
+  `search_with_context()` 在拿到上下文后按既有优先级读取同目录侧车：
+  `<stem>.mt.json` → `.mt.json` → `album.nfo`。
+- 产出 `SourceCandidate`：
+  - `.mt.json` → `source_id = "mt.json"`，`title/artist/album/year` 取 `TagSet`，`track_no` 放 `raw`；
+  - `album.nfo` → `source_id = "nfo"`，`title = None`（NFO 无曲目标题）、`album = nfo.title`。
+- 共享信任表 `mt_sources::trust::source_trust` 已有 `mt.json = 1.0` / `nfo = 0.95`（≥ 0.85 下限）；
+  写入闸门/识别引擎沿用的 `nfo::TRUST_NFO = 0.9` 不变（两表用途不同，见 §7 迭代 8 记录）。
+- 读取/解析失败按「没命中」跳过（`Ok(vec![])`），不让坏文件把源熔断。
+
+### 9.3 生产接线
+
+- `crates/mt-server/src/source_registry.rs`：
+  - `registry()` 注册 `NfoSource`（共 4 源：`musicbrainz`、`qq`、`netease`、`nfo`）；
+  - 派发前仍按 `config::source_enabled(conn, id)` 同步开关；`nfo` 走 `/api/sources` 的 sources JSON
+    （默认开启、用户关闭后不派发，fail-closed）；
+  - 新增 `search_all_with_context(conn, q, only, ctx)` 与 `context_for_track(conn, track_id)`；
+    `search_all(conn, q, only)` 保留为无上下文兼容 seam。
+- `/api/match`（`routes/misc.rs` → `matcher::registry_text_candidates`）：兜底分支派发
+  `["netease", "qq", "nfo"]` 并注入 `context_for_track`；本地候选映射成 `MatchCand`
+  （`album.nfo` 无标题时用本地现值标题占位、`TrackMeta.title = None` 保持该维度未知），
+  再走 `fuse_candidates` + 信任校准（`nfo` 0.95 / `mt.json` 1.0）。仍只展示，不改 `pick`/安全阈值。
+- 后台刮削：`nfosource::maybe` 对外签名/行为不变（`Disabled`/`NoHit`/`Hit` 及提案规则逐字保留），
+  内部改为经 `search_all_with_context` 只派发 `nfo` 读取侧车，再由宿主把 `SourceCandidate`
+  还原成 `UnifiedHit`（提案差量、歌手矛盾守卫、专辑规则、`TRUST_NFO`/`TRUST_MT_JSON` 不变）。
+  `qqsource::maybe` / `maybe_netease` 的派发也携带同一路径上下文（文本源忽略）。
+- 自动采纳条件零放宽：后台自动采纳仍要求既有安全阈值 ∧ 融合信任校准 `auto`
+  （`conservative_fusion_decision`）；本地侧车单源仍为 `review`（support < 2）。
+
+### 9.4 测试（虚构占位数据）
+
+- `mt-sources::nfo`：无上下文不命中/不报错/不熔断；有上下文读 `<stem>.mt.json` 优先、专辑级
+  `.mt.json` 回退、`album.nfo` 回退与空目录；`mt.json`/`nfo` 与假文本源同值时融合 confidence=1.0、
+  信任 1.0/0.95 → `auto`；`album.nfo` 缺标题时标题单票仍 `review`；关闭态不派发。
+- `mt-server::source_registry`：4 源注册；有上下文派发侧车、无上下文安全跳过、配置关闭不派发。
+- `mt-server::matcher`：本地侧车候选映射与 `/api/match` 融合视图（`nfo` 0.95 + `qq` 0.55 同值 → auto；
+  `mt.json` 单源信任 1.0 仍 review）。
+- `mt-server::nfosource`：既有 5 个侧车召回/开关/可信度用例经新派发路径全部保持通过。

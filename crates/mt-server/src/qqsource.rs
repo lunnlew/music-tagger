@@ -49,8 +49,11 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
         return Fallback::Failed(format!("QQ 音乐暂时不可用，{left} 秒后重试"));
     }
     rate_guard::pace("qq");
+    // #1031 迭代 9：宿主统一由曲目位置构造路径上下文并传入派发（文本源忽略，
+    // 若以后在 only 里加入文件源也能直接使用）。
+    let ctx = crate::source_registry::context_for_track(conn, track_id);
     maybe_with(conn, track_id, "qq", |q, _limit| {
-        registry_search(conn, "qq", q)
+        registry_search(conn, "qq", q, ctx.as_ref())
     })
 }
 
@@ -68,8 +71,9 @@ pub fn maybe_netease(conn: &Connection, track_id: i64) -> Fallback {
         return Fallback::Failed(format!("网易云暂时不可用（疑似限流），{left} 秒后重试"));
     }
     rate_guard::pace("netease");
+    let ctx = crate::source_registry::context_for_track(conn, track_id);
     let out = maybe_with(conn, track_id, "netease", |q, _limit| {
-        registry_search(conn, "netease", q)
+        registry_search(conn, "netease", q, ctx.as_ref())
     });
     // 空结果可能是「真没有」也可能是「被限流」。连续空到阈值就发一条**已知能搜到的**
     // 查询做探针：探针也空 → 判定为限流，进冷却；探针有结果 → 只是这首歌没有。
@@ -93,12 +97,17 @@ pub fn maybe_netease(conn: &Connection, track_id: i64) -> Fallback {
 /// `SearchQuery.title` 传入；适配器的 `term_from_query` 在 artist 为空时原样返回，
 /// 与旧实现逐字一致。返回的 `SourceCandidate` 映射回 `Cand` 供 `textsearch::pick_best`
 /// 打分——原有选优/分差/歌手守卫/专辑规则全部保持不变。
-fn registry_search(conn: &Connection, id: &'static str, term: &str) -> Result<Vec<Cand>, String> {
+fn registry_search(
+    conn: &Connection,
+    id: &'static str,
+    term: &str,
+    ctx: Option<&mt_sources::SourceContext>,
+) -> Result<Vec<Cand>, String> {
     let q = mt_sources::SearchQuery {
         title: term.to_string(),
         ..Default::default()
     };
-    let outcomes = crate::source_registry::search_all(conn, &q, &[id]);
+    let outcomes = crate::source_registry::search_all_with_context(conn, &q, &[id], ctx);
     match outcomes.into_iter().find(|(sid, _)| sid == id) {
         Some((_, Ok(hits))) => Ok(hits.into_iter().map(cand_from_source).collect()),
         Some((_, Err(e))) => Err(e.to_string()),
@@ -225,7 +234,7 @@ pub(crate) mod rate_guard {
     pub fn canary_blocked(conn: &rusqlite::Connection, src: &'static str) -> bool {
         pace(src);
         // 中文流行里覆盖最广的几首之一，正常时一定有结果
-        let empty = super::registry_search(conn, src, "陆云舟 麦浪").map(|h| h.is_empty());
+        let empty = super::registry_search(conn, src, "陆云舟 麦浪", None).map(|h| h.is_empty());
         // 网络错误不算「被限流」，交给上层当失败处理
         matches!(empty, Ok(true))
     }

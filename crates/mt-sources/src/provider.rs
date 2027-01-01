@@ -3,10 +3,13 @@
 //! 这一片是**纯重构**：把各源的「请求描述 + 解析」收敛到同一套类型，
 //! 现有调用路径暂时不动（迁移留给下一片）。
 //!
-//! 约束：provider 只做请求描述与解析，不碰文件系统、不持 DB 句柄；
-//! HTTP 一律走宿主注入的 `HttpGet`。
+//! 约束：provider 只做请求描述与解析，不持 DB 句柄；HTTP 一律走宿主注入的
+//! `HttpGet`。文本源不碰文件系统；本地文件源（`album.nfo` / `.mt.json`）
+//! 只读取宿主经 [`SourceContext`] 注入的曲目路径**同目录**侧车，不做任意遍历
+//! （文件源不契合 `search(query)` 语义，由宿主在派发时携带路径上下文）。
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -54,6 +57,44 @@ pub struct SearchQuery {
     pub year: Option<i32>,
     pub duration_ms: Option<u64>,
     pub isrc: Option<String>,
+}
+
+/// 宿主注入的路径上下文（#1031 迭代 9：本地 NFO / `.mt.json` 文件源）。
+///
+/// 本地侧车是**文件源**，内容就在曲目同目录，不契合 `search(query)` 的
+/// 「按标题/歌手检索」语义。这里把「曲目在哪」作为派发参数由宿主注入：
+/// 文本源忽略它；文件源只在拿到上下文时读取 `track_file` 同目录的
+/// `album.nfo` / `.mt.json`（曲目级 `<stem>.mt.json` 优先），没有上下文
+/// 一律安全跳过（返回空候选、不报错）。
+///
+/// 只存路径、不存 DB 句柄；宿主负责从库（library.base_dir + track.rel_path）
+/// 算出路径再注入。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceContext {
+    /// 曲目音频文件路径（同目录即侧车所在目录；文件名 stem 用于定位曲目级 `.mt.json`）。
+    pub track_file: Option<PathBuf>,
+}
+
+impl SourceContext {
+    /// 从曲目音频文件路径构造上下文。
+    pub fn from_track_file(path: impl Into<PathBuf>) -> Self {
+        Self {
+            track_file: Some(path.into()),
+        }
+    }
+
+    /// 侧车所在目录（曲目文件的父目录）。
+    pub fn track_dir(&self) -> Option<&Path> {
+        self.track_file.as_deref().and_then(Path::parent)
+    }
+
+    /// 曲目文件名 stem（不含扩展名），用于匹配 `<stem>.mt.json`。
+    pub fn track_stem(&self) -> Option<&str> {
+        self.track_file
+            .as_deref()
+            .and_then(Path::file_stem)
+            .and_then(|s| s.to_str())
+    }
 }
 
 /// 统一候选结果。
@@ -149,6 +190,19 @@ pub trait MetadataSource: Send + Sync {
     /// 默认 no-op；适配器需覆盖（MB/QQ/网易云更新 self.enabled）。
     fn set_enabled(&mut self, _enabled: bool) {}
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError>;
+    /// 带宿主路径上下文的派发入口（#1031 迭代 9）。
+    ///
+    /// 默认委托给 [`MetadataSource::search`] 并忽略上下文——文本源不需要路径。
+    /// 本地文件源（`nfo`）覆盖本方法：只有拿到 `Some(ctx)` 才读同目录侧车，
+    /// 无上下文时返回 `Ok(Vec::new())`（安全跳过，不报错）。这样
+    /// `SourceRegistry::search_all` 的既有文本源调用方与测试无需改动。
+    fn search_with_context(
+        &self,
+        q: &SearchQuery,
+        _ctx: Option<&SourceContext>,
+    ) -> Result<Vec<SourceCandidate>, SourceError> {
+        self.search(q)
+    }
     /// 不可用时给出明确原因（给设置页显示）
     fn unavailable_reason(&self) -> Option<String> {
         self.state().reason(self.descriptor())
@@ -780,6 +834,21 @@ impl SourceRegistry {
         q: &SearchQuery,
         only: &[&str],
     ) -> Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> {
+        self.search_all_with_context(q, only, None)
+    }
+
+    /// 带宿主路径上下文的多源派发（#1031 迭代 9）。
+    ///
+    /// 与 [`SourceRegistry::search_all`] 相同的确定性派发/健康记录规则，区别是
+    /// 把 `ctx` 透传给每个源的 [`MetadataSource::search_with_context`]。文本源
+    /// 忽略它；文件源（`nfo`）据此读取曲目同目录侧车，`ctx = None` 时安全返回空。
+    /// 既有 `search_all(q, only)` 等价于 `search_all_with_context(q, only, None)`。
+    pub fn search_all_with_context(
+        &mut self,
+        q: &SearchQuery,
+        only: &[&str],
+        ctx: Option<&SourceContext>,
+    ) -> Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> {
         let mut outcomes: Vec<(String, Result<Vec<SourceCandidate>, SourceError>)> = Vec::new();
         for src in &self.sources {
             let id = src.descriptor().id.to_string();
@@ -793,7 +862,7 @@ impl SourceRegistry {
             if self.health_of(&id) == HealthState::Degraded {
                 continue;
             }
-            let r = src.search(q);
+            let r = src.search_with_context(q, ctx);
             outcomes.push((id, r));
         }
         for (id, r) in &outcomes {

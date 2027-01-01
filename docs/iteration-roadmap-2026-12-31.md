@@ -35,7 +35,21 @@
      `/api/match` 融合视图带出 `calibrated_decision`（仍不改 `pick`）；后台刮削自动采纳在既有安全阈值
      （`MIN_SCORE`/`MIN_MARGIN`/AcoustID/非歧义）之上要求校准 `auto`，否则降为 review、不自动写。
      记录见 `docs/design/slice-4-threshold-calibration-2026-12-31.md` §7。
-4. **本地 NFO 适配器**（第 2 片剩余）：NFO 是文件源、不契合 `search(query)`，需宿主注入路径上下文。
+4. ✅ **本地 NFO 适配器**（第 2 片剩余，2027-01-02，`feat/iter9-local-nfo-source-registry`）：
+   NFO 是文件源、不契合 `search(query)`，改为宿主注入路径上下文。
+   - `mt-sources::provider` 新增可选 `SourceContext`（曲目文件路径）与
+     `MetadataSource::search_with_context` / `SourceRegistry::search_all_with_context`；
+     `search_all(q, only)` 保持原签名（等价 `ctx = None`，本地源安全跳过返回空、不报错）。
+   - `mt-sources::nfo::NfoSource` 注册进 `mt-server::source_registry`（注册 id `nfo`，同一开关
+     `config::source_enabled(conn, "nfo")` 同步）；有上下文时按同目录 `<stem>.mt.json` →
+     `.mt.json` → `album.nfo` 产出 `SourceCandidate`，`source_id` 分别为 `mt.json` / `nfo`
+     （对应共享信任表 1.0 / 0.95），进入 `fuse_candidates` 与信任校准。
+   - 生产接线：`/api/match` 兜底分支（`matcher::registry_text_candidates`，经 `misc.rs` 传 `track_id`）、
+     后台刮削本地侧车（`nfosource::maybe` 改为经 registry 派发，对外行为不变）、
+     `qqsource::maybe` / `maybe_netease` 均携带曲目路径上下文。
+   - 落点：`crates/mt-sources/src/provider.rs`、`crates/mt-sources/src/nfo.rs`、
+     `crates/mt-server/src/source_registry.rs`、`matcher.rs`、`nfosource.rs`、`routes/misc.rs`、
+     `qqsource.rs`；记录见 `docs/design/multi-source-integration.md` §9。
 
 ## 持续迭代（产品评估 P0–P2）
 
