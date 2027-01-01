@@ -96,24 +96,24 @@ mod tests {
         let bad = golden::GoldenAlbum {
             id: "reg-bad".to_string(),
             fidelity: "known-good".to_string(),
-            artist: "周杰伦".to_string(),
-            album: "叶惠美".to_string(),
+            artist: "諐鯋龃".to_string(),
+            album: "濑莄墆".to_string(),
             year: Some(2003),
             tracks: vec![
                 golden::GoldenTrack {
-                    title: Some("以父之名".to_string()),
+                    title: Some("瓍覌薶廒".to_string()),
                     duration_sec: 342,
                 },
                 golden::GoldenTrack {
-                    title: Some("晴天".to_string()),
+                    title: Some("踗惂".to_string()),
                     duration_sec: 269,
                 },
             ],
             expected: golden::Expected {
                 decision: "auto".to_string(),
                 release: Some(golden::GoldenRelease {
-                    artist: "王菲".to_string(), // 错的艺术家 → 期望候选分很低
-                    album: "寓言".to_string(),
+                    artist: "鹎簎".to_string(), // 错的艺术家 → 期望候选分很低
+                    album: "锇嶭".to_string(),
                     year: Some(2000),
                     source_trust: 0.9,
                 }),

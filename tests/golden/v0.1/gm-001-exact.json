@@ -1,25 +1,25 @@
 {
   "id": "gm-001",
-  "expected_release_id": "r-yehuimei",
+  "expected_release_id": "r-zcyfaica",
   "local_tracks": [
-    { "title": "以父之名", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 342, "track_no": 1, "year": 2003, "source_trust": 0.0 },
-    { "title": "晴天", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 269, "track_no": 3, "year": 2003, "source_trust": 0.0 }
+    { "title": "瓍覌薶廒", "artist": "諐鯋龃", "album": "濑莄墆", "duration_sec": 342, "track_no": 1, "year": 2003, "source_trust": 0.0 },
+    { "title": "踗惂", "artist": "諐鯋龃", "album": "濑莄墆", "duration_sec": 269, "track_no": 3, "year": 2003, "source_trust": 0.0 }
   ],
   "candidates": [
     {
-      "release_id": "r-yehuimei", "title": "叶惠美", "artist": "周杰伦", "year": 2003,
+      "release_id": "r-zcyfaica", "title": "濑莄墆", "artist": "諐鯋龃", "year": 2003,
       "track_count": 2, "source_trust": 0.95,
       "tracks": [
-        { "title": "以父之名", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 342, "track_no": 1, "year": 2003, "source_trust": 0.0 },
-        { "title": "晴天", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 269, "track_no": 3, "year": 2003, "source_trust": 0.0 }
+        { "title": "瓍覌薶廒", "artist": "諐鯋龃", "album": "濑莄墆", "duration_sec": 342, "track_no": 1, "year": 2003, "source_trust": 0.0 },
+        { "title": "踗惂", "artist": "諐鯋龃", "album": "濑莄墆", "duration_sec": 269, "track_no": 3, "year": 2003, "source_trust": 0.0 }
       ]
     },
     {
-      "release_id": "r-decoy", "title": "叶惠美", "artist": "周杰伦", "year": 2003,
+      "release_id": "r-decoy", "title": "濑莄墆", "artist": "諐鯋龃", "year": 2003,
       "track_count": 2, "source_trust": 0.6,
       "tracks": [
-        { "title": "别的歌", "artist": "别人", "album": "别的", "duration_sec": 100, "track_no": 1, "source_trust": 0.0 },
-        { "title": "别的歌2", "artist": "别人", "album": "别的", "duration_sec": 120, "track_no": 2, "source_trust": 0.0 }
+        { "title": "鹙輆兺", "artist": "鹙霋", "album": "鹙輆", "duration_sec": 100, "track_no": 1, "source_trust": 0.0 },
+        { "title": "鹙輆兺2", "artist": "鹙霋", "album": "鹙輆", "duration_sec": 120, "track_no": 2, "source_trust": 0.0 }
       ]
     }
   ]

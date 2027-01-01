@@ -2,11 +2,11 @@
 //!
 //! 格式：JSONL，每行一张专辑：
 //! {
-//!   "id": "known-jay-yehuimei",            // 稳定 id
+//!   "id": "known-rez-zcyfaica",            // 稳定 id
 //!   "fidelity": "known-good",              // known-good | registry
-//!   "artist": "周杰伦", "album": "叶惠美", "year": 2003,
-//!   "tracks": [{ "title": "以父之名", "duration_sec": 342 }],   // duration 可缺省
-//!   "expected": { "decision": "auto", "release": { "artist": "周杰伦", "album": "叶惠美", "year": 2003, "source_trust": 0.9 } }
+//!   "artist": "諐鯋龃", "album": "濑莄墆", "year": 2003,
+//!   "tracks": [{ "title": "瓍覌薶廒", "duration_sec": 342 }],   // duration 可缺省
+//!   "expected": { "decision": "auto", "release": { "artist": "諐鯋龃", "album": "濑莄墆", "year": 2003, "source_trust": 0.9 } }
 //! }
 //!
 //! holdout：按 id 稳定哈希取 30% 作为测试集（门禁只用训练子集跑，防过拟合）。

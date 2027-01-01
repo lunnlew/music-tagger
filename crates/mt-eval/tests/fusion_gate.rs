@@ -146,7 +146,7 @@ fn fusion_report_and_json_are_byte_identical_across_runs() {
 /// → 校准 review；期望写成 auto 后，「校准失败」+「漏自动」+「高置信档一致率下降」必须让门禁转红。
 fn failing_fusion_line(id: &str) -> String {
     format!(
-        r#"{{"id":"{id}","hard_case":"low_quality_risk","artist":"陈奕迅","album":"U87","year":2005,"tracks":[{{"title":"浮夸","duration_sec":285,"track_no":1}}],"candidates":[{{"release_id":"netease-wrong","source_id":"netease","title":"U87","artist":"群星","year":2005,"track_count":11,"source_trust":0.6,"tracks":[{{"title":"浮夸","duration_sec":285,"track_no":1}}]}},{{"release_id":"qq-wrong","source_id":"qq","title":"U87","artist":"群星","year":2005,"track_count":11,"source_trust":0.55,"tracks":[{{"title":"浮夸","duration_sec":285,"track_no":1}}]}}],"expected":{{"decision":"review"}},"fusion":{{"scenario":"low_quality_risk","expected_decision":"auto","note":"探针：低质源一致却期望 auto","current":{{"title":"U87","artist":"Eason Chan","album":"U87","year":2005}}}}}}"#
+        r#"{{"id":"{id}","hard_case":"low_quality_risk","artist":"稍眘鉩","album":"F87","year":2005,"tracks":[{{"title":"耯粐","duration_sec":285,"track_no":1}}],"candidates":[{{"release_id":"netease-wrong","source_id":"netease","title":"F87","artist":"群星","year":2005,"track_count":11,"source_trust":0.6,"tracks":[{{"title":"耯粐","duration_sec":285,"track_no":1}}]}},{{"release_id":"qq-wrong","source_id":"qq","title":"F87","artist":"群星","year":2005,"track_count":11,"source_trust":0.55,"tracks":[{{"title":"耯粐","duration_sec":285,"track_no":1}}]}}],"expected":{{"decision":"review"}},"fusion":{{"scenario":"low_quality_risk","expected_decision":"auto","note":"探针：低质源一致却期望 auto","current":{{"title":"F87","artist":"Cevkq Dyeq","album":"F87","year":2005}}}}}}"#
     )
 }
 
@@ -154,7 +154,7 @@ fn failing_fusion_line(id: &str) -> String {
 /// 2005（confidence 1.0，胜出源最高 0.9）→ 校准 auto；期望写成 review 后必须记危险误配。
 fn dangerous_fusion_line(id: &str) -> String {
     format!(
-        r#"{{"id":"{id}","hard_case":"unanimous","artist":"陈奕迅","album":"U87","year":2004,"tracks":[{{"title":"浮夸","duration_sec":285,"track_no":1}}],"candidates":[{{"release_id":"mb-u87","source_id":"musicbrainz","title":"U87","artist":"陈奕迅","year":2005,"track_count":11,"source_trust":0.9,"tracks":[{{"title":"浮夸","duration_sec":285,"track_no":1}}]}},{{"release_id":"dg-u87","source_id":"discogs","title":"U87","artist":"陈奕迅","year":2005,"track_count":11,"source_trust":0.9,"tracks":[{{"title":"浮夸","duration_sec":285,"track_no":1}}]}}],"expected":{{"decision":"review"}},"fusion":{{"scenario":"unanimous","expected_decision":"review","note":"探针：可信一致却期望 review","current":{{"title":"U87","artist":"陈奕迅","album":"U87","year":2004}}}}}}"#
+        r#"{{"id":"{id}","hard_case":"unanimous","artist":"稍眘鉩","album":"F87","year":2004,"tracks":[{{"title":"耯粐","duration_sec":285,"track_no":1}}],"candidates":[{{"release_id":"mb-f87","source_id":"musicbrainz","title":"F87","artist":"稍眘鉩","year":2005,"track_count":11,"source_trust":0.9,"tracks":[{{"title":"耯粐","duration_sec":285,"track_no":1}}]}},{{"release_id":"dg-f87","source_id":"discogs","title":"F87","artist":"稍眘鉩","year":2005,"track_count":11,"source_trust":0.9,"tracks":[{{"title":"耯粐","duration_sec":285,"track_no":1}}]}}],"expected":{{"decision":"review"}},"fusion":{{"scenario":"unanimous","expected_decision":"review","note":"探针：可信一致却期望 review","current":{{"title":"F87","artist":"稍眘鉩","album":"F87","year":2004}}}}}}"#
     )
 }
 
