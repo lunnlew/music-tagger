@@ -5291,6 +5291,11 @@ fn batch_parallel_respects_the_concurrency_cap() {
     let ids: Vec<i64> = (0..12).collect();
     let live = std::sync::atomic::AtomicUsize::new(0);
     let peak = std::sync::atomic::AtomicUsize::new(0);
+    // 确定性同步（替代固定 sleep）：至少 2 个 worker 同时进入 propose 后再放行，
+    // 保证 `peak >= 2` 不靠赌机器负载；超时只作兜底防死锁（真只起了 1 路时下面
+    // 的 `p >= 2` 会如实变红，而不是永久挂住测试）。
+    let gate = std::sync::Mutex::new(0usize);
+    let gate_cv = std::sync::Condvar::new();
     let items = batch_propose_parallel_with(
         &ids,
         0.85,
@@ -5300,7 +5305,21 @@ fn batch_parallel_respects_the_concurrency_cap() {
         |_conn, _id, _min| {
             let now = live.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             peak.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            let mut entered = gate.lock().unwrap_or_else(|e| e.into_inner());
+            *entered += 1;
+            gate_cv.notify_all();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while *entered < 2 {
+                let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now())
+                else {
+                    break;
+                };
+                entered = gate_cv
+                    .wait_timeout(entered, remaining)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+            drop(entered);
             live.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             Ok(ok_outcome(0.9))
         },

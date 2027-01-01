@@ -495,6 +495,153 @@ async fn match_returns_409_when_mb_disabled() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 迭代 7：`/api/match` 的融合视图必须接本地现值（`mt_sources::fuse::Current`）。
+///
+/// 走真实 router + 真实 handler：本地已有且与候选一致的字段（title/artist/year）
+/// 按 `Current` 语义不再进入融合建议，只有与现值不同的 album 被提出；结果与
+/// 直接调 `fuse_candidates` 一致。指纹缓存命中让请求零网络、确定性。
+#[tokio::test]
+async fn match_route_fusion_filters_fields_against_local_current() {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::current_dir()
+        .expect("current_dir")
+        .join("target/tmp-test")
+        .join(format!(
+            "mt-server-match-current-{}-{seq}",
+            std::process::id()
+        ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create fixture dir");
+    let db_path = dir.join("match-current.db");
+    let conn = mt_db::open_migrated(&db_path).expect("migrated db");
+    conn.execute(
+        "INSERT INTO library (id, name, base_dir) VALUES (1, '占位库', '/<LOCAL_WORK>')",
+        [],
+    )
+    .expect("library");
+    conn.execute(
+        "INSERT INTO track (id, library_id, path_key, rel_path)
+         VALUES (1, 1, 'k', '占位歌手 - 占位曲名.flac')",
+        [],
+    )
+    .expect("track");
+    // 本地现值：title / artist / year 与候选一致，album 与候选不同。
+    conn.execute(
+        "INSERT INTO tag (track_id, title, artist, album, year)
+         VALUES (1, '占位曲名', '占位歌手', '占位专辑乙', 2001)",
+        [],
+    )
+    .expect("tag");
+
+    // 指纹缓存命中：`api_match` 在 0.9 以上的快路径直接返回这一条候选，零网络。
+    crate::config::save(&conn, "acoustid.enabled", Some("1")).expect("enable acoustid");
+    crate::config::save(&conn, "acoustid.key", Some("占位测试 key")).expect("acoustid key");
+    let fp = "AQADtPlaceholderFingerprint";
+    conn.execute(
+        "INSERT INTO fingerprint (track_id, kind, fp) VALUES (1, 'chromaprint', ?1)",
+        rusqlite::params![fp],
+    )
+    .expect("fingerprint");
+    let hit = crate::acoustid::LookupResult {
+        acoustid_id: "占位-acoustid".into(),
+        score: 0.98,
+        recording_id: None,
+        title: Some("占位曲名".into()),
+        artist: Some("占位歌手".into()),
+        album: Some("占位专辑甲".into()),
+        year: Some(2001),
+    };
+    conn.execute(
+        "INSERT INTO acoustid_cache (track_id, fp_hash, status, payload, fetched_at)
+         VALUES (1, ?1, 'hit', ?2, unixepoch())",
+        rusqlite::params![
+            crate::acoustid::hash_fp(fp),
+            serde_json::to_string(&hit).expect("payload json"),
+        ],
+    )
+    .expect("acoustid cache");
+
+    let local = matcher::local_meta(&conn, 1);
+    let current = matcher::current_from_meta(&local);
+    let direct_cand = mt_sources::SourceCandidate {
+        source_id: "acoustid".into(),
+        external_id: String::new(),
+        title: Some("占位曲名".into()),
+        artist: Some("占位歌手".into()),
+        album: Some("占位专辑甲".into()),
+        year: Some(2001),
+        track_count: None,
+        duration_sec: None,
+        isrc: None,
+        cover_urls: Vec::new(),
+        score_hint: 0.0,
+        raw: serde_json::Value::Null,
+    };
+    let expected_fusion = serde_json::to_value(matcher::fused_field_views(
+        &mt_sources::fuse::fuse_candidates(&[direct_cand], &current),
+    ))
+    .expect("expected fusion json");
+
+    let db = Arc::new(std::sync::Mutex::new(conn));
+    let state = AppState {
+        data_dir: dir.clone(),
+        db_path,
+        music_dir: None,
+        read_only: false,
+        db: db.clone(),
+        auth: Arc::new(Auth::new(Some("t".into()), None, false)),
+        jobs: crate::JobHub::new(db),
+        cancel: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+    };
+    let res = crate::routes::build(state)
+        .oneshot(
+            HttpRequest::post("/api/match")
+                .header("authorization", "Bearer t")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"track_id":1}"#))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(res.status(), StatusCode::OK, "指纹快路径应返回 200");
+    let body = to_bytes(res.into_body(), 1_000_000)
+        .await
+        .expect("body bytes");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("JSON body");
+    assert_eq!(
+        json["candidates"].as_array().map(|a| a.len()),
+        Some(1),
+        "指纹候选不得丢：{json:?}"
+    );
+    let fields = json["fusion"]["fields"]
+        .as_array()
+        .expect("fusion.fields 数组");
+    assert_eq!(
+        fields.len(),
+        1,
+        "只有与本地现值不同的 album 应被提出（title/artist/year 与现值一致）：{fields:?}"
+    );
+    assert_eq!(
+        fields[0]["field"], "album",
+        "被提出的字段必须是 album：{fields:?}"
+    );
+    assert_eq!(fields[0]["value"], "占位专辑甲");
+    assert!(
+        fields
+            .iter()
+            .all(|f| f["field"] != "title" && f["field"] != "artist" && f["field"] != "year"),
+        "与本地现值一致的字段不得进入融合建议：{fields:?}"
+    );
+    assert_eq!(
+        json["fusion"]["fields"], expected_fusion,
+        "路由融合视图必须与直接调 fuse_candidates 一致"
+    );
+    assert_eq!(json["fusion"]["tier"], "low");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn stalled_workers_thresholds_are_strict_and_ignore_null_beats() {
     let wd = crate::watchdog::WatchdogStats::default();
