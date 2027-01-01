@@ -32,22 +32,26 @@
 //! 已知边界（记入 README / PR）：
 //! - `FusedProposal::alternatives` 只记录每个落选值组的**首个来源**（按夹具候选
 //!   输入顺序），同组其它来源的 trust 看不到。夹具候选应把 trust 最高的反对源放在
-//!   该组最前；要彻底消除这个边界需要改 `mt_sources::fuse`（生产共享实现），
-//!   不在本切片范围。
-//! - 生产 `fuse_candidates` 的 confidence 仍只看票数、`/api/match` 的融合视图仅展示；
-//!   本门禁校准的是「若按融合建议自动采纳」的评估口径，不改变生产采纳判定。
+//!   该组最前；要彻底消除这个边界需要改 `mt_sources::fuse`（生产共享实现）。
+//! - 决策规则与阈值已迁到共享模块 [`mt_sources::trust`]（迭代 8），评估侧与生产侧
+//!   （`/api/match` 融合视图、后台刮削自动采纳）共用同一份实现；本模块只保留夹具加载、
+//!   统计、门禁判定与评估侧的证据字段。生产侧 `fuse_candidates` 的 confidence 仍是
+//!   纯票数（信任校准通过 `calibrated_decision` 单独约束自动采纳，不改变 confidence）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use mt_sources::fuse::{ConfidenceTier, Current, FusedProposal, confidence_tier, fuse_candidates};
 use mt_sources::provider::SourceCandidate;
+use mt_sources::trust::{normalize_trust, trust_lookup};
 
 use crate::replay::{CandidateAlbum, GateVerdict, ReplayError, load_file};
 use crate::thresholds::{
     FUSION_MAX_CONFLICT_MISADOPT, FUSION_MIN_SUPPORT, FUSION_MIN_TIER_AGREEMENT,
     FUSION_MIN_WINNER_TRUST, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW,
 };
+
+pub use mt_sources::trust::{calibrated_proposal_decision, conservative_item_decision};
 
 /// 机器可读的融合校准报告 schema。
 pub const SCHEMA: &str = "mt-eval/fusion-calibration/v1";
@@ -120,15 +124,6 @@ fn conf_key(conf: f32) -> String {
     format!("{conf:.1}")
 }
 
-/// 源信任度归一：非有限值（NaN / Inf）与负值按 0 处理（fail-closed）。
-fn norm_trust(trust: f32) -> f32 {
-    if trust.is_finite() && trust > 0.0 {
-        trust
-    } else {
-        0.0
-    }
-}
-
 /// `source_id → source_trust` 映射（同一源多候选取最大 trust；缺 `source_id` 的候选忽略）。
 fn trust_map(album: &CandidateAlbum) -> BTreeMap<&str, f32> {
     let mut map: BTreeMap<&str, f32> = BTreeMap::new();
@@ -139,7 +134,7 @@ fn trust_map(album: &CandidateAlbum) -> BTreeMap<&str, f32> {
         if sid.is_empty() {
             continue;
         }
-        let trust = norm_trust(c.source_trust);
+        let trust = normalize_trust(c.source_trust);
         map.entry(sid)
             .and_modify(|t| {
                 if trust > *t {
@@ -149,16 +144,6 @@ fn trust_map(album: &CandidateAlbum) -> BTreeMap<&str, f32> {
             .or_insert(trust);
     }
     map
-}
-
-/// 一组 source_id 里的最高 trust（缺映射按 0；空集合返回 None）。
-fn max_trust(sources: &[String], trusts: &BTreeMap<&str, f32>) -> Option<f32> {
-    sources
-        .iter()
-        .map(|s| trusts.get(s.trim()).copied().unwrap_or(0.0))
-        .fold(None, |acc: Option<f32>, t| {
-            Some(acc.map_or(t, |a| a.max(t)))
-        })
 }
 
 /// 建议 confidence → 决策（旧口径：只看 confidence；用于 `got_at_0_80/0_85` 对照）。
@@ -202,22 +187,9 @@ pub struct ProposalSummary {
 
 impl ProposalSummary {
     fn new(p: &FusedProposal, trusts: &BTreeMap<&str, f32>) -> Self {
-        let winner_trust = max_trust(&p.sources, trusts);
-        let dissent_trust = max_trust(
-            &p.alternatives
-                .iter()
-                .map(|(s, _)| s.clone())
-                .collect::<Vec<_>>(),
-            trusts,
-        );
-        let trust_conflict = match (winner_trust, dissent_trust) {
-            (Some(w), Some(d)) => d > w,
-            _ => false,
-        };
+        // 决策规则与生产侧共用同一份实现（`mt_sources::trust`），信任值来自夹具候选表。
+        let cal = mt_sources::trust::calibrate_proposal_with(p, trust_lookup(trusts));
         let support = p.sources.len();
-        let calibrated_decision =
-            calibrated_proposal_decision(p.confidence, support, winner_trust, trust_conflict)
-                .to_string();
         Self {
             field: p.field.clone(),
             value: p.value.clone(),
@@ -228,48 +200,12 @@ impl ProposalSummary {
             tier: confidence_tier(p.confidence).as_str().to_string(),
             support,
             trust: ProposalTrust {
-                winner_trust,
-                dissent_trust,
-                trust_conflict,
-                calibrated_decision,
+                winner_trust: cal.winner_trust,
+                dissent_trust: cal.dissent_trust,
+                trust_conflict: cal.trust_conflict,
+                calibrated_decision: cal.decision.to_string(),
             },
         }
-    }
-}
-
-/// 信任校准后的单条建议决策（auto | review | none）。
-///
-/// auto 条件见模块文档；不满足时按 `confidence >= MIN_REVIEW` 降级为 review，
-/// 否则 none（无 confidence 或低于 review 下限）。
-pub fn calibrated_proposal_decision(
-    confidence: f32,
-    support: usize,
-    winner_trust: Option<f32>,
-    trust_conflict: bool,
-) -> &'static str {
-    let auto_ok = confidence >= MIN_AUTO
-        && support >= FUSION_MIN_SUPPORT
-        && winner_trust.is_some_and(|t| t >= FUSION_MIN_WINNER_TRUST)
-        && !trust_conflict;
-    if auto_ok {
-        "auto"
-    } else if confidence >= MIN_REVIEW {
-        "review"
-    } else {
-        "none"
-    }
-}
-
-/// 多条建议 → 一条夹具的决策：保守聚合（任一 review → review；全 auto → auto；空 → none）。
-pub fn conservative_item_decision(decisions: &[&str]) -> &'static str {
-    if decisions.is_empty() {
-        "none"
-    } else if decisions.iter().all(|d| *d == "auto") {
-        "auto"
-    } else if decisions.iter().any(|d| *d == "auto" || *d == "review") {
-        "review"
-    } else {
-        "none"
     }
 }
 
@@ -1043,6 +979,108 @@ mod tests {
         .expect("album json");
         let dist = summarize(&[trusted]).expect("应有融合分布");
         assert_eq!(dist.items_out[0].calibrated_decision, "auto");
+    }
+
+    #[test]
+    fn non_finite_trust_fails_closed_to_review() {
+        // 两个源一致（confidence 1.0、support 2），但 source_trust 是 NaN / Inf：
+        // 归一化按 0.0，winner_trust = 0 < 0.85 -> review（不得 auto）。
+        let album: CandidateAlbum = serde_json::from_value(serde_json::json!({
+            "id": "f-nonfinite-trust",
+            "hard_case": "script_variant",
+            "artist": "占位歌手",
+            "album": "占位专辑",
+            "year": 2005,
+            "tracks": [{"title": "占位曲名", "duration_sec": 285, "track_no": 1}],
+            "candidates": [
+                {"release_id": "mb-x", "source_id": "musicbrainz", "external_id": "ext-mb", "title": "占位曲名", "artist": "占位歌手", "year": 2005, "track_count": 1, "source_trust": 0.9, "tracks": []},
+                {"release_id": "dg-x", "source_id": "discogs", "external_id": "ext-dg", "title": "占位曲名", "artist": "占位歌手", "year": 2005, "track_count": 1, "source_trust": 0.9, "tracks": []}
+            ],
+            "expected": {"decision": "review"},
+            "fusion": {
+                "scenario": "low_quality_risk",
+                "expected_decision": "review",
+                "current": {"title": "占位曲名", "artist": "占位歌手", "album": "占位专辑", "year": 2005}
+            }
+        }))
+        .expect("album json");
+        // JSON 不能直接写 NaN/Inf：反序列化后手工注入非有限 trust。
+        let mut album = album;
+        album.candidates[0].source_trust = f32::NAN;
+        album.candidates[1].source_trust = f32::INFINITY;
+        let dist = summarize(&[album]).expect("应有融合分布");
+        let item = &dist.items_out[0];
+        assert_eq!(item.max_confidence, Some(1.0));
+        assert_eq!(item.max_winner_trust, Some(0.0));
+        assert_eq!(item.calibrated_decision, "review");
+        assert!(item.calibrated_pass);
+    }
+
+    #[test]
+    fn missing_source_id_or_unknown_source_table_fails_closed() {
+        // 缺 source_id：trust_map 忽略该候选 -> 胜出信任按 0 -> review。
+        let mut no_id: CandidateAlbum = serde_json::from_value(serde_json::json!({
+            "id": "f-no-source-id",
+            "hard_case": "script_variant",
+            "artist": "占位歌手",
+            "album": "占位专辑",
+            "year": 2005,
+            "tracks": [{"title": "占位曲名", "duration_sec": 285, "track_no": 1}],
+            "candidates": [
+                {"release_id": "r1", "source_id": "musicbrainz", "external_id": "e1", "title": "占位曲名", "artist": "占位歌手", "year": 2005, "track_count": 1, "source_trust": 0.9, "tracks": []},
+                {"release_id": "r2", "source_id": "discogs", "external_id": "e2", "title": "占位曲名", "artist": "占位歌手", "year": 2005, "track_count": 1, "source_trust": 0.9, "tracks": []}
+            ],
+            "expected": {"decision": "review"},
+            "fusion": {
+                "scenario": "low_quality_risk",
+                "expected_decision": "review",
+                "current": {"title": "占位曲名", "artist": "占位歌手", "album": "占位专辑", "year": 2005}
+            }
+        }))
+        .expect("album json");
+        no_id.candidates[0].source_id = None;
+        no_id.candidates[1].source_id = None;
+        let dist = summarize(&[no_id]).expect("应有融合分布");
+        assert_eq!(dist.items_out[0].calibrated_decision, "review");
+        assert_eq!(dist.items_out[0].max_winner_trust, Some(0.0));
+
+        // 生产信任表对未知源给保守默认值（0.0），与评估侧「缺映射按 0」一致：
+        // 即使置信度 1.0、两源一致，未知源也不能 auto。
+        assert_eq!(
+            mt_sources::trust::source_trust("fixture-unknown-a"),
+            mt_sources::trust::UNKNOWN_SOURCE_TRUST,
+            "评估夹具用的未知源在生产表里必须落到保守默认值"
+        );
+        let unknown_sources = vec![
+            "fixture-unknown-a".to_string(),
+            "fixture-unknown-b".to_string(),
+        ];
+        let cal = mt_sources::trust::calibrate_sources_with(1.0, &unknown_sources, &[], |s| {
+            mt_sources::trust::source_trust(s)
+        });
+        assert_eq!(cal.winner_trust, Some(0.0));
+        assert_eq!(cal.decision, "review", "未知源 fail-closed 为 review");
+    }
+
+    /// 一致性守卫（迭代 8）：生产来源信任表与出厂融合夹具的 `source_trust` 逐项一致。
+    ///
+    /// 夹具是评估口径的基准；表与夹具漂移会让门禁说 auto 的形态在生产侧得到不同决策。
+    #[test]
+    fn production_trust_table_matches_shipped_fixture_trust_values() {
+        let albums = load_fusion_dir(&fusion_fixture_dir()).expect("融合夹具应可加载");
+        for album in &albums {
+            for c in &album.candidates {
+                let Some(sid) = c.source_id.as_deref() else {
+                    continue;
+                };
+                assert_eq!(
+                    mt_sources::trust::source_trust(sid),
+                    mt_sources::trust::normalize_trust(c.source_trust),
+                    "夹具 {} 的源 {sid} 信任值与生产表不一致",
+                    album.id
+                );
+            }
+        }
     }
 
     #[test]

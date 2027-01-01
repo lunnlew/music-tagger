@@ -530,9 +530,10 @@ pub(crate) struct MatchReq {
 /// 只暴露既有打分结果（`mt_core::score::ScoreBreakdown` + `Weights::default()`），
 /// 不重新算分、不改算法；没有构成的候选（指纹置信度）显式为 null。
 ///
-/// #1031 第 3b-2 片：每个候选带 `fusion`（多源投票置信度 + 分档 + 字段证据），
-/// 顶层带 `fusion`（全部融合字段 + 总体档位）。置信度只作展示，不改变 `pick`
-/// 与采纳判定（安全阈值 0.85 / `MIN_MARGIN` 保持原样）。
+/// #1031 第 3b-2 片 + 迭代 8：每个候选带 `fusion`（多源投票置信度、分档、字段证据与
+/// 信任校准决策），顶层带 `fusion`（全部融合字段、总体档位与 `calibrated_decision`）。
+/// 本接口仍只展示：不改变 `pick` 与采纳判定（安全阈值 0.85 / `MIN_MARGIN` 保持原样）；
+/// 校准后的 auto 条件约束的是后台刮削的自动采纳（见 `routes/scrape.rs`）。
 // 生产 handler 已走 `match_payload_with_current`；本无现值封装保留给契约测试
 // 与确实没有本地现值的调用方，避免库目标构建把它判成 dead_code。
 #[cfg_attr(not(test), allow(dead_code))]
@@ -559,6 +560,7 @@ pub(crate) fn match_payload_with_current(
     }
     let fusion_fields = matcher::merge_candidate_fusion_fields(&cands);
     let overall_tier = matcher::overall_fusion_tier(&fusion_fields);
+    let overall_decision = matcher::overall_calibrated_decision(&fusion_fields);
     let mut items = Vec::with_capacity(cands.len());
     for (cand, ev) in cands.into_iter().zip(evidence) {
         let breakdown = score_breakdown(&cand, &ev);
@@ -581,6 +583,7 @@ pub(crate) fn match_payload_with_current(
         "fusion": {
             "tier": overall_tier.as_str(),
             "tier_label": overall_tier.label_zh(),
+            "calibrated_decision": overall_decision,
             "fields": fusion_fields,
         },
     })

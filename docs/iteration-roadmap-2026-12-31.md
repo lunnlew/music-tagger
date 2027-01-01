@@ -30,8 +30,11 @@
      train 15/15 全对、危险误配 0、冲突误采纳率 0.000、高置信档一致率 1.000；集成测试
      `crates/mt-eval/tests/fusion_gate.rs`；CI `eval-gate` 接入。记录见
      `docs/design/slice-4-threshold-calibration-2026-12-31.md` §6。
-   - 剩余：生产侧把信任校准接进自动采纳决策（`fuse_candidates` 的 confidence 仍是纯票数，
-     `/api/match` 融合视图仍只展示）。
+   - ✅ 迭代 8（2027-01-02，`feat/iter8-trust-calibration-production`）：信任校准接进生产自动采纳——
+     共享口径/阈值/来源信任表迁到 `mt-sources::trust`（`mt-eval::thresholds` re-export，评估侧一致）；
+     `/api/match` 融合视图带出 `calibrated_decision`（仍不改 `pick`）；后台刮削自动采纳在既有安全阈值
+     （`MIN_SCORE`/`MIN_MARGIN`/AcoustID/非歧义）之上要求校准 `auto`，否则降为 review、不自动写。
+     记录见 `docs/design/slice-4-threshold-calibration-2026-12-31.md` §7。
 4. **本地 NFO 适配器**（第 2 片剩余）：NFO 是文件源、不契合 `search(query)`，需宿主注入路径上下文。
 
 ## 持续迭代（产品评估 P0–P2）

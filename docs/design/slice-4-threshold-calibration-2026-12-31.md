@@ -108,10 +108,54 @@
 
 ### 剩余项 / 边界
 
-- 生产侧：`fuse_candidates` 的 confidence 仍是纯票数，`/api/match` 的 `CandidateFusion` 仍只做展示；
-  把「信任校准」接进生产自动采纳决策（`mt-server::fuse` / 刮削路径）是 #1031 后续片，不在本片。
+- 生产侧：`fuse_candidates` 的 confidence 仍是纯票数（信任校准通过 `calibrated_decision` 单独约束
+  自动采纳，不改变 confidence）；信任校准已在迭代 8 接进生产自动采纳（见 §7）：`/api/match` 融合视图
+  仍只展示、不改变 `pick`，后台刮削自动采纳要求校准 `auto`，否则降为 review、不自动写。
 - `FusedProposal::alternatives` 只记每个落选值组的首个来源，真实候选顺序下 `dissent_trust`
   可能低估（只会更保守）。
 - 19 张为固定样本，门禁防口径漂移与回归，不构成线上 precision 统计承诺。
 - CI：`.github/workflows/ci.yml` 的 `eval-gate` job 新增融合门禁步骤并上传
   `target/eval/replay-gate-fusion.{json,md}`。
+
+## 7. 迭代 8：信任校准接入生产（2027-01-02）
+
+把 §6 的评估口径接到生产自动采纳决策，评估与生产共用同一份实现：
+
+1. **共享口径**（`crates/mt-sources/src/trust.rs`，`mt-sources` re-export）：
+   - 阈值唯一来源迁到此模块：`MIN_AUTO` 0.80 / `MIN_REVIEW` 0.50 / `FUSION_MIN_SUPPORT` 2 /
+     `FUSION_MIN_WINNER_TRUST` 0.85 / `FUSION_MAX_CONFLICT_MISADOPT` 0.0 /
+     `FUSION_MIN_TIER_AGREEMENT` 0.95；`crates/mt-eval/src/thresholds.rs` 改为 re-export，
+     `fusion_calib.rs` 复用 `normalize_trust` / `trust_lookup` / `calibrated_proposal_decision` /
+     `conservative_item_decision` / `calibrate_proposal_with`（同一组常量 + 同一份决策函数）。
+   - 生产来源信任表 `source_trust(source_id)`（大小写/空白不敏感），数值与出厂融合夹具逐项一致：
+     `acoustid` 1.0、`mt.json` 1.0、`nfo` 0.95、`musicbrainz` 0.9、`discogs` 0.9、`deezer` 0.85、
+     `itunes` 0.8、`netease` 0.6、`qq`/`qqmusic` 0.55、未知源 `UNKNOWN_SOURCE_TRUST` 0.0（保守默认）。
+     一致性由 `mt-eval::fusion_calib::tests::production_trust_table_matches_shipped_fixture_trust_values`
+     守卫；`normalize_trust` 对 NaN/±∞/负值 fail-closed 为 0.0。
+   - 注意：`mt-server::patches::source_trust_for`（写入闸门）语义与取值不动（未知仍 0.9），
+     两张表用途不同；已知源在 0.85 阈值两侧判定一致。
+2. **展示/输出带出校准**：
+   - `matcher::FusedFieldView` 新增 `winner_trust` / `dissent_trust` / `trust_conflict` /
+     `calibrated_decision`；`CandidateFusion` 新增 `calibrated_decision`（冲突字段保守计 none 后聚合）；
+     `merge_candidate_fusion_fields` 合并来源后按合并结果重新校准；
+     `overall_calibrated_decision` 保守聚合顶层决策。
+   - `/api/match` 顶层与候选/字段 `fusion` 都带出校准决策（仍只展示，不改 `pick`/安全阈值）；
+     后台刮削 `ProposeOutcome::to_payload` 的 `fusion` 带出 `calibrated_decision` 与逐字段校准证据。
+3. **自动采纳闸**（只收紧，不放宽任何既有条件）：
+   - `routes/scrape.rs::outcome_from_hits`：`ok` 在既有 `accepted && !ambiguous &&
+     source=="acoustid" && !fingerprint_miss` 之上叠加
+     `conservative_fusion_decision(&fusion) == "auto"`；不满足降为 review（`ok=false`），仍进待确认队列。
+   - `routes/scrape.rs::auto_apply_pending_proposal`：解析 payload 后（空变更 noop 分支之后）要求
+     `fusion.calibrated_decision == "auto"`，否则保持 pending 返回 `Kept`；旧 payload 缺该字段按
+     `none` fail-closed。既有写入门控（分级/置信度/分差/字段锁/熔断/冲突闸）继续在其后生效。
+   - 口径结果：单源（含单源 AcoustID 指纹，support=1）、低质源多数、信任冲突、未知源、非有限 trust
+     一律不得 auto。
+4. **测试**（虚构占位数据）：`mt-sources::trust` 9 个单测（表大小写/空白、非有限/负值 fail-closed、
+   可信多数 vs 低质源多数、信任冲突、未知源、support<2、保守聚合、trust_lookup 缺映射为 0）；
+   `mt-eval::fusion_calib` 同步 3 个测试（非有限 trust、缺 source_id/未知源、表-夹具一致性）；
+   `mt-server` 覆盖 `/api/match` 校准字段（可信 auto / 低质 review / 单源 review）、
+   刮削多源可信一致 auto、单源 AcoustID 降 review、低质源多数、未知源、非有限 trust，
+   以及 `auto_apply_pending_proposal` 在 review/none/缺 fusion 时留 pending。
+5. **门禁不退化**：四条 eval-gate 命令全部通过，融合门禁数值不变（train 15/15、auto 7/7、
+   dangerous 0、conflict_misadopt_rate 0.000、tier_agreement 1.000；旧口径对照 0.80: auto 15/pass 12/
+   dangerous 7，0.85: auto 6/pass 13/dangerous 2/missed_auto 4）。

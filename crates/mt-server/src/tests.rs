@@ -4188,7 +4188,7 @@ fn auto_apply_writes_when_level_is_l1() {
             "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
              VALUES (1, 'pending', 0.99, ?1, unixepoch())",
             params![
-                r#"{"ok":true,"margin":0.50,"proposals":[{"field":"album","from":null,"to":"专辑","source":"acoustid"}]}"#
+                r#"{"ok":true,"margin":0.50,"proposals":[{"field":"album","from":null,"to":"专辑","source":"acoustid"}],"fusion":{"calibrated_decision":"auto"}}"#
             ],
         )
         .unwrap();
@@ -4263,6 +4263,9 @@ fn auto_apply_does_not_write_at_l0() {
 }
 
 /// #1022：L2 是用户显式选择的覆盖档，文本源（`ok=false`）在分数够时也可自动写。
+///
+/// 迭代 8 叠加融合信任校准闸后仍成立：L2 在「分数过线 **且** 校准决策为 auto」
+/// 时允许文本源覆盖/补空；校准为 review/none 或旧 payload 一律留待复核（见下一条）。
 #[test]
 fn auto_apply_l2_allows_text_source_when_score_passes() {
     let dir = std::env::current_dir()
@@ -4284,7 +4287,7 @@ fn auto_apply_l2_allows_text_source_when_score_passes() {
             "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
              VALUES (1, 'pending', 0.91, ?1, unixepoch())",
             params![
-                r#"{"ok":false,"margin":0.50,"proposals":[{"field":"album","from":null,"to":"专辑","source":"qq"}]}"#
+                r#"{"ok":false,"margin":0.50,"proposals":[{"field":"album","from":null,"to":"专辑","source":"qq"}],"fusion":{"calibrated_decision":"auto"}}"#
             ],
         )
         .unwrap();
@@ -4301,6 +4304,78 @@ fn auto_apply_l2_allows_text_source_when_score_passes() {
         .unwrap();
     assert_eq!(album.as_deref(), Some("专辑"), "L2 应允许文本源覆盖/补空");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 迭代 8：后台自动采纳必须有融合信任校准的 auto 背书。
+///
+/// 校准为 review/none，或旧 payload 缺 `fusion.calibrated_decision`，即使 L1/L2
+/// 且分数过线也必须留 pending（Kept），不得写库。只收紧既有条件，不放宽。
+#[test]
+fn auto_apply_requires_calibrated_auto_decision() {
+    for (label, level, score, payload) in [
+        (
+            "review-l1",
+            "1",
+            0.99,
+            r#"{"ok":false,"margin":0.50,"proposals":[{"field":"album","from":null,"to":"专辑","source":"acoustid"}],"fusion":{"calibrated_decision":"review"}}"#,
+        ),
+        (
+            "none-l2",
+            "2",
+            0.99,
+            r#"{"ok":false,"margin":0.50,"proposals":[{"field":"album","from":null,"to":"专辑","source":"qq"}],"fusion":{"calibrated_decision":"none"}}"#,
+        ),
+        (
+            "legacy-missing-fusion",
+            "1",
+            0.99,
+            r#"{"ok":true,"margin":0.50,"proposals":[{"field":"album","from":null,"to":"专辑","source":"acoustid"}]}"#,
+        ),
+    ] {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join(format!("target/tmp-test/mt-auto-apply-calib-{label}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = state(&dir, Auth::new(Some("t".into()), None, false));
+        seed_track_with_title(&st, 1, "旧标题");
+        {
+            let conn = st.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level',?1)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![level],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'pending', ?1, ?2, unixepoch())",
+                params![score, payload],
+            )
+            .unwrap();
+            assert_eq!(
+                crate::routes::scrape::auto_apply_pending_proposal(&conn, 1),
+                crate::routes::scrape::AutoApplyOutcome::Kept,
+                "{label}: 非 auto 校准不得自动写"
+            );
+            let status: String = conn
+                .query_row(
+                    "SELECT status FROM scrape_proposal WHERE track_id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(status, "pending", "{label}: 应回到 pending 待人工复核");
+        }
+        let album: Option<String> = st
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT album FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(album, None, "{label}: 不得写库");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// #574：版本回退只调 `accept_proposal`（只写库），只读挂载下放行。

@@ -119,8 +119,8 @@ mt-eval run --set golden-v1 --fixtures recorded --out report/
 
 **多源融合门禁（#1031 第 4 片，2027-01-01，CI `eval-gate` job 已接入）**：
 `mt-eval replay-gate --engine fusion --dir tests/golden/fusion/v1`（19 张融合夹具，train 15 / holdout 4）
-按**信任校准口径**判定（阈值在 `crates/mt-eval/src/thresholds.rs`，口径说明见
-`tests/golden/fusion/v1/README.md`）：
+按**信任校准口径**判定（阈值唯一来源在 `crates/mt-sources/src/trust.rs`，`crates/mt-eval/src/thresholds.rs`
+re-export；口径说明见 `tests/golden/fusion/v1/README.md`）：
 
 - 字段级 `auto` iff `confidence >= 0.80 && support >= 2 && winner_trust >= 0.85 && !trust_conflict`，
   否则 `confidence >= 0.50` 判 `review`，否则 `none`；整条专辑保守聚合（任一 review → 整条 review）；
@@ -130,8 +130,14 @@ mt-eval run --set golden-v1 --fixtures recorded --out report/
 
 当前实测：train 15/15 符合 expected（auto 7/7、review 7、none 1），危险误配 0，冲突场景误采纳率 0.000，
 高置信档一致率 1.000；旧口径（只看 confidence ≥ 0.80）在同样 19 张上危险误配 7、冲突场景误采纳率 3/7，
-故不再作为门禁口径。生产 `/api/match` 的融合视图目前仍只做展示，本门禁校准的是
-「若按融合建议自动采纳」时的评估口径。
+故不再作为门禁口径。
+
+生产侧已于迭代 8 接入同一份信任校准口径（共享实现 `mt-sources::trust`，来源信任表与出厂夹具逐项一致）：
+`/api/match` 的融合视图（候选级/字段级/顶层 `fusion`）带出 `winner_trust` / `dissent_trust` /
+`trust_conflict` / `calibrated_decision`，但**仍只展示、不改变 `pick`**；后台刮削的自动采纳在既有安全条件
+（`MIN_SCORE` / `MIN_MARGIN` / AcoustID 指纹 / 非歧义等）之上，要求 `fusion.calibrated_decision == "auto"`
+才允许自动写，否则降为 review（`ok=false`、自动写入门控留待人工复核；旧 payload 缺该字段按 `none` fail-closed）。
+单源（含单源 AcoustID 指纹）、低质源多数、信任冲突、未知源/非有限 trust 一律不得 auto。
 
 **抗抖动**：连续跑 3 次取中位数；若 3 次结果不一致，说明有非确定性，先修确定性再加门禁。
 

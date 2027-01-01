@@ -538,6 +538,10 @@ pub(crate) enum AutoApplyOutcome {
 /// 是否真的写仍由 `accept_proposal_with_conflicts` 决定：分级、置信度、候选分差、
 /// 逐字段置信度、字段锁/业务锁、熔断、歧义都在那里；L0 直接不写。
 ///
+/// 迭代 8：在这层既有门控**之前**再加一道融合信任校准闸——payload 的
+/// `fusion.calibrated_decision` 必须是 `"auto"`（缺失的旧 payload 或
+/// review/none 一律 fail-closed 留待复核）。只收紧、不放宽任何既有条件。
+///
 /// 与「全部接受」共用同一个抢占状态（`applying`），避免后台 worker 和前台批量
 /// 同时写同一首。
 pub(crate) fn auto_apply_pending_proposal(
@@ -604,6 +608,16 @@ pub(crate) fn auto_apply_pending_proposal(
             params![track_id],
         );
         return AutoApplyOutcome::Noop;
+    }
+    // 迭代 8：融合信任校准闸。旧 payload（无 fusion 键）按 none 处理，同样不自动写。
+    let fusion_decision = payload_json
+        .get("fusion")
+        .and_then(|f| f.get("calibrated_decision"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("none");
+    if fusion_decision != "auto" {
+        set_proposal_pending(conn, track_id);
+        return AutoApplyOutcome::Kept;
     }
     let conflicted_fields = conflict_fields(&payload_json);
     let proposal_source = payload_json
@@ -1977,7 +1991,10 @@ pub(crate) struct ProposeOutcome {
     /// 用户把「缺值」误读成「一半像」的来源；`to_payload` 按 `known`
     /// 把未知维写成 null，与 `/api/match` 的 `score_breakdown` 同一口径。
     pub field_confidence: Option<[f32; 7]>,
-    /// #1031 第 3b-2 片：多源融合逐字段建议（仅展示，不参与写盘/采纳判定）。
+    /// #1031 第 3b-2 片：多源融合逐字段建议（置信度/分档/alternatives）。
+    /// 迭代 8 起它的信任校准决策（`fusion.calibrated_decision == "auto"`）是
+    /// 自动采纳的必要条件（`ok` 与 `auto_apply_pending_proposal` 均受其约束）；
+    /// 它本身仍不进 `proposals` 写盘集合。
     pub fusion: Vec<mt_sources::FusedProposal>,
 }
 
@@ -2038,6 +2055,7 @@ impl ProposeOutcome {
     pub(crate) fn to_payload(&self) -> serde_json::Value {
         let fusion_fields = matcher::fused_field_views(&self.fusion);
         let fusion_tier = matcher::overall_fusion_tier(&fusion_fields);
+        let fusion_decision = matcher::overall_calibrated_decision(&fusion_fields);
         serde_json::json!({
             "ok": self.ok,
             "score": self.score,
@@ -2056,11 +2074,13 @@ impl ProposeOutcome {
                 Some((values, known)) => field_confidence_json(values, known),
                 None => serde_json::Value::Null,
             },
-            // #1031 第 3b-2 片：多源融合逐字段证据（置信度/分档/alternatives），
-            // 只读展示；写盘口仍只认 proposals / ConfirmedPatch 闸门。
+            // #1031 第 3b-2 片 + 迭代 8：多源融合逐字段证据（置信度/分档/alternatives
+            // + 信任校准证据与 `calibrated_decision`）。写盘口仍只认 proposals /
+            // ConfirmedPatch 闸门；`calibrated_decision == "auto"` 是自动采纳必要条件。
             "fusion": {
                 "tier": fusion_tier.as_str(),
                 "tier_label": fusion_tier.label_zh(),
+                "calibrated_decision": fusion_decision,
                 "fields": fusion_fields,
             },
         })
@@ -3288,7 +3308,9 @@ fn is_local_sidecar(source: &str) -> bool {
 /// #1031 第 3b-2 片：把多源召回的统一候选映射成 `SourceCandidate` 并跑
 /// `fuse_candidates`，输出逐字段融合建议（置信度/分档/alternatives）。
 ///
-/// 仅作展示与解释；不改 `select_unified_hit` 的采纳判定，也不进写盘集合。
+/// 不改 `select_unified_hit` 的采纳判定，也不进写盘集合；迭代 8 起它的
+/// 信任校准决策（`mt_sources::trust::conservative_fusion_decision`）作为
+/// `ok` 与后台自动采纳的必要条件（见 `outcome_from_hits`、`auto_apply_pending_proposal`）。
 fn fusion_from_hits(
     local: &TrackMeta,
     hits: &[textsource::UnifiedHit],
@@ -3379,8 +3401,16 @@ fn outcome_from_hits(
         };
     }
     // ambiguous 时仍给建议，但 ok=false → 人工复核；信任度维度仍来自 recognizer。
-    let ok =
-        sel.accepted && !sel.ambiguous && sel.hit.source == "acoustid" && !sel.hit.fingerprint_miss;
+    // 迭代 8：既有安全条件（accepted / 非歧义 / AcoustID 指纹命中 / 无
+    // fingerprint_miss）全部保留，再叠加融合信任校准闸——只有 `auto`
+    // （置信度 ≥ 0.80、≥2 源支持、胜出源信任 ≥ 0.85、无信任冲突）才允许自动采纳；
+    // 单源、低质源多数、信任冲突、未知源/非有限 trust 一律降为 review（ok=false）。
+    let fusion_auto = mt_sources::trust::conservative_fusion_decision(&fusion) == "auto";
+    let ok = fusion_auto
+        && sel.accepted
+        && !sel.ambiguous
+        && sel.hit.source == "acoustid"
+        && !sel.hit.fingerprint_miss;
     let (proposals, evidence) = collect_multi_source_evidence(&sel.hit, &hits);
     ProposeOutcome {
         ok,

@@ -72,6 +72,8 @@ struct Group {
 ///
 /// 只用于**展示/解释**多源融合置信度，不改变采纳判定（采纳仍由
 /// `/api/match` 的 `MIN_SCORE`/`MIN_MARGIN` 与后台刮削的 `MIN_SCORE` 决定）。
+/// 迭代 8 起的「信任校准」（来源信任表 + auto/review/none 决策）在
+/// [`crate::trust`] 模块，单独约束后台刮削自动采纳，不改这里的 confidence。
 /// LenoMusic 的四档：≥85 高置信 / 70–84 建议核对 / 50–69 低分 / <50 未匹配。
 pub const TIER_HIGH_MIN: f32 = 0.85;
 pub const TIER_REVIEW_MIN: f32 = 0.70;

@@ -30,14 +30,16 @@ pub struct MatchCand {
     /// 打分逐项构成：界面要能回答「为什么是它」（可解释性是硬要求）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakdown: Option<ScoreBreakdown>,
-    /// #1031 第 3b-2 片：多源融合证据/置信度分档（仅展示，不改采纳判定）。
+    /// #1031 第 3b-2 片：多源融合证据/置信度分档（+ 迭代 8 信任校准决策）。
     /// 只有经 `SourceRegistry` 多源派发得到的文本源候选会带；MB 主链路/指纹
     /// 候选可缺席（`None`），旧消费方无需改。
+    /// `/api/match` 仍不拿它参与 `pick`/采纳判定；后台刮削的自动采纳另走
+    /// `ProposeOutcome` 的 `fusion.calibrated_decision` 闸门（见 `routes/scrape.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fusion: Option<CandidateFusion>,
 }
 
-/// 单个字段的多源融合证据（#1031 第 3b-2 片）。
+/// 单个字段的多源融合证据（#1031 第 3b-2 片 + 迭代 8 信任校准）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct FusedFieldView {
     pub field: String,
@@ -48,6 +50,18 @@ pub struct FusedFieldView {
     pub confidence: f32,
     pub tier: String,
     pub tier_label: String,
+    /// 胜出源里最高的来源信任度（生产信任表；未知源/非有限 fail-closed 为 0）。
+    #[serde(default)]
+    pub winner_trust: Option<f32>,
+    /// 反对源（`alternatives`）里最高的来源信任度；无备选为 `None`。
+    #[serde(default)]
+    pub dissent_trust: Option<f32>,
+    /// 信任冲突：存在信任严格高于胜出源的反对源。
+    #[serde(default)]
+    pub trust_conflict: bool,
+    /// 信任校准后的单条决策：`auto` | `review` | `none`（共享口径见 `mt_sources::trust`）。
+    #[serde(default)]
+    pub calibrated_decision: String,
 }
 
 /// 冲突备选（另一源给出的不同值）。
@@ -57,12 +71,15 @@ pub struct FusionAlternative {
     pub value: String,
 }
 
-/// 候选级融合视图：该候选命中的字段融合证据 + 最高置信度档位。
+/// 候选级融合视图：该候选命中的字段融合证据 + 最高置信度档位 + 校准决策。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct CandidateFusion {
     pub confidence: f32,
     pub tier: String,
     pub tier_label: String,
+    /// 该候选的信任校准决策（各字段保守聚合；有冲突字段时最多 review）。
+    #[serde(default)]
+    pub calibrated_decision: String,
     pub fields: Vec<FusedFieldView>,
 }
 
@@ -803,12 +820,13 @@ pub fn fuse_source_candidates(
     mt_sources::fuse::fuse_candidates(cands, current)
 }
 
-/// `FusedProposal` → 可序列化字段视图（含档位字符串与中文标签）。
+/// `FusedProposal` → 可序列化字段视图（含档位字符串、中文标签与信任校准证据）。
 pub fn fused_field_views(fields: &[FusedProposal]) -> Vec<FusedFieldView> {
     fields
         .iter()
         .map(|p| {
             let tier = confidence_tier(p.confidence);
+            let cal = mt_sources::trust::calibrate_proposal(p);
             FusedFieldView {
                 field: p.field.clone(),
                 value: p.value.clone(),
@@ -825,6 +843,10 @@ pub fn fused_field_views(fields: &[FusedProposal]) -> Vec<FusedFieldView> {
                 confidence: p.confidence,
                 tier: tier.as_str().to_string(),
                 tier_label: tier.label_zh().to_string(),
+                winner_trust: cal.winner_trust,
+                dissent_trust: cal.dissent_trust,
+                trust_conflict: cal.trust_conflict,
+                calibrated_decision: cal.decision.to_string(),
             }
         })
         .collect()
@@ -842,8 +864,34 @@ pub fn overall_fusion_tier(fields: &[FusedFieldView]) -> ConfidenceTier {
         .unwrap_or(ConfidenceTier::Unmatched)
 }
 
+/// 融合字段视图 → 保守聚合后的信任校准决策（任一 review → review；全 auto → auto；
+/// 空 → none）。与评估侧 `conservative_item_decision` 同一份共享实现。
+pub fn overall_calibrated_decision(fields: &[FusedFieldView]) -> &'static str {
+    let decisions: Vec<&str> = fields
+        .iter()
+        .map(|f| f.calibrated_decision.as_str())
+        .collect();
+    mt_sources::trust::conservative_item_decision(&decisions)
+}
+
+/// 用合并后的 `sources`/`alternatives`/`confidence` 重新计算信任校准证据。
+fn recalibrate_view(view: &mut FusedFieldView) {
+    let alt_sources: Vec<String> = view.alternatives.iter().map(|a| a.source.clone()).collect();
+    let cal = mt_sources::trust::calibrate_sources_with(
+        view.confidence,
+        &view.sources,
+        &alt_sources,
+        mt_sources::trust::source_trust,
+    );
+    view.winner_trust = cal.winner_trust;
+    view.dissent_trust = cal.dissent_trust;
+    view.trust_conflict = cal.trust_conflict;
+    view.calibrated_decision = cal.decision.to_string();
+}
+
 /// 汇总候选上的融合字段（同字段同值合并来源/备选，置信度取最高），
-/// 供 `/api/match` 顶层 `fusion` 展示。
+/// 供 `/api/match` 顶层 `fusion` 展示。合并后按全体来源重新校准信任证据，
+/// 避免「首条候选单源 review、合并后多源一致仍停在 review」的展示漂移。
 pub fn merge_candidate_fusion_fields(cands: &[MatchCand]) -> Vec<FusedFieldView> {
     let mut out: Vec<FusedFieldView> = Vec::new();
     for cand in cands {
@@ -873,6 +921,7 @@ pub fn merge_candidate_fusion_fields(cands: &[MatchCand]) -> Vec<FusedFieldView>
                     existing.tier_label = fv.tier_label.clone();
                     existing.from = fv.from.clone();
                 }
+                recalibrate_view(existing);
             } else {
                 out.push(fv.clone());
             }
@@ -935,10 +984,20 @@ pub fn candidate_fusion_for(cand: &MatchCand, fused: &[FusedProposal]) -> Candid
     }
     let confidence = if count == 0 { 0.0 } else { sum / count as f32 };
     let tier = confidence_tier(confidence);
+    // 冲突字段按「不支持融合胜出值」保守计为 none，再与命中字段一起保守聚合。
+    let mut decisions: Vec<&str> = views
+        .iter()
+        .map(|v| v.calibrated_decision.as_str())
+        .collect();
+    if count > views.len() {
+        decisions.push("none");
+    }
+    let calibrated_decision = mt_sources::trust::conservative_item_decision(&decisions).to_string();
     CandidateFusion {
         confidence,
         tier: tier.as_str().to_string(),
         tier_label: tier.label_zh().to_string(),
+        calibrated_decision,
         fields: views,
     }
 }
@@ -2133,5 +2192,192 @@ mod tests {
         let views = fused_field_views(&fused);
         assert_eq!(views.len(), 3, "title/artist/album：{views:?}");
         assert_eq!(overall_fusion_tier(&views), ConfidenceTier::High);
+    }
+
+    /// 迭代 8：融合字段视图带出信任校准证据与决策（高质源多数 auto，低质源多数 review）。
+    #[test]
+    fn fused_field_views_carry_trust_calibration_evidence() {
+        let cur = FuseCurrent::default();
+        let trusted = fuse_source_candidates(
+            &[
+                sc(
+                    "musicbrainz",
+                    "mb-1",
+                    "Willow Lane",
+                    "The Lanterns",
+                    Some("Willow Lane"),
+                    Some(1969),
+                ),
+                sc(
+                    "discogs",
+                    "dg-1",
+                    "Willow Lane",
+                    "The Lanterns",
+                    Some("Willow Lane"),
+                    Some(1969),
+                ),
+            ],
+            &cur,
+        );
+        let views = fused_field_views(&trusted);
+        let title = views.iter().find(|v| v.field == "title").expect("title");
+        assert_eq!(title.confidence, 1.0);
+        assert_eq!(title.winner_trust, Some(0.9));
+        assert_eq!(title.dissent_trust, None);
+        assert!(!title.trust_conflict);
+        assert_eq!(title.calibrated_decision, "auto");
+        assert_eq!(overall_calibrated_decision(&views), "auto");
+
+        let low = fuse_source_candidates(
+            &[
+                sc(
+                    "netease",
+                    "ne-1",
+                    "Willow Lane",
+                    "The Lanterns",
+                    Some("Willow Lane"),
+                    Some(1969),
+                ),
+                sc(
+                    "qq",
+                    "qq-1",
+                    "Willow Lane",
+                    "The Lanterns",
+                    Some("Willow Lane"),
+                    Some(1969),
+                ),
+            ],
+            &cur,
+        );
+        let low_views = fused_field_views(&low);
+        let low_title = low_views
+            .iter()
+            .find(|v| v.field == "title")
+            .expect("title");
+        assert_eq!(
+            low_title.confidence, 1.0,
+            "低质源一致仍是 1.0（confidence 不改）"
+        );
+        assert_eq!(low_title.winner_trust, Some(0.6));
+        assert_eq!(low_title.calibrated_decision, "review");
+        assert_eq!(overall_calibrated_decision(&low_views), "review");
+    }
+
+    /// 迭代 8：信任冲突（反对源 trust 更高）与未知源（生产表默认 0.0）都不得 auto。
+    #[test]
+    fn fused_field_views_flag_trust_conflict_and_unknown_sources() {
+        let cur = FuseCurrent::default();
+        let conflict = fuse_source_candidates(
+            &[
+                sc(
+                    "itunes",
+                    "it-1",
+                    "Willow Lane",
+                    "The Lanterns",
+                    Some("Willow Lane"),
+                    Some(1969),
+                ),
+                sc(
+                    "deezer",
+                    "dz-1",
+                    "Willow Lane",
+                    "The Lanterns",
+                    Some("Willow Lane"),
+                    Some(1969),
+                ),
+                sc(
+                    "musicbrainz",
+                    "mb-1",
+                    "Willow Lane (Live)",
+                    "The Lanterns",
+                    Some("Willow Lane"),
+                    Some(1969),
+                ),
+            ],
+            &cur,
+        );
+        let views = fused_field_views(&conflict);
+        let title = views.iter().find(|v| v.field == "title").expect("title");
+        assert_eq!(title.confidence, 0.8);
+        assert_eq!(title.winner_trust, Some(0.85), "iTunes 0.8 + Deezer 0.85");
+        assert_eq!(title.dissent_trust, Some(0.9), "反对源 MusicBrainz 0.9");
+        assert!(title.trust_conflict);
+        assert_eq!(title.calibrated_decision, "review");
+        assert_eq!(overall_calibrated_decision(&views), "review");
+
+        let unknown = fuse_source_candidates(
+            &[
+                sc(
+                    "fixture-unknown-a",
+                    "u-a",
+                    "Willow Lane",
+                    "The Lanterns",
+                    Some("Willow Lane"),
+                    Some(1969),
+                ),
+                sc(
+                    "fixture-unknown-b",
+                    "u-b",
+                    "Willow Lane",
+                    "The Lanterns",
+                    Some("Willow Lane"),
+                    Some(1969),
+                ),
+            ],
+            &cur,
+        );
+        let unknown_views = fused_field_views(&unknown);
+        let unknown_title = unknown_views
+            .iter()
+            .find(|v| v.field == "title")
+            .expect("title");
+        assert_eq!(unknown_title.winner_trust, Some(0.0));
+        assert_eq!(unknown_title.calibrated_decision, "review");
+        assert_eq!(overall_calibrated_decision(&unknown_views), "review");
+    }
+
+    /// 迭代 8：同字段同值合并后按合并后的全部来源重新校准，不能停在单条候选的旧决策。
+    #[test]
+    fn merge_candidate_fusion_fields_recalibrates_with_merged_sources() {
+        let view = |source: &str| FusedFieldView {
+            field: "title".into(),
+            value: "Willow Lane".into(),
+            from: Some(source.into()),
+            sources: vec![source.into()],
+            alternatives: Vec::new(),
+            confidence: 0.8,
+            tier: "high".into(),
+            tier_label: "高置信".into(),
+            winner_trust: Some(mt_sources::trust::source_trust(source)),
+            dissent_trust: None,
+            trust_conflict: false,
+            calibrated_decision: "review".into(),
+        };
+        let mut a = evidence_cand("mb-1", "musicbrainz", "Willow Lane", Some("The Lanterns"));
+        a.fusion = Some(CandidateFusion {
+            confidence: 0.8,
+            tier: "high".into(),
+            tier_label: "高置信".into(),
+            calibrated_decision: "review".into(),
+            fields: vec![view("musicbrainz")],
+        });
+        let mut b = evidence_cand("dg-1", "discogs", "Willow Lane", Some("The Lanterns"));
+        b.fusion = Some(CandidateFusion {
+            confidence: 0.8,
+            tier: "high".into(),
+            tier_label: "高置信".into(),
+            calibrated_decision: "review".into(),
+            fields: vec![view("discogs")],
+        });
+        let merged = merge_candidate_fusion_fields(&[a, b]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].sources.len(), 2, "两源来源合并");
+        assert_eq!(merged[0].winner_trust, Some(0.9));
+        assert!(!merged[0].trust_conflict);
+        assert_eq!(
+            merged[0].calibrated_decision, "auto",
+            "合并后 2 源支持 + trust 0.9 -> auto"
+        );
+        assert_eq!(overall_calibrated_decision(&merged), "auto");
     }
 }
