@@ -20,6 +20,7 @@ pub mod qqmusic;
 pub mod rate;
 pub mod retry;
 pub mod textsearch;
+pub mod trust;
 
 use std::collections::HashMap;
 
@@ -37,6 +38,11 @@ pub use provider::{
     SourceRegistry,
 };
 pub use qqmusic::{QQ_USER_AGENT, QQMusic, TrackHit as QQTrackHit};
+pub use trust::{
+    ProposalCalibration, UNKNOWN_SOURCE_TRUST, calibrate_proposal, calibrate_proposal_with,
+    calibrate_sources_with, calibrated_proposal_decision, conservative_fusion_decision,
+    conservative_item_decision, normalize_trust, source_trust,
+};
 
 /// 一个候选 release（来自任何源）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

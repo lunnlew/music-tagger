@@ -167,9 +167,13 @@ fusion gate: 通过
 
 ## 已知边界与后续
 
-- 本门禁校准的是「**若按融合建议自动采纳**」时的评估口径；生产 `/api/match` 的
-  `CandidateFusion` 目前仍只做展示（`confidence_tier` 展示分档，不自动写入），
-  `fuse_candidates` 的 confidence 仍是纯票数。把信任校准接进生产采纳决策是后续片（#1031 剩余）。
+- 生产侧已在迭代 8 接入同一份信任校准口径（共享实现 `mt-sources::trust`，本模块与生产侧共用同一组
+  阈值/决策函数与同一张来源信任表，表值由 `production_trust_table_matches_shipped_fixture_trust_values`
+  与出厂夹具逐项对齐；未知源默认 0.0 fail-closed）。`/api/match` 的 `CandidateFusion` 与顶层/字段级
+  `fusion` 仍只展示（带出 `winner_trust`/`dissent_trust`/`trust_conflict`/`calibrated_decision`，不改变 `pick`）；
+  后台刮削的自动采纳在既有 `MIN_SCORE`/`MIN_MARGIN`/AcoustID 等安全条件之上，要求
+  `fusion.calibrated_decision == "auto"`，否则降为 review、不自动写。`fuse_candidates` 的 confidence
+  仍是纯票数（信任校准通过 `calibrated_decision` 单独约束自动采纳）。
 - `FusedProposal::alternatives` 只记每个落选值组的首个来源，`dissent_trust` 在真实候选顺序下
   可能低估反对源信任（只会让规则更保守，不会放宽）。
 - 19 张夹具是固定样本，规模不足以给出统计意义上的 precision 承诺；门禁的作用是

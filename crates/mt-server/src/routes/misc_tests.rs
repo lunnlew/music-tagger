@@ -115,8 +115,8 @@ fn match_payload_keeps_absent_breakdown_null() {
     assert_eq!(item["score"].as_f64(), Some(0.98), "旧字段保持不变");
 }
 
-/// #1031 第 3b-2 片：两个独立源给出相同字段时，候选与顶层都带融合置信度/分档；
-/// 置信度只作展示，`pick` 与原有分数口径不变。
+/// #1031 第 3b-2 片 + 迭代 8：两个独立源给出相同字段时，候选与顶层都带融合置信度/分档
+/// 与信任校准决策；`pick` 与原有分数口径不变。netease + qq 属低质源，一致也只得 review。
 #[test]
 fn match_payload_exposes_fusion_high_tier_for_agreeing_sources() {
     let mut a = cand("netease", "ne1", "晚风", 0.92);
@@ -130,6 +130,10 @@ fn match_payload_exposes_fusion_high_tier_for_agreeing_sources() {
     let payload = match_payload(vec![a, b]);
     assert_eq!(payload["fusion"]["tier"], "high");
     assert_eq!(payload["fusion"]["tier_label"], "高置信");
+    assert_eq!(
+        payload["fusion"]["calibrated_decision"], "review",
+        "低质源（netease/qq）一致也不得 auto"
+    );
     let title = payload["fusion"]["fields"]
         .as_array()
         .expect("fusion.fields")
@@ -138,6 +142,13 @@ fn match_payload_exposes_fusion_high_tier_for_agreeing_sources() {
         .expect("title 融合字段");
     assert_eq!(title["confidence"], 1.0);
     assert_eq!(title["tier"], "high");
+    assert_eq!(title["calibrated_decision"], "review");
+    let trust = title["winner_trust"].as_f64().expect("winner_trust 数字");
+    assert!(
+        (trust - 0.6).abs() < 1e-4,
+        "netease 0.6 应为最高信任，实际 {trust}"
+    );
+    assert_eq!(title["trust_conflict"], false);
     assert!(
         title["sources"].as_array().is_some_and(|s| s.len() == 2),
         "融合 field 要保留两个支持来源：{title:?}"
@@ -146,6 +157,45 @@ fn match_payload_exposes_fusion_high_tier_for_agreeing_sources() {
         let fusion = &item["fusion"];
         assert_eq!(fusion["tier"], "high", "候选级融合档位：{item:?}");
         assert_eq!(fusion["confidence"], 1.0);
+        assert_eq!(
+            fusion["calibrated_decision"], "review",
+            "候选级融合也要带出校准决策：{item:?}"
+        );
+    }
+    assert_eq!(payload["pick"]["best"], serde_json::json!(0));
+}
+
+/// 迭代 8：高质源（musicbrainz 0.9 + discogs 0.9）一致 → 顶层/字段级/候选级均为 auto；
+/// `/api/match` 仍不拿它改 `pick`。
+#[test]
+fn match_payload_calibrates_trusted_agreeing_sources_to_auto() {
+    let mut a = cand("musicbrainz", "mb1", "晚风", 0.92);
+    a.album = Some("晨雾岭".into());
+    a.year = Some(2003);
+    let mut b = cand("discogs", "dg1", "晚风", 0.90);
+    b.album = Some("晨雾岭".into());
+    b.year = Some(2003);
+    let payload = match_payload(vec![a, b]);
+    assert_eq!(payload["fusion"]["calibrated_decision"], "auto");
+    let title = payload["fusion"]["fields"]
+        .as_array()
+        .expect("fusion.fields")
+        .iter()
+        .find(|f| f["field"] == "title")
+        .expect("title 融合字段");
+    assert_eq!(title["calibrated_decision"], "auto");
+    let trust = title["winner_trust"].as_f64().expect("winner_trust 数字");
+    assert!(
+        (trust - 0.9).abs() < 1e-4,
+        "musicbrainz/discogs 0.9 应为最高信任，实际 {trust}"
+    );
+    assert_eq!(title["dissent_trust"], serde_json::Value::Null);
+    assert_eq!(title["trust_conflict"], false);
+    for item in payload["candidates"].as_array().expect("candidates") {
+        assert_eq!(
+            item["fusion"]["calibrated_decision"], "auto",
+            "候选级融合也要带出 auto：{item:?}"
+        );
     }
     assert_eq!(payload["pick"]["best"], serde_json::json!(0));
 }
@@ -639,6 +689,12 @@ async fn match_route_fusion_filters_fields_against_local_current() {
         "路由融合视图必须与直接调 fuse_candidates 一致"
     );
     assert_eq!(json["fusion"]["tier"], "low");
+    assert_eq!(
+        json["fusion"]["calibrated_decision"], "review",
+        "单源 acoustid（support=1）只能 review，不得 auto：{json:?}"
+    );
+    assert_eq!(fields[0]["calibrated_decision"], "review");
+    assert_eq!(fields[0]["winner_trust"].as_f64(), Some(1.0));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

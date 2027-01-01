@@ -3584,7 +3584,8 @@ fn agreeing_local_sidecar_beats_conflicting_online_source() {
 /// 单命中时没有第二个来源可比，`alternatives` 无从产生，但提案本身照样要落到
 /// 待确认队列：`ok` 的判定含 `sel.hit.source == "acoustid"`，文本兜底源
 /// （NFO / QQ / 网易云）单源命中时 `ok` 必为 false；`proposal_status` 因提案
-/// 非空而为 "pending"。
+/// 非空而为 "pending"。迭代 8 起 `ok` 还要求融合信任校准为 `auto`
+/// （单源支持数 1 < 2 → review，同样只会是 `ok=false`）。
 ///
 /// 这里单候选的 margin = 得分 − 0（没有第二名），远大于 MIN_MARGIN，
 /// 因此**不是 ambiguous**——`ok=false` **只**由「源不是 AcoustID」造成，
@@ -3888,9 +3889,10 @@ fn script_only_sidecar_difference_does_not_flood_review() {
 ///
 /// 自动写盘的事实口径：**非 AcoustID 源的提案一律不进自动写盘**
 /// （`ok=false` → `status=pending`）；冲突值保留在 alternatives。
-/// `ok` 的判定是 `accepted && !ambiguous && source=="acoustid" && !fingerprint_miss`：
+/// `ok` 的判定是 `accepted && !ambiguous && source=="acoustid" && !fingerprint_miss`
+/// 叠加迭代 8 的融合信任校准 `auto`（本用例单源支持数 1 → review）：
 /// 本用例里胜者源不是 AcoustID，且两源分差 0.012 < MIN_MARGIN 0.05（ambiguous），
-/// **两个条件各自都足以让 ok=false**——都与「冲突」本身无关；
+/// **每个条件各自都足以让 ok=false**——都与「冲突」本身无关；
 /// `status=pending` 也只因为提案非空。
 #[test]
 fn nfo_vs_network_conflict_keeps_alternatives_and_review_mark() {
@@ -4145,6 +4147,198 @@ fn noop_payload_carries_fingerprint_miss_marker() {
     let payload = out.to_payload();
     assert_eq!(payload["fingerprint_miss"], true);
     assert_eq!(proposal_status(&payload), "noop");
+}
+
+/// 迭代 8：多源可信一致的候选 → 融合校准 auto → `ok=true` 且 payload 带出校准决策。
+///
+/// 构造：AcoustID（trust 1.0）与 MusicBrainz（trust 0.9）在 year=2004 上一致
+/// （与本地 2003 不同 → 融合 confidence 1.0、支持 2 源、胜出信任 1.0、无冲突），
+/// MusicBrainz 时长明显不符使识别分差 > `MIN_MARGIN`（不落入 ambiguous）。
+#[test]
+fn multi_source_trusted_agreement_is_calibrated_auto_and_ok() {
+    let local = local();
+    let mut ac = hit("acoustid", "晚风", "陆云舟", false);
+    ac.meta.year = Some(2004);
+    ac.meta.duration_sec = 0;
+    ac.meta.track_no = None;
+    ac.meta.source_trust = 1.0;
+    ac.proposals = vec![proposal("year", "2003", "2004", "acoustid")];
+
+    let mut mb = hit("musicbrainz", "晚风", "陆云舟", false);
+    mb.meta.year = Some(2004);
+    mb.meta.duration_sec = 30;
+    mb.meta.track_no = None;
+    mb.meta.source_trust = 0.9;
+    mb.proposals = vec![proposal("year", "2003", "2004", "musicbrainz")];
+
+    let out = outcome_from_hits(&local, vec![ac, mb], None, false);
+    let payload = out.to_payload();
+    assert_eq!(
+        payload["fusion"]["calibrated_decision"], "auto",
+        "可信多源一致应校准为 auto：{payload}"
+    );
+    let year = payload["fusion"]["fields"]
+        .as_array()
+        .expect("fusion.fields")
+        .iter()
+        .find(|f| f["field"] == "year")
+        .expect("year 融合字段");
+    assert_eq!(year["value"], "2004");
+    assert_eq!(year["calibrated_decision"], "auto");
+    assert_eq!(year["winner_trust"].as_f64(), Some(1.0));
+    assert_eq!(year["dissent_trust"], serde_json::Value::Null);
+    assert_eq!(year["trust_conflict"], false);
+    assert!(
+        out.ok,
+        "可信多源 + 既有安全条件满足时应允许自动采纳：{payload}"
+    );
+    assert_eq!(proposal_status(&payload), "pending");
+    assert_eq!(out.proposals.len(), 1);
+    assert_eq!(out.proposals[0].field, "year");
+    assert_eq!(out.proposals[0].to, "2004");
+}
+
+/// 迭代 8：单源 AcoustID（support=1）即使 score=1.0、非歧义，也必须降为 review。
+///
+/// 校准前此形态满足 `ok`（accepted + 非歧义 + AcoustID）；校准后 fusion 为
+/// 单源 confidence 0.5、支持 1 < 2 → review，`ok=false` 只进待确认队列。
+#[test]
+fn single_acoustid_hit_is_downgraded_to_review_by_calibration() {
+    let local = local();
+    let mut ac = hit("acoustid", "晚风", "陆云舟", false);
+    ac.meta.year = Some(2004);
+    ac.meta.duration_sec = 0;
+    ac.meta.track_no = None;
+    ac.meta.source_trust = 1.0;
+    ac.proposals = vec![proposal("year", "2003", "2004", "acoustid")];
+
+    let out = outcome_from_hits(&local, vec![ac], None, false);
+    let payload = out.to_payload();
+    assert_eq!(
+        payload["fusion"]["calibrated_decision"], "review",
+        "单源支持不得 auto：{payload}"
+    );
+    assert!(!out.ok, "单源 AcoustID 不得自动采纳：{payload}");
+    assert_eq!(
+        proposal_status(&payload),
+        "pending",
+        "降级为 review 的提案仍要进待确认"
+    );
+    assert_eq!(out.proposals.len(), 1, "提案保留供人工确认");
+}
+
+/// 迭代 8：低质源多数（QQ + 网易云 2 票）压过高信任 AcoustID 1 票 → 信任冲突 → review。
+///
+/// 融合 confidence 0.8、支持 2 源，但胜出源最高信任 0.6 < 0.85，且反对源
+/// AcoustID 1.0 严格高于胜出源 → `trust_conflict=true`，不得 auto。
+#[test]
+fn low_quality_majority_is_downgraded_to_review() {
+    let local = local();
+    let mut ac = hit("acoustid", "晚风", "陆云舟", false);
+    ac.meta.year = Some(2004);
+    ac.meta.duration_sec = 0;
+    ac.meta.track_no = None;
+    ac.meta.source_trust = 1.0;
+    ac.proposals = vec![proposal("year", "2003", "2004", "acoustid")];
+
+    let mut qq = hit("qq", "晚风", "陆云舟", false);
+    qq.meta.year = Some(2010);
+    qq.meta.duration_sec = 30;
+    qq.meta.source_trust = 0.7;
+    qq.proposals = vec![proposal("year", "2003", "2010", "qq")];
+
+    let mut ne = hit("netease", "晚风", "陆云舟", false);
+    ne.meta.year = Some(2010);
+    ne.meta.duration_sec = 30;
+    ne.meta.source_trust = 0.7;
+    ne.proposals = vec![proposal("year", "2003", "2010", "netease")];
+
+    let out = outcome_from_hits(&local, vec![ac, qq, ne], None, false);
+    let payload = out.to_payload();
+    let year = payload["fusion"]["fields"]
+        .as_array()
+        .expect("fusion.fields")
+        .iter()
+        .find(|f| f["field"] == "year")
+        .expect("year 融合字段");
+    assert_eq!(year["value"], "2010", "低质源 2 票占多数");
+    assert_eq!(year["trust_conflict"], true);
+    assert_eq!(year["calibrated_decision"], "review");
+    assert_eq!(year["dissent_trust"].as_f64(), Some(1.0));
+    assert_eq!(
+        payload["fusion"]["calibrated_decision"], "review",
+        "低质源多数不得 auto：{payload}"
+    );
+    assert!(!out.ok, "低质源多数不得自动采纳：{payload}");
+    assert_eq!(
+        out.proposals[0].to, "2004",
+        "选中的仍是更高分的 AcoustID 提案（供人工确认）"
+    );
+}
+
+/// 迭代 8：未知源（生产信任表默认 0.0）即使 2 源一致且胜出，也不得 auto。
+#[test]
+fn unknown_source_agreement_cannot_pass_trust_calibration() {
+    let local = local();
+    let mut ac = hit("acoustid", "晚风", "陆云舟", false);
+    ac.meta.year = Some(2004);
+    ac.meta.duration_sec = 0;
+    ac.meta.track_no = None;
+    ac.meta.source_trust = 1.0;
+    ac.proposals = vec![proposal("year", "2003", "2004", "acoustid")];
+
+    let mut ua = hit("fixture-unknown-a", "晚风", "陆云舟", false);
+    ua.meta.year = Some(2010);
+    ua.meta.duration_sec = 30;
+    ua.meta.source_trust = 0.5;
+    ua.proposals = vec![proposal("year", "2003", "2010", "fixture-unknown-a")];
+
+    let mut ub = hit("fixture-unknown-b", "晚风", "陆云舟", false);
+    ub.meta.year = Some(2010);
+    ub.meta.duration_sec = 30;
+    ub.meta.source_trust = 0.5;
+    ub.proposals = vec![proposal("year", "2003", "2010", "fixture-unknown-b")];
+
+    let out = outcome_from_hits(&local, vec![ac, ua, ub], None, false);
+    let payload = out.to_payload();
+    let year = payload["fusion"]["fields"]
+        .as_array()
+        .expect("fusion.fields")
+        .iter()
+        .find(|f| f["field"] == "year")
+        .expect("year 融合字段");
+    assert_eq!(year["winner_trust"].as_f64(), Some(0.0), "未知源默认 0.0");
+    assert_eq!(year["trust_conflict"], true, "反对源 AcoustID 1.0 更高");
+    assert_eq!(year["calibrated_decision"], "review");
+    assert_eq!(payload["fusion"]["calibrated_decision"], "review");
+    assert!(!out.ok, "未知源不得自动采纳：{payload}");
+}
+
+/// 迭代 8：上游 `source_trust` 非有限时识别层 fail-closed（ambiguous），不得 auto。
+#[test]
+fn non_finite_source_trust_cannot_auto_adopt() {
+    let local = local();
+    let mut ac = hit("acoustid", "晚风", "陆云舟", false);
+    ac.meta.year = Some(2004);
+    ac.meta.duration_sec = 0;
+    ac.meta.track_no = None;
+    ac.meta.source_trust = 1.0;
+    ac.proposals = vec![proposal("year", "2003", "2004", "acoustid")];
+
+    let mut bad = hit("musicbrainz", "晚风", "陆云舟", false);
+    bad.meta.year = Some(2004);
+    bad.meta.duration_sec = 30;
+    bad.meta.track_no = None;
+    bad.meta.source_trust = f32::NAN;
+    bad.proposals = vec![proposal("year", "2003", "2004", "musicbrainz")];
+
+    let out = outcome_from_hits(&local, vec![ac, bad], None, false);
+    let payload = out.to_payload();
+    assert_eq!(
+        payload["ambiguous"], true,
+        "非有限 trust 触发识别层 fail-closed：{payload}"
+    );
+    assert!(!out.ok, "非有限 trust 不得自动采纳：{payload}");
 }
 
 #[test]
