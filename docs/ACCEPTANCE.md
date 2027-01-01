@@ -10,7 +10,7 @@
 | SC4 | 崩溃注入 100 次 0 损坏 0 不可恢复 | `mt-tagger` crash 注入测试（`MT_CRASH_AT`，退出码注入） | ✔ 原子写 + journal（23 测试，1 ignored 崩溃子进程） | mt-tagger 测试绿 |
 | SC5 | 编码修复误改率 = 0；歧义 100% 进复核 | 编码探测测试（AM B IGUITY_THRESHOLD）+ 歧义样本用例 | ✔ 歧义不写已测（encoding.rs：分差<0.15 保留原值） | mt-tagger encoding 测试 |
 | SC6 | 移动 500 文件零丢失，失败整批反向撤销 | `/api/organize/plan|apply|reverse`：模板渲染、冲突跳过、反向清单、倒序恢复 | ✔ 服务端 e2e（2026-11-22，3 测试：预演冲突/移动/反向）；UI 仍是预演展示 | mt-server organize 测试 |
-| SC7 | golden auto precision ≥99% / album exact ≥95% | `cargo run -p mt-eval -- replay-gate --engine track --dir tests/golden/candidates/v1` | **⚠ 有门禁但样本不足（2026-12-16 人工裁决 B）**：CI `replay-gate --engine track` 已接通（当前 track holdout auto 49 / Wilson 0.927；门禁：train coverage ≥0.90、train/holdout auto precision ≥0.95、holdout auto ≥30、holdout Wilson 95% 下界 ≥0.90），但样本量不足以支撑 ≥99% 断言。按裁决 B 接受当前规模、不再扩样，对外「99% 精度」承诺降级为「有门禁但样本不足」。历史 21 条结果（n=21，Wilson 下界约 0.85）同样不能标 ✔，不以模型生成标签冒充。 | `tests/golden/candidates/v1`（track replay-gate）、`docs/scrape-product-review-2026-12-13.md` |
+| SC7 | golden auto precision ≥99% / album exact ≥95% | `cargo run -p mt-eval -- replay-gate --engine track --dir tests/golden/candidates/v1` | **⚠ 有门禁但样本不足（2026-12-16 人工裁决 B；2027-01-01 复验仍未达标）**：CI `replay-gate --engine track` 已接通（当前 track holdout auto 49 / Wilson 0.927；门禁：train coverage ≥0.90、train/holdout auto precision ≥0.95、holdout auto ≥30、holdout Wilson 95% 下界 ≥0.90），但样本量不足以支撑 ≥99% 断言。按裁决 B 接受当前规模、不再扩样，对外「99% 精度」承诺降级为「有门禁但样本不足」。历史 21 条结果（n=21，Wilson 下界约 0.85）同样不能标 ✔，不以模型生成标签冒充。2027-01-01 真实 NAS 只读复验：AcoustID 带 `.env` 启动后 `has_key=true`，但 API 自 2027-01-01 起要求 `user` 参数且本环境缺 `MT_ACOUSTID_USER_KEY`，300 首实时查询 0/300；改用本地缓存命中帧 913 首分层抽 300 首，可比 251 首中 artist 156/251 = 62.2%、album 117/251 = 46.6%、title 205/251 = 81.7%（内嵌标签为代理真值，非人工黄金集，严格归一）→ 仍低于阈值，维持 ⚠。 | `tests/golden/candidates/v1`（track replay-gate）、`docs/scrape-product-review-2026-12-13.md`、`docs/verification/accuracy-2027-01-01.md` |
 | SC8 | 容器可拉起、healthcheck 通过、只读挂载自动降级 | `docker compose up -d`：healthcheck 用 `mt-server --probe`；`:ro` 挂载触发自动只读 | ✔ 历史实测通过（见右）。**2026-11-24 复测受阻**：本机 Docker Desktop 引擎返回 500（linuxEngine 未就绪），不是代码问题 | `tasks/evidence/sc8-compose.json` |
 | SC9 | 桌面窗口可启动、托盘/单实例正常 | `cargo build -p mt-app` 后启动进程，检查窗口标题与子进程；再启动第二个实例验单实例 | ✔ **2026-11-24 实测**：窗口标题「音橱 Music Shelf」、WebView2 子进程正常、stderr 空；第二个实例退出码 0，只剩 1 个进程。托盘图标的鼠标交互无法自动化（创建本身没报错） | `tasks/evidence/t50-acceptance-2026-11-24.json` |
 | SC10 | **已重定义（2026-11-24）**：21 条路由全部可达、0 控制台错误、两尺寸下无布局硬伤、无交互死链 | `web/e2e/specs/auth-routes.spec.ts（OL-02）`（路由冒烟）、`sc10-inline-routes.mjs`（死链）、`check_design`（布局） | 路由 21/21 返回 200、0 控制台错误；死链 0（3 处已改为曲库内筛选）；布局缺陷从 35 项降到 11 项（其余为裁切/省略号造成的测量假阳性，见下） | `docs/design/RETIRED.md`、本节「2026-11-24 复核记录」 |
@@ -116,6 +116,22 @@
 | 稳定 | 部分通过 | 45 min 长跑「首批后卡住」**未复现**（tags 1,337 / fp 1,280 / scrape 553 持续推进）；但 1/45 次 `/healthz?deep=1` 因看门狗槽位饱和（active=64）返回 **503**，累计超时 384 次 → #1024 保留 open；#1021 仍未通过 |
 
 共因：本环境**未配置 AcoustID API key**（553/553 刮削 `fingerprint_miss=true`，仅文本召回）；指纹仅覆盖 1.43%，分层样本无可比真值。SC1/SC2/SC4/SC11 结论不变（补充本轮证据）；SC7 维持 ⚠（有门禁但样本不足）。
+
+## 2027-01-01 准确率复验（#1021）
+
+报告：[`docs/verification/accuracy-2027-01-01.md`](verification/accuracy-2027-01-01.md)（`main` @ `afe6115d`，真实 NAS 只读，带 `.env` 启动）。
+
+| 项 | 结果 |
+|---|---|
+| AcoustID 配置 | `enabled=true` / `has_key=true` / `source=env`（`.env` 已生效，上一轮「未配置 key」误报消除） |
+| user key 阻塞 | AcoustID API 自 2027-01-01 起要求 `user` 参数；本环境缺 `MT_ACOUSTID_USER_KEY`，新查询被拒 `missing required parameter "user"`；把 client key 当 user 返回 `invalid user API key` |
+| 73 首真实曲目（指纹 + 刮削） | 指纹 73/73 chromaprint（83 s）；刮削 50/73 缓存命中 AcoustID（score 0.94–1.00，`fingerprint_miss=false`）、3 首缓存无匹配、20 首新请求被拒缺 user；提案 1 条（netease） |
+| 300 首实时查询 | 内嵌标签 + chromaprint 干净帧 32,388 首抽 300：lookup 0/300 成功（73 首报缺 user，227 首 TLS 建连失败） |
+| 300 首缓存命中帧 | 913 首抽 300：lookup 300/300 成功；可比 251 首，artist 156/251 = 62.2%、album 117/251 = 46.6%、title 205/251 = 81.7% |
+| 60 首缓存命中帧刮削小样本 | `fingerprint_miss=false` 60/60；有字段建议 0/60（album 覆盖/丢合作歌手的 artist 建议被反退化策略抑制） |
+| 零写入 | 300 个抽样文件 size/mtime 跑前跑后一致（300/300） |
+
+结论：SC7 **维持 ⚠**（代理样本非人工黄金集、一致率低于阈值；实时声学链路待配置 user key）；批量高并发本地限流与 AcoustID TLS 抖动记入报告「阻塞验证的发现」。
 
 ## 2026-11-25 复核补充（真实 NAS 7 万首）
 
