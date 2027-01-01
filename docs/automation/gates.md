@@ -115,33 +115,41 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
 > 来源：#642（人工裁决「选项 A：先补文档 + 加守卫，把按档降级的真实覆盖面钉死」，
 > 2026-12-07 维护者答「按照 A 吧」）。**零行为变化**：本节只写清事实 + 指出守卫在哪。
 
-**判据**：来源是 `Policy`、且写入侧拿得到**源名**时，才按
-`<源>|<置信度段>|<文件类型>` 这一档查抽检精度（`automation::degraded_lb`）：
-样本数 ≥ 30 且 Wilson 95% 下界 < 0.95 ⇒ **该档**的自动写入降级为建议
-（跳过原因 `policy:band_degraded:<下界>`）。其余档与全局熔断状态都不动。
+**判据**：来源是 `Policy`，或写入是**提案派生**（`origin` ∈ `scrape` /
+`review` / `scrape-batch`，即 `patches::EVIDENCE_ORIGINS`），且写入侧拿得到**源名**
+时，才按 `<源>|<置信度段>|<文件类型>` 这一档查抽检精度
+（`automation::degraded_lb`）：样本数 ≥ 30 且 Wilson 95% 下界 < 0.95 ⇒ **该档**的
+写入降级为建议（跳过原因 `policy:band_degraded:<下界>`）。其余档与全局熔断状态都不动。
 
-**覆盖面（只有一条）**：**批量刮削自动接受** —— `routes/scrape.rs` 把提案的源名
-交给写入侧（`accept_proposal_with_conflicts` 的 `source_name` 实参）。
+**覆盖面（迭代 11 / P1-2 起）**：
 
-**不覆盖**（都拿不到源名、或来源不是 `Policy`）：
+| 写回路径 | 生产调用点 | 来源 | 为何覆盖 |
+|---|---|---|---|
+| 批量刮削自动接受 | `routes/scrape.rs` | `Policy` + 服务端传入源名 | 覆盖 |
+| 提案派生的交互式接受（复核页/队列条/详情面板/单曲页/批量刮削） | `POST /api/patches`，`origin` = `review` / `scrape-batch` | `User` 仅发起者，`origin` 进 `EVIDENCE_ORIGINS` | 覆盖：从 `scrape_proposal.payload` 的 `proposals[].source` 取源名（与队列/自动写同一字符串），score / margin / 冲突 / 逐字段置信度同源 |
+
+**不覆盖**（拿不到源名、或不是提案派生写入）：
 
 | 写回路径 | 生产调用点 | 来源 | 为何不覆盖 |
 |---|---|---|---|
-| 批量刮削自动接受 | `routes/scrape.rs` | `Policy` | **覆盖**（唯一一条） |
-| 批量文本动作 `/api/batch/run` | `routes/batch.rs:211` | `User` | 来源不是 `Policy` ⇒ 不进分级判定 |
-| 名字写标签 `/api/name-to-tag/apply` | `routes/nametag.rs:173` | `User` | 同上 |
-| 单首回退 `/api/tracks/{id}/revert/{v}` | `routes/tracks.rs:565` | `User` | 同上（且回退的 `confidence` 是 `None`） |
-| CSV 导入 `/api/import/apply` | `io.rs:496`（`apply_import`） | `Import` | `Import` 与 `Policy` 同属自动来源，但写入侧不带源名 ⇒ 查不到档键 |
-| `POST /api/patches`（复核页接受建议也走它） | `routes/library.rs:547` | **客户端自报** | 即使自称 `Policy` 也拿不到源名 ⇒ 查不到档键 |
+| 批量文本动作 `/api/batch/run` | `routes/batch.rs` | `User`（`origin=batch`） | 非提案写入（Q14 手动动作形状）⇒ 不进分级/置信度/按档降级 |
+| 名字写标签 `/api/name-to-tag/apply` | `routes/nametag.rs` | `User` | 同上 |
+| 单首回退 `/api/tracks/{id}/revert/{v}` | `routes/tracks.rs` | `User`（`origin=revert:<id>`） | 同上（回退是显式还原历史版本，不该被提案闸门拦） |
+| CSV 导入 `/api/import/apply` | `io.rs`（`apply_import`） | `Import` | `Import` 与 `Policy` 同属自动来源，但写入侧不带源名 ⇒ 查不到档键 |
+| 手改字段（单曲页保存） / 匹配页采纳候选 | `POST /api/patches`，`origin=null` / `match` | `User` | 不是从提案接受；不挂提案证据（Q14 手动动作形状） |
+| `POST /api/patches` 自称 `Policy` 且**非**提案派生 | `routes/library.rs` | **客户端自报** | 仍然拿不到源名 ⇒ 查不到档键（#642 留下的已知盲区；级别自报已受生效级别封顶） |
 
-> ⚠️ 最后一行是**已知盲区**（不是 bug 判定）：客户端可以自报 `{"kind":"Policy"}`
-> 拿到自动写入准入，而按档降级对它恒不生效。#642 的选项 B 才修它；修之前
+> ⚠️ 最后一行是**已知盲区**（不是 bug 判定）：客户端自报 `{"kind":"Policy"}` 且
+> `origin` 不带提案派生时，按档降级仍恒不生效；#642 的选项 B 才修它。修之前
 > 这条盲区由下面的用例钉住现状。
 
 **守卫**（改动覆盖面时必须一起改，否则它们会假绿）：
 
-- 正向（唯一被覆盖的那条）：`crates/mt-server/src/routes/scrape.rs` 的
+- 正向：`crates/mt-server/src/routes/scrape.rs` 的
   `apply_all_band_degraded_stratum_keeps_proposals_pending`；
+  `crates/mt-server/src/patches_write_guard_tests.rs` 的
+  `interactive_accept_matches_policy_across_level_and_confidence_gates`
+  （`band-degraded` 用例断言交互式与 Policy 都回报 `policy:band_degraded:*`）；
 - 反向：`crates/mt-server/src/tests.rs` 的
   `band_degradation_does_not_cover_client_reported_policy_accept`、
   `band_degradation_does_not_cover_batch_text_actions`、

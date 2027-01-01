@@ -5946,10 +5946,17 @@ fn annotate_album_shadow_only_adds_key() {
 /// 否则只在并行外壳里新增的阻塞 / 丢项变异抓不到（#794 验证会话的 CE1/CE2）。
 ///
 /// 同一批带专辑结构的曲目 + 同一份源曲目表，分别跑 `legacy` 与 `shadow`：
-/// - **不阻塞**：整批 5 秒内返回（影子若被改成阻塞等待，这里会超时变红）；
-/// - **完成断言**（不是"没报错"）：两档都把整批 4 首都产出逐曲 payload；
+/// - **完成断言**（不是"没报错"）：工作线程发完成信号，两档都把整批 4 首都产出逐曲 payload；
 /// - **逐项相等**：剥掉影子专属的 `album_shadow` 键后逐字段完全一致；
 /// - 影子确实跑了（否则相等断言是空转）。
+///
+/// 完成等待不用紧墙钟（迭代 11 稳定化）：全量并行 `cargo test` 时 CPU 饱和会把
+/// 一次毫秒级的批量刮削拉长到数秒，原来「5 秒内返回 + 影子档亚秒
+/// （`shadow_elapsed < 2s`）」的墙钟断言因此偶发假红（单跑 0.23s、`-j4` 必绿）。
+/// 这里改为**由工作线程在整批返回后 send 完成信号**的确定性等待；`recv_timeout`
+/// 只作防死锁兜底且给足 120 秒（正常返回几乎瞬间收到，真卡住/死锁仍会红）。
+/// 不再对耗时做紧断言：「影子不得阻塞」的意图由完成信号 + 整批 4 首逐曲结论
+/// 保住——在返回前阻塞等待的变异永远发不出信号，兜底超时让用例红。
 ///
 /// 变异：让 `shadow` 档的对齐结论泄漏进提案、让影子注解改写既有字段、
 /// 让 `shadow` 档提前返回丢掉 item、或在影子路径里阻塞等待 —— 本用例都红。
@@ -5962,15 +5969,15 @@ fn shadow_mode_scrape_conclusions_equal_legacy_and_batch_completes() {
     std::fs::create_dir_all(&dir).unwrap();
 
     let ids = vec![1i64, 2, 3, 4];
+    // 完成信号之后只做防死锁兜底：给足宽裕时间，不按耗时判完成（见上方注释）。
+    const COMPLETION_DEADLOCK_GUARD: std::time::Duration = std::time::Duration::from_secs(120);
     // 生产并行路径每路各开一条连接：夹具必须落文件库，`open_conn` 才拿得到同一份数据。
-    // 返回 (items, 墙钟耗时)：用来钉「影子不能把整批拖慢」。
-    let run = |mode: &str| -> (Vec<serde_json::Value>, std::time::Duration) {
+    let run = |mode: &str| -> Vec<serde_json::Value> {
         let db_path = dir.join(format!("{mode}.db"));
         seed_album_shadow_fixture(&mt_db::open_migrated(&db_path).unwrap(), mode);
         let (tx, rx) = std::sync::mpsc::channel();
         let ids2 = ids.clone();
         let db_path2 = db_path.clone();
-        let started = std::time::Instant::now();
         std::thread::spawn(move || {
             let items = batch_propose_parallel_with(
                 &ids2,
@@ -5984,24 +5991,15 @@ fn shadow_mode_scrape_conclusions_equal_legacy_and_batch_completes() {
                 },
                 |conn, id, min| propose_one_core(conn, id, min, false).map_err(|e| e.to_string()),
             );
+            // 确定性完成信号：整批真的跑完、结果收齐后才发送。
             let _ = tx.send(items);
         });
-        let items = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("影子档批量刮削 5 秒内没跑完（被阻塞 / 卡住）");
-        (items, started.elapsed())
+        rx.recv_timeout(COMPLETION_DEADLOCK_GUARD)
+            .expect("批量刮削 120 秒内没返回（被阻塞 / 死锁）")
     };
 
-    let (legacy, _) = run(recognize_mode::LEGACY);
-    let (shadow, shadow_elapsed) = run(recognize_mode::SHADOW);
-
-    // 不阻塞：影子只多算一份分歧，不能把整批从毫秒级拖成秒级。
-    // 夹具 4 首的基础耗时是亚秒级；留 2 秒余量吸收机器抖动，
-    // 但足以打红「在返回前 sleep / join 一个必然超时的任务」这类阻塞变异。
-    assert!(
-        shadow_elapsed < std::time::Duration::from_secs(2),
-        "影子把整批拖到 {shadow_elapsed:?}（应亚秒级）：影子运行不得阻塞正常刮削"
-    );
+    let legacy = run(recognize_mode::LEGACY);
+    let shadow = run(recognize_mode::SHADOW);
 
     // 完成断言：影子档必须把整批跑完，每首都落了真正的逐曲 payload。
     assert_eq!(

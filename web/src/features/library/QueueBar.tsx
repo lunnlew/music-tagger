@@ -80,8 +80,9 @@ export function QueueBar() {
               changes: realChanges.map((p) => ({ field: p.field, from: p.from, to: p.to })),
               source: { kind: "User" },
               request_id: `queue-${cur.track_id}-${Date.now()}`,
-              // 手动写入：不走分级自动化，置信度不适用
-              confidence: null,
+              // 迭代 11 / P1-2：与复核页/全部接受同一道写入门控；置信度以库里提案 score 为准
+              // （后端权威，防绕过），这里带上仅作兜底。
+              confidence: cur.score ?? null,
               // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
               origin: "review",
             })
@@ -90,7 +91,8 @@ export function QueueBar() {
       setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}（建议已保留）` : "写入失败：后端不可达（建议已保留）");
       return;
     }
-    // #1018：被字段锁/引擎锁拦下时后端返回 outcome=skipped，不能继续标记已接受。
+    // #1018：被字段锁/引擎锁/分级拦下时后端返回 outcome=skipped（或部分写入但仍有
+    // 门控码拦下的字段），不能继续标记已接受，建议保留在队列。
     if (!acceptSucceeded(res)) {
       const why = (res?.skipped ?? [])
         .map((s) => `${s.field}: ${reasonLabel(s.reason, t)}`)

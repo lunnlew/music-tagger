@@ -9,9 +9,11 @@ import type { ScrapeProposalItem } from "../../api/client";
  */
 
 /**
- * 手动「接受建议」的可接受项：由调用方判定是否有实质字段变更，且本次会话尚未处理。
- * 置信度为空的文本兜底建议同样可手动接受——`acceptOne` 不按置信度拦截，
- * 批量接受与「接受整张专辑」必须口径一致，不能让整组按钮静默少处理。
+ * 「接受建议」的可接受项：由调用方判定是否有实质字段变更，且本次会话尚未处理。
+ * 置信度为空的文本兜底建议同样出现在可接受项里——交互式接受与全部接受走**同一道**
+ * 写入门控，置信度不足 / 未带置信度由后端拦下，结果留在复核队列并给出原因
+ * （迭代 11 / P1-2）。前端不再另写一份置信度门槛，避免界面禁用而后端放行
+ * 或界面放行而后端直接写掉的两档口径。
  */
 export function selectAcceptable(
   items: readonly ScrapeProposalItem[],
@@ -21,25 +23,44 @@ export function selectAcceptable(
   return items.filter((p) => hasRealChanges(p) && !handled.has(p.track_id));
 }
 
+/** 写入侧产出的门控码（与后端 `patches::is_gate_code` 同一口径）：被它拦下的字段要留在复核队列。 */
+export function isGateReason(reason: string): boolean {
+  return reason.startsWith("policy:") || reason === "low_confidence" || reason === "no_confidence";
+}
+
 /**
- * 写入结果是否真的落库。
+ * 写入结果是否算「已接受」（可以继续 `mark-accepted`）。
  *
- * `skipped` 表示字段锁/引擎锁/分级把这次写入拦下了——**不能**继续
- * `mark-accepted`，否则建议会从队列消失，而一个字节都没写。
- * `null` 表示这次没有发写入请求（没有实质字段改动），按成功处理。
+ * - `outcome === "skipped"`：所有字段都被拦下（锁 / 分级 / 置信度 …）——
+ *   **不能**继续 `mark-accepted`，否则建议会从队列消失，而一个字节都没写。
+ * - `outcome === "written"` 但 `skipped` 里带着门控码：部分写入时，被分级 /
+ *   置信度拦下的字段还在库里待确认（后端已把已生效字段从 payload 剔除），
+ *   同样不能标 accepted，否则剩下的字段会被一起抹掉。
+ * - 纯字段锁跳过的部分写入（`locked:*`）与「全部接受」同一口径，仍按已接受处理
+ *   （字段锁是「不要改这个字段」，不产生复核提案）。
+ * - `null` 表示这次没有发写入请求（没有实质字段改动），按成功处理。
  */
 export function acceptSucceeded(
-  result: { outcome?: string | null } | null | undefined,
+  result:
+    | {
+        outcome?: string | null;
+        skipped?: readonly { field: string; reason: string }[];
+      }
+    | null
+    | undefined,
 ): boolean {
-  return result == null || result.outcome !== "skipped";
+  if (result == null) return true;
+  if (result.outcome === "skipped") return false;
+  return !(result.skipped ?? []).some((s) => isGateReason(s.reason));
 }
 
 /**
  * 行内单条「接受」按钮是否可用。**不再按 flags.readOnly 门闩**（ADR-0003）：
  * 只读挂载只拦「改音频文件」的写入，而接受建议只写数据库（ADR-0001），
  * 所以只读挂载下「接受」照样可用——放开的是按钮，后端那条路同步放行（#574）。
- * 可写时只看忙碌 / 本会话已处理 / 有无实质字段改动，**不看置信度**——传入
- * score===null 的文本兜底建议同样返回可用，与抽屉按钮、批量入口口径一致。
+ * 可写时只看忙碌 / 本会话已处理 / 有无实质字段改动，**不在前端按置信度禁用**——传入
+ * score===null 的文本兜底建议同样返回可用，点了之后由后端统一写入门控判定并回报原因，
+ * 与抽屉按钮、批量入口口径一致。
  */
 export function canAcceptInline(
   p: ScrapeProposalItem,

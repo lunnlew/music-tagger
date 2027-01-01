@@ -26,7 +26,7 @@ test("group accept includes suggestions without confidence just like accept-all"
   assert.deepEqual(
     selectAcceptable(items, new Set(), hasChanges).map((p) => p.track_id),
     [1, 2],
-    "手动接受不看置信度；整张专辑不得静默丢掉文本兜底建议",
+    "可接受项不按置信度在前端静默剔除；置信度由后端统一写入门控判定并留在复核队列",
   );
 });
 

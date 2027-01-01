@@ -17,7 +17,7 @@
 ## P1（用户能用，但会绕）
 
 1. **「不确定」被丢掉** ~~已修~~：`/api/match` 的 `pick{ambiguous,margin}` 现在接到界面上了——类型（`client.ts`）、页面（`MatchPage.tsx`）都读它；两个候选分数接近时**不再默认勾选第一个**，必须手动选一个才让写入，顶部还会给出「差多少分」的说明。
-2. **接受与「全部接受」语义不同**：交互式用 `source=User`（绕过分级与锁、写全部字段），后台用 `source=Policy{level:1}`（只补空字段、锁生效）。同一句话两个结果。
+2. ~~**接受与「全部接受」语义不同**~~ — **已修（迭代 11）**：交互式接受（复核页逐条/批量/整专辑、队列条、详情面板、单曲页接受 / 只接受高置信度字段、批量刮削）与「全部接受」/后台自动写入现在走**同一道写入门控**（`patches::write_admission_for` + 字段锁 + `filter_by_policy` + 按档降级 + 逐字段置信度）。`source=User` 只标记发起者（审计），不再有豁免权；提案派生写入（`origin` ∈ `review` / `scrape-batch` / `scrape`）从 `scrape_proposal` 行取 score / margin / 来源名 / 冲突 / 逐字段置信度 / 歧义，置信度由后端以库里提案分为准（防客户端自报高分），请求自报级别也被「每库优先于全局」的生效级别封顶。被门控拦下的字段不标 accepted、留在复核队列并给出原因（部分写入时已生效字段从待确认提案剔除）；显式用户接受仍必须过闸门——要覆盖就调整生效级别 / 置信度 / 解锁，或到单曲页手动改字段（Q14 动作形状，见 §19.2）。口径与取舍见 `docs/06-automation.md` §19.2；后端用例在 `crates/mt-server/src/patches_write_guard_tests.rs`（`interactive_accept_matches_policy_*`、`request_declared_level_is_capped_by_effective_library_level`、`interactive_accept_cannot_forge_confidence`、`interactive_and_policy_accept_agree_when_writable_and_audit_stays_distinguishable`），前端守卫在 `web/scripts/accept-outcome.test.mjs` / `reason-label.test.mjs` / `scrape-batch-plan.test.mjs`。
 3. ~~**队列硬上限 200 且无分页**~~ — **已修**：接口支持 `limit`/`offset`/`track_id`，并返回**真实总数**（原来 `total` 是本页条数，和侧栏数字对不上）；队列条按页加载、显示「已加载 N / 总数」；详情面板与单曲页改用按曲目过滤，不再拉全量再本地 find。
 4. ~~**重查无入口**~~ — **已修**：曲库页「未匹配」旁加了「强制重查」按钮，调用一直存在但没人用的 `/api/scrape/recheck`（最多 200 首，进度在任务中心）。
 5. ~~**任务中心看不到刮削进度**~~ — **已修**：概览加了「刮削 done/total」胶囊。

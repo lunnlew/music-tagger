@@ -499,7 +499,7 @@ fn batch_item_payload_with_error(original: &str, error: &str, at: i64) -> serde_
 ///
 /// 为什么不是「改复核页过滤」：payload 是权威数据源，修在产生它的地方，
 /// 别让每个消费方各自猜「这条是不是已经生效了」。
-fn narrow_payload_dropping_fields(original: &str, drop: &[&str]) -> Option<String> {
+pub(crate) fn narrow_payload_dropping_fields(original: &str, drop: &[&str]) -> Option<String> {
     let mut payload: serde_json::Value = serde_json::from_str(original).ok()?;
     let obj = payload.as_object_mut()?;
     let proposals = obj.get("proposals")?.as_array()?.clone();

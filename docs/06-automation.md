@@ -37,7 +37,7 @@ L2/L3 是**覆盖确认的门槛档**，不是独立能力——两者都要人�
 （0.90 / 0.85）。L2 的解锁靠人工选择，抽检只用来熔断降级。
 
 **没有任何级别会不经确认就改文件**：L2/L3 覆盖已有值属于「机器推断覆盖用户数据」，
-由 `patches::write_admission` 的准入门控把关（锁、分级、置信度必填）。
+由 `patches::write_admission_for` 的准入门控把关（锁、分级、置信度必填）。
 
 **级别可以按库设置**：设置 → 库 → 自动化级别。某个库显式设过的级别**优先于全局**
 （更具体的设置优先）；留空表示「跟随全局设置」。请求自身声明的等级永远封顶——
@@ -49,6 +49,42 @@ L2/L3 是**覆盖确认的门槛档**，不是独立能力——两者都要人�
 写入文件仍要用户点「写入文件」。歧义（`ambiguous`）、字段锁/业务锁、熔断、
 `policy.min_confidence`、覆盖分差、逐字段置信度都照旧拦截；被拦下的字段留在
 待复核队列。默认级别仍是 L1，所以「只补空、不覆盖」是默认的自动行为。
+
+**迭代 11（P1-2）：交互式接受与「全部接受」/后台自动写走同一道闸门。**
+以前逐条/单曲页/队列条/详情面板/批量刮削的接受发 `source=User`，被当成手动写入
+而豁免分级、置信度与（提案派生时的）锁——同一句「接受」两个结果。现在的口径：
+
+- **`source=User` 只标记发起者**（审计与版本来源），不再是豁免票。提案派生写入由
+  `origin` ∈ `review` / `scrape-batch` / `scrape` 识别（与后台批量/自动写同一份
+  `EVIDENCE_ORIGINS`）；后端从 `scrape_proposal` 行解析 score、margin、来源名、
+  多源冲突、逐字段置信度与 `ambiguous`。交互式请求里的 `confidence` 只作兜底，
+  **以库里提案 score 为准**（客户端自报高分绕不过去）；`Policy` 请求自报的级别
+  同样被「每库优先于全局」的生效级别封顶（`effective_automation_level_for`）。
+- 交互式与 Policy 共用 `write_admission_for`（锁 / L0 / 置信度必填 / 熔断）、字段锁、
+  `filter_by_policy`（级别门槛、全局地板、分差、冲突、低可信源、歧义）、逐字段
+  置信度、**按档降级**（提案派生写入拿得到源名，与自动写同一档键）与部分写入收窄。
+- **取舍：显式用户接受仍必须过闸门**。被门控拦下的字段不会写库，也不会被
+  `mark-accepted` 抹掉：界面显示「写入被拦下，建议已保留：字段: 原因」，建议留在
+  复核队列；部分写入时后端把已生效字段从待确认提案里剔除，只留下被拦下的字段。
+  整条 `outcome=skipped` 一律不标已接受；`outcome=written` 但带 `policy:*` /
+  `low_confidence` / `no_confidence` 跳过字段时同样不标已接受。纯字段锁跳过的部分
+  写入与批量路径一致仍算已接受（字段锁是「别动这个字段」，不产生复核提案）。
+- **不设绕过闸门的应急通道**：用户确实要写，可提高生效级别（设置 → 自动化 / 按库）、
+  调整置信度/阈值、解除锁，或到单曲页**手动改单个字段**。手动改字段（`origin=null`，
+  以及匹配页采纳候选等非提案写入）保持原有 Q14 动作形状口径：业务锁不挡手动改单字段，
+  但工程/自保锁照挡；它本来就不是「从提案接受」，也不挂提案证据。
+- **审计仍可区分发起者**：字段来源 `user` vs `policy-L2`、`commit_log.actor` `user`
+  vs `policy`，`decision_json` 里 `source=user` / `requested_level=null` 对比
+  `source=policy-L2` / `requested_level=2`，但 `level`、`threshold`、`floor`、
+  `confidence`、`margin` 同源（可写时两条路径结论一致）。
+- 守卫：`patches_write_guard_tests.rs` 的 `interactive_accept_matches_policy_under_locks`、
+  `interactive_accept_matches_policy_across_level_and_confidence_gates`、
+  `request_declared_level_is_capped_by_effective_library_level`、
+  `interactive_accept_cannot_forge_confidence`、
+  `interactive_and_policy_accept_agree_when_writable_and_audit_stays_distinguishable`；
+  前端 `web/scripts/accept-outcome.test.mjs`（部分写入不冒充已接受）、
+  `reason-label.test.mjs`（`no_confidence` / `policy:L0` / `locked:*` 文案）、
+  `scrape-batch-plan.test.mjs`（被门控的批量写入计 skipped）。
 
 ### 19.3 流水线与分支
 
@@ -130,6 +166,10 @@ quiet_hours   = "02:00-06:00"   # 大批量任务只在此窗口跑
 **已实现（v0.10）**：同专辑的待确认条目用 `locks::album_key` 聚成一组展示，
 组头可一次接受整组——但仍然逐首走原有的接受流程与写入门控，不做跨曲批量绕过；
 队列条与复核页都显示风险数值和逐字段跳过原因。
+
+**迭代 11 起**：复核页/队列条/详情面板/单曲页的「接受」与「全部接受」是**同一道**
+写入门控（见 §19.2）。被拦下的字段留在队列并显示原因，不再出现「界面接受了、
+后端其实没写」或「同一句接受两个结果」。
 
 **尚未实现**（早先版本这里写的是另一套东西：`review_item` 表、expected_loss
 精确排序、按专辑批量决策、P0–P4 分段——那套没有实现，`review_item` 表至今是空的。

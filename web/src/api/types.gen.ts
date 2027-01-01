@@ -54,11 +54,13 @@ export type PatchRequest = { track_id: number, changes: Array<FieldChangeDto>, s
  */
 request_id: string | null, 
 /**
- * 自动写入时的置信度（0–1）。
+ * 写入时的置信度（0–1）。
  *
  * 分级自动化（L1 只补空 / L2 精度门控）按它判断能不能写。
- * **自动写入必须带上**：没有置信度就无法证明精度，自动流程一律不写。
- * 手动写入（`ConfirmSourceDto::User`）不需要——它绕过分级。
+ * **自动写入与提案派生的交互式接受（`origin=review`/`scrape-batch`）必须带**：
+ * 没有置信度就无法证明精度，一律不写；从提案派生的写入以后端提案行的
+ * score 为准，请求值不能抬高机器证据。
+ * 只有手工编辑字段（`ConfirmSourceDto::User` 且非提案来源）不受分级约束。
  */
 confidence: number | null, 
 /**

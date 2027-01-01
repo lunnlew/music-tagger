@@ -265,11 +265,29 @@ fn effective_automation_level(
     source: &mt_api::ConfirmSourceDto,
     track_id: i64,
 ) -> crate::policy::Level {
+    effective_automation_level_for(conn, source, track_id, false)
+}
+
+/// 生效等级的完整口径（`proposal_derived` 见 `WriteCheck::proposal_derived`）。
+///
+/// - `Policy { level }`：请求声明的等级与库/全局设置取小，声明永远封顶；
+/// - 从提案派生的交互式接受（`User` + `review`/`scrape-batch`）：请求方没有
+///   声明等级，直接取当前库/全局的生效等级（同样封顶 3，不会因为「是用户点的」
+///   就抬到 L3 覆盖已有值）；
+/// - 其余（手动改字段、导入、批量文本动作…）：保持旧口径（`User` 请求按 1 封顶），
+///   这些路径不受分级过滤约束，等级只进决策快照。
+fn effective_automation_level_for(
+    conn: &Connection,
+    source: &mt_api::ConfirmSourceDto,
+    track_id: i64,
+    proposal_derived: bool,
+) -> crate::policy::Level {
+    let base = requested_automation_level(conn, track_id);
     let requested = match source {
         mt_api::ConfirmSourceDto::Policy { level } => *level,
+        _ if proposal_derived => base,
         _ => 1,
     };
-    let base = requested_automation_level(conn, track_id);
     let eff = requested.min(base).min(3);
     match eff {
         0 => crate::policy::Level::L0,
@@ -287,6 +305,13 @@ pub struct WriteCheck<'a> {
     pub field: Option<&'a str>,
     /// 目标是已有非空值（nooverwrite 只拦这种覆盖）。
     pub overwrite: bool,
+    /// 这次写入是否从刮削提案/复核建议派生。
+    ///
+    /// 从提案派生的写入＝机器推断覆盖用户数据：交互式接受只是发起人变成
+    /// `User`（审计要分得清是谁点的），风险没有变——锁、库/生效级别、置信度、
+    /// 歧义、分差、冲突、按档降级都要与「全部接受」/后台自动写入过同一道闸。
+    /// 只有真正的用户手动编辑字段才走 Q14 的 `manual` 豁免。
+    pub proposal_derived: bool,
 }
 
 impl Default for WriteCheck<'_> {
@@ -295,6 +320,7 @@ impl Default for WriteCheck<'_> {
             op: crate::locks::Op::WriteField,
             field: None,
             overwrite: false,
+            proposal_derived: false,
         }
     }
 }
@@ -302,11 +328,13 @@ impl Default for WriteCheck<'_> {
 /// 写入准入闸门（SPEC-write-guard / ADR-0002）。
 ///
 /// 语义：
-/// - **锁**按 (kind, effect, scope) 判定：业务锁只挡自动来源的字段写入，
+/// - **锁**按 (kind, effect, scope) 判定：业务锁只挡自动/提案派生的字段写入，
 ///   engine/selfprotect 挡一切；移动/侧车锁对手动也生效（Q14 只豁免字段编辑）；
 /// - 锁命中就整首跳过，回报 `locked:<scope>`；
-/// - **分级**只对 Policy 来源生效：L0 不写，精度不够转建议；
-/// - 自动写入必须带 `confidence`。带不了就证明不了精度，保守起见不写。
+/// - **分级**对 Policy 来源与提案派生的交互式接受生效：L0 不写，精度不够转建议；
+///   请求自报的等级永远不超过库/全局生效级别；
+/// - 自动/提案派生写入必须带 `confidence`。带不了就证明不了精度，保守起见不写。
+#[cfg(test)]
 pub fn write_admission(
     conn: &Connection,
     track_id: i64,
@@ -333,8 +361,9 @@ pub fn write_admission_for(
     effective_level: crate::policy::Level,
     check: WriteCheck<'_>,
 ) -> Admission {
-    // 手动只有「用户显式编辑字段」这一种；Import 与 Policy 同属自动来源。
-    let manual = matches!(source, mt_api::ConfirmSourceDto::User);
+    // 手动只有「用户显式编辑字段」这一种；Import 与 Policy 同属自动来源，
+    // 从提案派生的交互式接受也按机器推断处理（发起人仍是 User，见审计）。
+    let manual = matches!(source, mt_api::ConfirmSourceDto::User) && !check.proposal_derived;
     if let Some(library_id) = conn
         .query_row(
             "SELECT library_id FROM track WHERE id=?1",
@@ -356,7 +385,7 @@ pub fn write_admission_for(
         return Admission::Blocked(reason);
     }
 
-    if !matches!(source, mt_api::ConfirmSourceDto::Policy { .. }) {
+    if !matches!(source, mt_api::ConfirmSourceDto::Policy { .. }) && !check.proposal_derived {
         return Admission::Allow;
     }
 
@@ -512,7 +541,126 @@ fn proposal_ambiguous(conn: &Connection, track_id: i32) -> bool {
 ///
 /// 手工编辑（origin=None）没有建议可依据；`match` 之类写在匹配候选上，
 /// 把别人的提案证据记进快照 / 拿别人的分数做闸门都等于伪造审计。
-const EVIDENCE_ORIGINS: [&str; 3] = ["scrape", "review", "scrape-batch"];
+pub(crate) const EVIDENCE_ORIGINS: [&str; 3] = ["scrape", "review", "scrape-batch"];
+
+/// 这次写入是否从提案派生（`origin` 落在 `EVIDENCE_ORIGINS` 里）。
+fn is_proposal_derived(origin: Option<&str>) -> bool {
+    origin.is_some_and(|o| EVIDENCE_ORIGINS.contains(&o))
+}
+
+/// 提案行里存的整体置信度（生成建议时的识别分数）。
+///
+/// 从提案派生的写入统一以它为准：请求体里自报的 `confidence` 不能抬高机器证据
+/// （否则客户端填 0.99 就绕过了置信度闸）。库里没有提案行（批量刮削页直接接受、
+/// 单元测试直接构造请求）时才回落到请求自带的值。
+fn proposal_score(conn: &Connection, track_id: i64) -> Option<f32> {
+    conn.query_row(
+        "SELECT score FROM scrape_proposal WHERE track_id=?1",
+        params![track_id],
+        |r| r.get::<_, Option<f64>>(0),
+    )
+    .ok()
+    .flatten()
+    .map(|s| s as f32)
+}
+
+/// 提案 payload 里第一条带源名的建议的源名（`proposals[].source`）。
+///
+/// 交互式接受不带 `source_name` 参数，但提案 payload 里存着产生建议的源：
+/// 按档降级、来源可信度（文本源不许覆盖）与复核队列归属都要用同一个字符串。
+fn proposal_source(conn: &Connection, track_id: i64) -> Option<String> {
+    let payload: String = conn
+        .query_row(
+            "SELECT payload FROM scrape_proposal WHERE track_id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_str(&payload).ok()?;
+    v.get("proposals")
+        .and_then(|p| p.as_array())
+        .and_then(|arr| {
+            arr.iter().find_map(|p| {
+                p.get("source")
+                    .and_then(|s| s.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+        })
+}
+
+/// 提案 payload 里的多源冲突字段（与 API 视图 `routes::scrape::conflict_fields`
+/// 同一归一化口径）：交互式接受与「全部接受」必须看到同一份冲突名单。
+fn proposal_conflicts(conn: &Connection, track_id: i64) -> Vec<String> {
+    let payload: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM scrape_proposal WHERE track_id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(v) = payload.and_then(|p| serde_json::from_str::<serde_json::Value>(&p).ok()) else {
+        return Vec::new();
+    };
+    crate::routes::scrape::conflict_fields(&v)
+}
+
+/// 一次写入最终采用的证据（请求自带 + 提案行回落，口径统一）。
+struct ResolvedEvidence {
+    /// 是否从提案派生（决定要不要过分级/歧义/字段证据/按档降级闸门）。
+    from_proposal: bool,
+    confidence: Option<f32>,
+    margin: Option<f64>,
+    source_name: Option<String>,
+    conflicts: Vec<String>,
+}
+
+/// 统一解析写入门控要用的证据。
+///
+/// 非提案派生路径原样使用请求参数（手工编辑 / 导入 / 回退 / 批量文本动作不受分级约束）；
+/// 提案派生路径以**库里提案行**的 score / margin / source / conflicts 为准：
+/// 交互式接受与「全部接受」/后台自动写入读的是同一份证据，才会得出同一个结果。
+fn resolve_evidence(
+    conn: &Connection,
+    req: &PatchRequest,
+    origin: Option<&str>,
+    conflicted_fields: &[String],
+    source_name: Option<&str>,
+) -> ResolvedEvidence {
+    let from_proposal = is_proposal_derived(write_origin(req, origin).as_deref());
+    if !from_proposal {
+        return ResolvedEvidence {
+            from_proposal: false,
+            confidence: req.confidence,
+            margin: req.margin,
+            source_name: source_name.map(str::to_string),
+            conflicts: conflicted_fields.to_vec(),
+        };
+    }
+    let track_id = req.track_id as i64;
+    // Policy 来源沿用请求自带的置信度（批量/自动路径的生产调用方本来就传提案
+    // score；测试也用它模拟「这一轮」的分数）；交互式接受不带请求置信度语义，
+    // 以库里提案行的 score 为准，防止客户端自报高分绕过闸门。
+    let confidence = if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. }) {
+        req.confidence
+    } else {
+        proposal_score(conn, track_id).or(req.confidence)
+    };
+    ResolvedEvidence {
+        from_proposal: true,
+        confidence,
+        margin: req.margin.or_else(|| proposal_margin(conn, req.track_id)),
+        source_name: source_name
+            .map(str::to_string)
+            .or_else(|| proposal_source(conn, track_id)),
+        conflicts: if conflicted_fields.is_empty() {
+            proposal_conflicts(conn, track_id)
+        } else {
+            conflicted_fields.to_vec()
+        },
+    }
+}
 
 /// 提案的七个维度里，哪一个对应可写的标签字段。
 ///
@@ -635,7 +783,7 @@ pub fn decision_json(
     // #7 AC2：逐字段证据随提案一起进决策快照。只挂在**从提案派生的写入**上
     // （名单见 `EVIDENCE_ORIGINS`）：手工编辑没有建议可依据；`match` 之类写在
     // 匹配候选上，把别人的提案证据记进快照等于伪造审计。
-    let from_proposal = origin.is_some_and(|o| EVIDENCE_ORIGINS.contains(&o));
+    let from_proposal = is_proposal_derived(origin);
     let circuit = match crate::automation::circuit_state(conn) {
         mt_core::CircuitState::Auto => "auto",
         mt_core::CircuitState::Probation => "probation",
@@ -1146,20 +1294,38 @@ fn gate_and_filter(
         return Ok((Vec::new(), Vec::new()));
     }
 
-    let effective_level = effective_automation_level(conn, &req.source, track_id);
+    let evidence = resolve_evidence(conn, req, origin, conflicted_fields, source_name);
+    let effective_level =
+        effective_automation_level_for(conn, &req.source, track_id, evidence.from_proposal);
     // 按档熔断（#10 AC3 选项 A「按档降级」）：这一档（源 × 置信度段 × 文件类型）
     // 抽检失准时，**只有这一档**的自动写入降级为建议，其余档与全局熔断状态都不动。
     // 档键与抽检落库必须同源：`source_name` 就是下面抽检记录写进 `origin` 的那个源名，
     // 而不是这里另算一个（以前一边记 `file`/`policy-L2`、一边查 `policy-L2`，两边永远对不上）。
-    let band_degraded = match &req.source {
-        mt_api::ConfirmSourceDto::Policy { .. } => source_name.and_then(|source| {
-            req.confidence.and_then(|conf| {
+    // 提案派生的交互式接受也参与（与自动写入同一档、同一源名）；
+    // 手动编辑 / 导入 / 批量文本动作 / 回退等非提案路径不参与。
+    let band_degraded = if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. })
+        || evidence.from_proposal
+    {
+        evidence.source_name.as_deref().and_then(|source| {
+            evidence.confidence.and_then(|conf| {
                 crate::automation::degraded_lb(conn, source, conf, &track_file_type(conn, track_id))
             })
-        }),
-        _ => None,
+        })
+    } else {
+        None
     };
-    match write_admission(conn, track_id, &req.source, req.confidence, effective_level) {
+    let admission_check = WriteCheck {
+        proposal_derived: evidence.from_proposal,
+        ..WriteCheck::default()
+    };
+    match write_admission_for(
+        conn,
+        track_id,
+        &req.source,
+        evidence.confidence,
+        effective_level,
+        admission_check,
+    ) {
         Admission::Allow => {}
         Admission::Blocked(reason) => {
             // 全部跳过：库不动、版本不记，但**原因要报出来**（不静默消失）。
@@ -1189,14 +1355,14 @@ fn gate_and_filter(
     }
 
     // —— 字段级锁（SPEC-field-lock / Q14）——
-    // 业务锁只挡自动来源；engine/selfprotect 对手动也生效。
+    // 业务锁只挡自动来源与提案派生的交互式接受；engine/selfprotect 对手动也生效。
     // 基线用 tag 表行（DB 真值）：版本链可能落后于 tag 行。
     let current: mt_core::TagSet =
         mt_db::repo::current_tags_from_tag_row(conn, mt_core::TrackId(track_id))
             .ok()
             .flatten()
             .unwrap_or_default();
-    let manual = matches!(req.source, mt_api::ConfirmSourceDto::User);
+    let manual = matches!(req.source, mt_api::ConfirmSourceDto::User) && !evidence.from_proposal;
     let field_locks = crate::locks::field_lock_rows(conn, track_id).unwrap_or_default();
     let (unlocked, locked_changes): (Vec<FieldChange>, Vec<FieldChange>) =
         patch.changes.into_iter().partition(|ch| {
@@ -1222,7 +1388,12 @@ fn gate_and_filter(
     // 逐字段的精度判定：只保留允许写的字段。
     // 基线用 tag 表行（DB 真值）：扫描为推断值写 tag 行但不建版本，
     // 版本链可能落后于 tag 行——分级判定要看到最新的库值。
-    let (kept, policy_skipped) = if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. }) {
+    // 提案派生的交互式接受与 Policy 来源走**同一套**逐字段判定：
+    // 以前 User 来源直接落到 else 分支（写全部字段、只挡字段锁），
+    // 于是同一句「接受」在单曲页/复核页与「全部接受」上给出两个结果（P1-2）。
+    let (kept, policy_skipped) = if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. })
+        || evidence.from_proposal
+    {
         // #9 AC1：覆盖还得看**这一维自己**的相似度（提案 payload 的 `field_confidence`）。
         // 只对从提案派生的写入生效——别的来源拿不到「这次写入所依据的提案」，
         // 用库里残留的旧提案分数当闸门，等于拿别人的证据做决定。
@@ -1231,22 +1402,19 @@ fn gate_and_filter(
         // 真正的自动写回由 `batch_accept_patch_request` 构造，`origin: None`，
         // 来源是 `routes::scrape` 的实参 `Some("scrape")`。只看请求字段的话，
         // 这道闸在生产上永远不触发（2026-12-07 验证判决抓到的阻塞）。
-        let evidence_origin = write_origin(req, origin);
-        let from_proposal = evidence_origin
-            .as_deref()
-            .is_some_and(|o| EVIDENCE_ORIGINS.contains(&o));
+        //
         // 「不确定」是识别层给出的明确结论：top1 与 top2 的分差不足以区分。
-        // 自动/批量接受必须把它留在复核队列，不能因为「字段是空的」就写掉——
-        // 空字段写错也是错，而且用户根本没机会看到两个候选。
-        // 人工逐条接受（User）不走这里：用户已经看到并显式选择了这一条。
-        if from_proposal && proposal_ambiguous(conn, req.track_id) {
+        // 自动/批量/交互式接受都必须把它留在复核队列，不能因为「字段是空的」
+        // 就写掉——空字段写错也是错，而且用户根本没机会看到两个候选。
+        // 用户确实要采用其中一个值时，走单曲页的手动字段编辑（Q14 手动动作）。
+        if evidence.from_proposal && proposal_ambiguous(conn, req.track_id) {
             let skipped = unlocked
                 .into_iter()
                 .map(|ch| (ch, "policy:ambiguous".to_string()))
                 .collect();
             (Vec::new(), skipped)
         } else {
-            let field_confidence = if from_proposal {
+            let field_confidence = if evidence.from_proposal {
                 proposal_field_evidence(conn, req.track_id).1
             } else {
                 serde_json::Value::Null
@@ -1260,12 +1428,12 @@ fn gate_and_filter(
                 conn,
                 unlocked,
                 &current,
-                req.confidence,
+                evidence.confidence,
                 effective_level,
-                req.margin,
-                conflicted_fields,
+                evidence.margin,
+                &evidence.conflicts,
                 band_degraded,
-                source_trust_for(source_name),
+                source_trust_for(evidence.source_name.as_deref()),
             );
             let (kept, field_skipped) = split_by_field_confidence(
                 by_policy,
@@ -1273,7 +1441,7 @@ fn gate_and_filter(
                 effective_level,
                 confidence_floor(),
                 &field_confidence,
-                conflicted_fields,
+                &evidence.conflicts,
             );
             skipped.extend(field_skipped);
             (kept, skipped)
@@ -1303,7 +1471,13 @@ fn gate_and_filter(
 
     // 被分级/精度拦下的字段**转入复核队列**（设计 §19.2）。
     if !policy_skipped.is_empty() {
-        queue_for_review(conn, track_id, &policy_skipped, req.confidence, source_name);
+        queue_for_review(
+            conn,
+            track_id,
+            &policy_skipped,
+            evidence.confidence,
+            evidence.source_name.as_deref(),
+        );
     }
 
     let skipped: Vec<mt_api::SkippedFieldDto> = locked_skipped
@@ -1416,25 +1590,25 @@ fn sample_suggestion(
 /// - 写盘闸门的「按档熔断」查表（#10 AC3 选项 A）。
 ///
 /// 口径不一致（例如一边记 `file`、一边查 `policy-L2`）会让按档降级永不生效。
-/// 取不到源名的路径（手动接受 / 导入 / 旧调用）传 `None`：不参与按档降级，
-/// 抽检仍按旧的字段来源口径记录。
+/// 取不到源名的路径（导入 / 批量文本动作 / 旧调用）传 `None`：不参与按档降级，
+/// 抽检仍按旧的字段来源口径记录。从提案派生的写入（`origin` 落在
+/// `EVIDENCE_ORIGINS`：自动写入、全部接受、交互式接受）若调用方没传源名，
+/// 会从提案 payload 的 `proposals[].source` 补全——交互式接受与「全部接受」
+/// 看同一份源名、同一档。
 ///
-/// 手动接受（`ConfirmSourceDto::User`）不过分级过滤，用户仍可显式采纳冲突值。
+/// 交互式接受（`ConfirmSourceDto::User` + `origin=review`/`scrape-batch`）与
+/// 自动写入过**同一套**门控（锁、生效级别、置信度、歧义、分差、冲突、按档降级）；
+/// `User` 只标记发起人（审计可见），不再绕过闸门。被拦下的字段留在复核队列，
+/// 用户确实要采用时走单曲页的手动字段编辑（Q14：动作形状是「改一个字段」）。
 ///
 /// **覆盖面（#642，2026-12-07 维护者裁决「选项 A：先补文档 + 加守卫」）**：
-/// 按档降级在生产里**只有一条路径**真的触发 —— 批量刮削自动接受
-/// （`routes/scrape.rs` 把提案的源名传进来）。其余写回路径都拿不到源名
-/// （手动接受 / 批量文本动作 / 名字写标签 / 导入 / `POST /api/patches`），
-/// 因此**一律不参与**按档降级。
-///
-/// ⚠️ 已知盲区（选项 A 明确「这一轮只文档化、不修」）：`POST /api/patches` 的
-/// `source` 由**客户端自报**（`ConfirmSourceDto` 能从请求体反序列化），它会走
-/// 自动来源的分级判定，却因为没有源名而不受按档降级约束。要修它是 #642 的
-/// 选项 B —— 那会改变对外 API 的写入准入语义，须由人拍板。
+/// 非提案路径（批量文本动作 / 名字写标签 / 导入 / 回退）不参与按档降级。
+/// `POST /api/patches` 自报 `Policy` 且不带提案来源 `origin` 时仍没有源名，
+/// 该已知盲区继续由 `band_degradation_does_not_cover_*` 守卫钉住。
 ///
 /// 改动覆盖面（给某条路径补上源名、或放宽降级判据）＝ 一次**行为变更**：
 /// 必须同时改 `docs/automation/gates.md` §2.1 与 `crates/mt-server/src/tests.rs`
-/// 里的两条 `band_degradation_does_not_cover_*` 用例，否则它们会假绿。
+/// 里的 `band_degradation_does_not_cover_*` 用例，否则它们会假绿。
 pub(crate) fn accept_proposal_with_conflicts(
     conn: &Connection,
     req: &PatchRequest,
@@ -1461,6 +1635,10 @@ pub(crate) fn accept_proposal_with_conflicts(
     if exists.is_none() {
         return Err(PatchError::TrackNotFound);
     }
+    let origin_owned = write_origin(req, origin);
+    let evidence = resolve_evidence(conn, req, origin, conflicted_fields, source_name);
+    let effective_level =
+        effective_automation_level_for(conn, &req.source, track_id, evidence.from_proposal);
     let (kept, skipped) =
         gate_and_filter(conn, req, track_id, conflicted_fields, source_name, origin)?;
     if kept.is_empty() {
@@ -1512,7 +1690,6 @@ pub(crate) fn accept_proposal_with_conflicts(
         .ok();
     // 来源：调用方显式给的（batch / scrape / revert…）压过请求自带的值。
     // 请求自带值来自界面按钮（#498 验收 3），缺省即「界面手工改字段」。
-    let origin_owned = write_origin(req, origin);
     let reason = origin_owned.as_deref().unwrap_or("api-patch");
 
     // —— 落库：**一个事务**（I6）——
@@ -1582,13 +1759,20 @@ pub(crate) fn accept_proposal_with_conflicts(
 
     // 决策审计：只写库的接受同样要能回答「当时凭什么这么写」。
     // 版本 id 已在上面的事务里拿到（不必再「取最后一条」——那会取错行）。
+    // 快照里的置信度/分差/冲突必须与闸门实际采用的那一份同源（提案行回落后的值），
+    // 否则交互式接受会在审计里写成「没有置信度」却真的写入了。
+    let resolved_req = PatchRequest {
+        confidence: evidence.confidence,
+        margin: evidence.margin,
+        ..req.clone()
+    };
     let decision = decision_json(
         conn,
-        req,
-        effective_automation_level(conn, &req.source, track_id),
+        &resolved_req,
+        effective_level,
         patch.changes.len(),
         origin_owned.as_deref(),
-        conflicted_fields,
+        &evidence.conflicts,
         &kept_fields,
         &skipped,
     );
@@ -1605,14 +1789,14 @@ pub(crate) fn accept_proposal_with_conflicts(
         let file_type = track_file_type(conn, track_id);
         // 数据源优先用调用方给的「产生这条建议的源」（与写盘闸门查的是同一个字符串）；
         // 旧调用没有这个信息时退回字段来源，再退回来源标签，保证每个样本都有可分的源维度。
-        let source = sample_source(conn, req, source_name);
+        let source = sample_source(conn, req, evidence.source_name.as_deref());
         let sampled = crate::automation::note_auto_write(
             conn,
             track_id,
             Some(version_id),
             "policy",
             &source,
-            req.confidence,
+            evidence.confidence,
             &file_type,
         )
         .unwrap_or(false);
@@ -1623,6 +1807,39 @@ pub(crate) fn accept_proposal_with_conflicts(
                  WHERE id=?1",
                 params![version_id],
             );
+        }
+    }
+
+    // #813：部分写入时把已生效字段从待确认提案里剔除，与「全部接受」同一口径：
+    // 被闸门拦下的字段留在复核队列，已经写进库的字段不再冒充待处理。
+    // 只在有字段因分级/置信度被留下时才收窄（纯字段锁跳过的部分写入与批量路径一致，
+    // 仍按「已接受」处理）。
+    if evidence.from_proposal && skipped.iter().any(|s| is_gate_code(&s.reason)) {
+        let written_fields: Vec<String> = req
+            .changes
+            .iter()
+            .map(|c| c.field.clone())
+            .filter(|f| !skipped.iter().any(|s| &s.field == f))
+            .collect();
+        if !written_fields.is_empty() {
+            let current: Option<String> = conn
+                .query_row(
+                    "SELECT payload FROM scrape_proposal WHERE track_id=?1",
+                    params![track_id],
+                    |r| r.get(0),
+                )
+                .ok();
+            let drop: Vec<&str> = written_fields.iter().map(String::as_str).collect();
+            if let Some(narrowed) = current
+                .as_deref()
+                .and_then(|p| crate::routes::scrape::narrow_payload_dropping_fields(p, &drop))
+            {
+                let _ = conn.execute(
+                    "UPDATE scrape_proposal SET payload=?2, updated_at=unixepoch()
+                     WHERE track_id=?1",
+                    params![track_id, narrowed],
+                );
+            }
         }
     }
 
