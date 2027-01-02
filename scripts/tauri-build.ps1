@@ -47,6 +47,13 @@ Write-Host "[2/3] tauri build (nsis + msi + signed updater artifacts)..."
 if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
 
 Write-Host "[3/3] artifacts:"
-Get-ChildItem (Join-Path $Root "target\release\bundle") -Recurse -File |
+# 若设置了 CARGO_TARGET_DIR（例如 F 盘短路径），Tauri 产物在 "$env:CARGO_TARGET_DIR\release\bundle"；
+# 否则才在仓库的 target\release\bundle 下。
+$bundleDir = if ($env:CARGO_TARGET_DIR) {
+  Join-Path $env:CARGO_TARGET_DIR "release\bundle"
+} else {
+  Join-Path $Root "target\release\bundle"
+}
+Get-ChildItem $bundleDir -Recurse -File |
   Select-Object @{n = "name"; e = { $_.Name } }, Length, LastWriteTime |
   Format-Table -AutoSize
