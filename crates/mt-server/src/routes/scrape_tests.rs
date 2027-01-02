@@ -5686,6 +5686,82 @@ fn batch_parallel_does_not_break_mb_one_request_per_second() {
     }
 }
 
+/// 迭代 14 / P2-10：后台刮削多个分片**并发**处理同一张专辑的曲目时，
+/// 专辑级 MB 查询（`albumsource`，同一 URL）必须合并成 1 次 HTTP。
+///
+/// 修复前：每个分片都在限流等待前查缓存、全部 miss，然后各自排 1 rps 的队、
+/// 各发一次 HTTP（4 个分片 = 4 次请求，后 3 次纯浪费），耗时随并发数线性拉长。
+/// 修复后：进程级 single-flight 让一个 leader 过限流器，其余等待复用结果，
+/// 且提案与串行一致（年份 2003 仍由专辑级查询补出）。
+///
+/// 夹具全离线：文本兜底、QQ、网易云都显式关闭，AcoustID 未配置 key（不出网），
+/// Discogs 未配置 token（不出网）→ 唯一会出网的就是专辑级 MB 查询。
+/// 每线程独立内存库（各自 preference 缓存 miss），共享的是进程级 MB 缓存 /
+/// 限流器 / 合并表——正是生产多分片的形态。
+#[test]
+fn concurrent_same_album_tracks_share_one_mb_album_request() {
+    let stub = MbStub::start();
+    let shared = MbStub::start();
+    let _env = MbBaseEnvGuard::install(&shared.base);
+    // 代理 override 是进程级全局量：持锁避免别的用例整体替换它。
+    let _proxy = crate::tests::ProxyOverridesGuard::acquire();
+    clear_mb_cooldown();
+
+    let n = 4;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
+    let handles: Vec<_> = (0..n)
+        .map(|i| {
+            let base = stub.base.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                // 覆盖是线程局部的（#422）：每个分片线程各自装同一个计数桩地址。
+                let _own = mt_sources::musicbrainz::BaseOverrideGuard::install(&base);
+                let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+                for key in ["scrape.text_fallback", "qq.fallback", "netease.fallback"] {
+                    config::save(&conn, key, Some("0")).unwrap();
+                }
+                conn.execute(
+                    "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+                    [],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (1, 1, ?1, ?1)",
+                    params![format!("t{i}.mp3")],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO tag (track_id, album, artist, year, title, track_no)
+                     VALUES (1, '晨雾岭', '陆云舟', NULL, ?1, 1)",
+                    params![format!("曲{i}")],
+                )
+                .unwrap();
+                barrier.wait();
+                let out = propose_one_typed(&conn, 1, 0.85, false).expect("刮削不得硬失败");
+                serde_json::to_value(&out.proposals).expect("提案应可序列化")
+            })
+        })
+        .collect();
+    let all: Vec<serde_json::Value> = handles
+        .into_iter()
+        .map(|h| h.join().expect("并发分片线程不得 panic"))
+        .collect();
+    assert_eq!(
+        stub.hits(),
+        1,
+        "同一张专辑的 4 个并发分片只应发 1 次 MB 专辑查询（否则白烧 3 个 1 rps 配额）"
+    );
+    for props in &all {
+        let arr = props.as_array().expect("提案必须是数组");
+        assert!(
+            arr.iter()
+                .any(|p| p["field"] == "year" && p["to"] == "2003"),
+            "专辑级 MB 结果仍要合并出年份提案（与串行一致）：{props}"
+        );
+        assert_eq!(props, &all[0], "并发合并不得改变任何一首的提案");
+    }
+}
+
 // ---- #13 选项 1：运行时影子专辑级对齐（只记分歧，不改提案） ----
 
 /// 影子比对的确定性库：3 首同专辑（轨号 1–3）+ 1 首平铺（无专辑名）。

@@ -161,7 +161,16 @@ fn maybe_fallback_with_busy(
         Vec<mt_sources::Candidate>,
     )> = None;
     let mut last_error: Option<String> = None;
+    let mut attempted: Vec<mt_sources::musicbrainz::ReleaseQuery> = Vec::new();
     for v in &variants {
+        // 同一曲目的多个文本变体常拼出**同一条** MB release 查询（标题+歌手 /
+        // 歌手+标题 / 标题+专辑 对 MB 都是 release+artist）。结果非空时靠 1h TTL
+        // 缓存挡住重复 HTTP；404/空响应不缓存，不去重就会每个变体各烧一次 1 rps 配额。
+        // 相同查询的结果必然相同，跳过不会改变结果（首个非空命中仍按原顺序取）。
+        if attempted.contains(&v.release) {
+            continue;
+        }
+        attempted.push(v.release.clone());
         match search(&v.release) {
             Ok(hits) if !hits.is_empty() => {
                 picked = Some((v.release.clone(), hits));
@@ -368,6 +377,45 @@ mod tests {
             "release 名不作为专辑建议"
         );
         assert!(hit.reason.contains("文本搜索兜底"));
+    }
+
+    /// 同一曲目的多个文本变体常拼出**同一条** MB release 查询：
+    /// 「标题+歌手」「歌手+标题」「标题+专辑」对 MB 都是 `release:<标题> AND artist:<歌手>`。
+    /// 结果非空时靠 1h TTL 缓存挡住重复 HTTP；404/空响应不缓存，
+    /// 不去重就会每个变体各烧一次 1 rps 配额。同一曲目内相同查询只应尝试一次，
+    /// 结果与逐个尝试一致（仍然是 NoHit）。
+    #[test]
+    fn identical_mb_release_queries_within_one_recall_are_attempted_once() {
+        let conf = rusqlite::Connection::open_in_memory().unwrap();
+        conf.execute_batch(
+            "CREATE TABLE tag(track_id INTEGER, title TEXT, artist TEXT, album TEXT, year INTEGER);
+             INSERT INTO tag VALUES(1, '晚风', '陆云舟', '晨雾岭', NULL);",
+        )
+        .unwrap();
+        let mut calls: Vec<mt_sources::musicbrainz::ReleaseQuery> = Vec::new();
+        let out = maybe_fallback_with(&conf, 1, |q| {
+            calls.push(q.clone());
+            Ok(vec![])
+        });
+        assert!(
+            matches!(out, Fallback::NoHit),
+            "空结果仍是 NoHit，实际 {out:?}"
+        );
+        let variants =
+            crate::query_variants::build(Some("晚风"), Some("陆云舟"), Some("晨雾岭"), "");
+        assert_eq!(variants.len(), 3, "三个变体拼出同一条 release 查询（前提）");
+        assert!(
+            variants.iter().all(|v| v.release == variants[0].release),
+            "前提：三个变体的 release 查询完全相同"
+        );
+        assert_eq!(
+            calls.len(),
+            1,
+            "同一曲目内相同的 MB release 查询只发一次，实际 {:?}",
+            calls
+        );
+        assert_eq!(calls[0].title, "晚风");
+        assert_eq!(calls[0].artist.as_deref(), Some("陆云舟"));
     }
 
     #[test]

@@ -456,3 +456,62 @@ ctx.tick() -> JobFlow       // 生命周期：问一次
 原页面混着演示数据（`FILES: any[] = []`）、列表选中还会错位。现在全部走真实接口：
 kind/status 中文名、不确定进度、payload 摘要、错误原文、状态化的操作按钮；
 有任务在跑时每 2 秒自动刷新。
+
+## 11. 迭代 14：先测量再优化——MB 请求账本与并发/变体去重（2027-01-02）
+
+对应 `docs/known-gaps-scrape.md` P2-10「吞吐被 MB 的 1 rps 卡死」。结论先说：
+**MB 1 rps 是第三方条款上限，代码只能减少请求数，不能突破速率**；本轮把主链里
+「同一 URL 的并发重复请求」和「同一曲目文本变体的重复查询」两处纯浪费去掉了，
+结果/建议/权重与门禁均不变。
+
+### 11.1 单曲刮削主链的请求账本（`propose_one_typed`）
+
+| 阶段 | 请求 | 限流/缓存 | 说明 |
+|---|---|---|---|
+| AcoustID 指纹查询 | 1 次 POST / 首（有 chromaprint 指纹时） | 3 rps 令牌桶 + 日配额；命中缓存 30 天、未命中 7 天、错误不缓存 | 响应已带 recording/专辑/年份，**不**再查 MB recording |
+| 高置信度命中分支 | 无 MB 文本查询 | — | `outcome_from_hits` 直接出建议，再合并专辑级字段 |
+| MB 文本召回（`textsource`） | AcoustID 未命中/低分/不可用时 ≤1 个唯一 release 查询/首 | 进程级 1 rps；响应体进 mt-sources 1h URL TTL 缓存；404/空响应不缓存 | 变体去重后每首最多 1 条相同查询（见 §11.3） |
+| QQ / 网易云（`qqsource`） | 默认关闭；开启时每首各 1 次 | 各自 1.2s 进程级节拍 + 900s 冷却 | 与 MB 速率预算互不相干 |
+| Discogs（`discogssource`） | 默认关闭（无 token） | 7 天缓存 | — |
+| 本地 sidecar（`nfosource`） | 无网络 | — | 只读本地 .nfo / .mt.json |
+| 专辑级 MB 查询（`albumsource::lookup`，经 `album_level_proposals` → `load_album_sources`） | 每个归一化 `(album, artist)` 1 次 | preference 缓存 30 天（**只缓存有把握的候选**：平票/不确定/404/错误不落库）+ mt-sources 1h URL TTL 缓存 + single-flight | 曲目级建议优先，只补空缺/不同的 album/artist/year |
+
+批量路径 `batch_propose_parallel` 的专辑级查询先经 `album_sources_by_group` 按
+`(album, artist)` 分组，整组只查一次（迭代 10 已有）。AcoustID 3 rps 相对 MB 1 rps
+有 6 倍余量，**真正的瓶颈是 MB 请求数**。
+
+### 11.2 模型（真实库，7 万首）
+
+- 真实库 70,772 首：AcoustID 覆盖 54% → 约 3.25 万首未命中需文本召回；有专辑标签 20% → 约 1.4 万首，按每张 ~10 首归并后约 2 千个唯一 `(album, artist)`。
+- MB 请求 ≈ 32.5k（文本）+ ~2k（唯一专辑）≈ **3.45 万次 ≈ 9.6 小时**（1 rps 地板）。
+- 旧实测 ~20h 高于该地板的部分来自：多分片并发查同一 URL 各发一次、文本变体在非缓存响应下重复查询、失败/无结果重跑。
+
+### 11.3 优化与实测
+
+| 优化 | 位置 | 修复前 | 修复后 | 验证测试 |
+|---|---|---|---|---|
+| 同 URL 并发查询合并（single-flight） | `crates/mt-sources/src/musicbrainz.rs`（进程级 `InFlight`，与限流器/TTL 缓存同属 `shared()`） | 8 并发同 URL → **8 次 HTTP**；全链路 4 分片同专辑 → **4 次 / 3.08s** | **1 次 HTTP**；全链路 **1 次 / 0.08s**，提案一致 | `concurrent_identical_release_queries_are_merged_into_one_http_request`、`concurrent_distinct_release_queries_are_not_merged`、`concurrent_404_responses_are_shared_but_not_cached`、`failed_leader_is_not_shared_as_a_result`、`concurrent_same_album_tracks_share_one_mb_album_request` |
+| 同曲目变体 release 查询去重 | `crates/mt-server/src/textsource.rs`（`maybe_fallback_with_busy` 按 `ReleaseQuery` 去重） | 3 个变体（标题+歌手 / 歌手+标题 / 标题+专辑）→ **3 次查询**（404/空响应不缓存时） | **1 次** | `identical_mb_release_queries_within_one_recall_are_attempted_once` |
+
+single-flight 语义（与独立调用逐条对齐）：
+
+- **不占限流槽**：跟随者在条件变量上等 leader，不经过 `RateLimiter::wait()`；
+- **成功共享**：leader 拿到非空响应体并写入 TTL 缓存后，跟随者复用（含「缓存 miss 与成为 leader 之间上一个 leader 刚写完缓存」的二次检查）；
+- **404/空响应**：同一刻的等待者共享「无结果」，但**仍不写缓存**（既有语义与测试不变）；
+- **失败不共享**：leader 失败时等待者各自成为新 leader 重试，得到与独立调用一致的错误形态（4xx 立即失败、5xx 退避重试、全局冷却照旧）；
+- **panic 安全**：leader 收尾守卫在 unwind 时也会出表并唤醒等待者；
+- **速率不变**：不同 URL 仍串行过同一个 1 rps 限流器，`batch_parallel_does_not_break_mb_one_request_per_second` 的 ≥950ms 间隔断言保持通过。
+
+### 11.4 取舍（明确没做）
+
+- **不提高 MB 速率**：1 req/s 是按 IP 计的服务条款，突破即违规。
+- **不给不确定/平票结果加长缓存**：`albumsource` 既有测试要求承平票/不确定不落库（防把错配固化 30 天）；这类结果由 1h URL TTL 缓存 + 本次 single-flight 兜住并发风暴。
+- **不做文本召回各源并行**：默认 QQ/网易云关闭；开启时它们各自 1.2s 节拍远慢于 MB，总吞吐由各自配额决定，并行只降单曲延迟、不改吞吐，还会打乱来源顺序。
+- **不跳过文本召回**：会改变结果覆盖（AcoustID 未命中的曲目靠它兜底）。
+- **已核实无需再改**：主链已经接 `albumsource` 30 天缓存；批量和并行路径已按专辑分组；AcoustID 未命中已有 7 天缓存；MB 200 空结果已进 1h TTL 缓存。
+
+### 11.5 仍然存在的瓶颈
+
+- MB 1 rps 是外部上限：3.45 万次请求 ≈ 9.6 小时的地板无法靠代码再降；要更快只能减少查询类型或提升数据侧覆盖（见 `docs/known-gaps-scrape.md`「已知的数据侧天花板」）。
+- 逐曲唯一文本查询没有可合并空间。
+- 若后续要再压：可对「同一首曲目跨专辑 / 多次重跑」做持久化查询缓存（当前 1h 内存 TTL + 30 天 preference 只覆盖专辑级成功结果）。
