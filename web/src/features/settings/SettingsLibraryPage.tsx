@@ -5,7 +5,7 @@ import { RootsDialog } from "../../components/RootsDialog";
 import { confirmDialog } from "../../components/Dialog";
 import { t, useLang } from "../../i18n";
 import { useLibrary } from "../../state/library";
-import { ApiError, countsApi, librariesApi, scanApi } from "../../api/client";
+import { apiErrorNotice, countsApi, librariesApi, scanApi } from "../../api/client";
 import { RootRow } from "./RootRow";
 import { AUTOMATION_LEVELS, levelConfirm, type AutomationLevel } from "./levelGuard";
 import { inTauri, pickDirectory } from "../../lib/tauri";
@@ -67,7 +67,7 @@ export function SettingsLibraryPage() {
       setNotice(t("已把 {n} 首重新排队，后台会按批重读", { n: r.cleared }));
       void qc.invalidateQueries({ queryKey: ["counts", lib.id] });
     } catch (e) {
-      setNotice(e instanceof ApiError ? e.message : "复检失败：后端不可达");
+      setNotice(apiErrorNotice(e, "复检失败"));
     } finally {
       setBusy(false);
     }
@@ -81,7 +81,7 @@ export function SettingsLibraryPage() {
       setNotice("扫描已开始，进度见任务中心");
       refresh();
     } catch (e) {
-      setNotice(e instanceof ApiError ? `扫描失败：HTTP ${e.status}` : "扫描失败：后端不可达");
+      setNotice(apiErrorNotice(e, "扫描失败"));
     } finally {
       setBusy(false);
     }
@@ -109,7 +109,7 @@ export function SettingsLibraryPage() {
       }
       refresh();
     } catch (e) {
-      setNotice(e instanceof ApiError ? `改路径失败：HTTP ${e.status}` : "改路径失败：后端不可达");
+      setNotice(apiErrorNotice(e, "改路径失败"));
     }
   };
 
@@ -125,7 +125,7 @@ export function SettingsLibraryPage() {
       setNotice(`已移除 ${from}`);
       refresh();
     } catch (e) {
-      setNotice(e instanceof ApiError ? `移除失败：HTTP ${e.status}（唯一的根不能移除）` : "移除失败：后端不可达");
+      setNotice(apiErrorNotice(e, "移除失败"));
     }
   };
 
@@ -141,7 +141,7 @@ export function SettingsLibraryPage() {
       setNotice(`已删除库「${lib.name}」`);
       refresh();
     } catch (e) {
-      setNotice(e instanceof ApiError ? `删除失败：HTTP ${e.status}（库内还有曲目时不允许）` : "删除失败：后端不可达");
+      setNotice(apiErrorNotice(e, "删除失败"));
     }
   };
 
@@ -161,7 +161,7 @@ export function SettingsLibraryPage() {
       setSelected(r.id);
       refresh();
     } catch (e) {
-      setNotice(e instanceof ApiError ? `新建失败：HTTP ${e.status}` : "新建失败：后端不可达");
+      setNotice(apiErrorNotice(e, "新建失败"));
     }
   };
 
@@ -182,7 +182,7 @@ export function SettingsLibraryPage() {
       );
       refresh();
     } catch (e) {
-      setNotice(e instanceof ApiError ? `保存失败：HTTP ${e.status}` : "保存失败：后端不可达");
+      setNotice(apiErrorNotice(e, "保存失败"));
     }
   };
 
@@ -205,7 +205,7 @@ export function SettingsLibraryPage() {
       );
       refresh();
     } catch (e) {
-      setNotice(e instanceof ApiError ? `保存失败：HTTP ${e.status}` : "保存失败：后端不可达");
+      setNotice(apiErrorNotice(e, "保存失败"));
     }
   };
 

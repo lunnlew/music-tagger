@@ -4124,6 +4124,274 @@ async fn root_management_is_allowed_in_read_only_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 改根路径（换盘符 / 搬迁到旧根的子/父目录 / 只是大小写或斜杠差异 /
+/// 原样刷新）不应被「拿 old 根和自己比」挡住。
+#[tokio::test]
+async fn update_root_allows_self_rename_and_relocation() {
+    let (dir, st) = readonly_state("mt-root-update-self");
+    let app = crate::routes::build(st.clone());
+    let cases = [
+        (r"X:\music", r"Y:\music", "换盘符"),
+        (r"X:\music", r"X:\music\lossy", "迁到旧根的子目录"),
+        (r"X:\music\lossy", r"X:\music", "迁到旧根的父目录"),
+        (r"X:\music", "x:/Music/", "大小写 / 斜杠 / 尾部斜杠差异"),
+        (r"X:\music", r"X:\music", "路径没变只想刷新"),
+        (r"X:\music", r"Y:\music\lossy", "换盘符并搬到子目录"),
+    ];
+    for (old, new, why) in cases {
+        {
+            let conn = st.db.lock().unwrap();
+            conn.execute("DELETE FROM library_root WHERE library_id = 1", [])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (1, '测试库', ?1)
+                 ON CONFLICT(id) DO UPDATE SET base_dir = excluded.base_dir",
+                rusqlite::params![old],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO library_root (library_id, path, is_active) VALUES (1, ?1, 1)",
+                rusqlite::params![old],
+            )
+            .unwrap();
+        }
+        let body = serde_json::json!({ "from": old, "path": new }).to_string();
+        let res = post_json(app.clone(), "/api/libraries/1/roots/update", &body).await;
+        assert_eq!(res.status(), StatusCode::OK, "{why}: {old} -> {new}");
+        let expected = std::path::PathBuf::from(new).to_string_lossy().to_string();
+        let v: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+        assert_eq!(v["ok"].as_bool(), Some(true), "{why}: 响应应带 ok");
+        assert_eq!(
+            v["path"].as_str(),
+            Some(expected.as_str()),
+            "{why}: 响应应回显新路径"
+        );
+        let conn = st.db.lock().unwrap();
+        let saved: String = conn
+            .query_row(
+                "SELECT path FROM library_root WHERE library_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved, expected, "{why}: 必须真的落库为新路径");
+        let base: String = conn
+            .query_row("SELECT base_dir FROM library WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(base, expected, "{why}: base_dir 曾指向旧路径，应跟着同步");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 与**其它**根（同库或其它库）嵌套 / 重复仍拒绝，且原因与建议写清楚。
+#[tokio::test]
+async fn update_root_rejects_conflict_with_other_roots_and_explains_why() {
+    let (dir, st) = readonly_state("mt-root-update-others");
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, '测试库', ?1)",
+            rusqlite::params![r"X:\music"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (2, '另一库', ?1)",
+            rusqlite::params![r"X:\shared"],
+        )
+        .unwrap();
+        for (lib, path) in [(1, r"X:\music"), (1, r"X:\video"), (2, r"X:\shared")] {
+            conn.execute(
+                "INSERT INTO library_root (library_id, path, is_active) VALUES (?1, ?2, 1)",
+                rusqlite::params![lib, path],
+            )
+            .unwrap();
+        }
+    }
+    let app = crate::routes::build(st.clone());
+    let cases: [(&str, &str, &str, &[&str]); 5] = [
+        (
+            r"X:\music",
+            r"X:\video\sub",
+            "嵌套在其它根之下",
+            &["嵌套", r"X:\video", "测试库", "请"],
+        ),
+        (
+            r"X:\music",
+            r"X:\video",
+            "与其它根重复",
+            &["已经注册", r"X:\video", "测试库", "请"],
+        ),
+        (
+            r"X:\music",
+            r"X:\shared\sub",
+            "嵌套在其它库的根之下",
+            &["嵌套", r"X:\shared", "另一库", "请"],
+        ),
+        (
+            r"X:\music",
+            r"X:\shared",
+            "与其它库的根重复",
+            &["已经注册", r"X:\shared", "另一库", "请"],
+        ),
+        (
+            r"X:\music",
+            r"X:\",
+            "包含了其它根",
+            &["包含", "嵌套", r"X:\video", "请"],
+        ),
+    ];
+    for (old, new, why, needles) in cases {
+        let body = serde_json::json!({ "from": old, "path": new }).to_string();
+        let res = post_json(app.clone(), "/api/libraries/1/roots/update", &body).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{why}");
+        let v: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+        assert_eq!(v["code"], 2, "{why}: 业务冲突码");
+        let msg = v["message"].as_str().unwrap_or("");
+        for needle in needles {
+            assert!(
+                msg.contains(needle),
+                "{why}: message 应包含 {needle:?}，实际：{msg}"
+            );
+        }
+        let conn = st.db.lock().unwrap();
+        let still: String = conn
+            .query_row(
+                "SELECT path FROM library_root WHERE library_id = 1 AND path = ?1",
+                rusqlite::params![old],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(still, old, "{why}: 被拒后旧路径不得改动");
+    }
+
+    // 与其它根不冲突的搬迁仍允许：先迁到自己的子目录（不碰 video/shared），
+    // 再平级换到 X:\audio；两者都不应与其它根判成嵌套/重复。
+    let ok = post_json(
+        app.clone(),
+        "/api/libraries/1/roots/update",
+        &serde_json::json!({ "from": r"X:\music", "path": r"X:\music\lossy" }).to_string(),
+    )
+    .await;
+    assert_eq!(
+        ok.status(),
+        StatusCode::OK,
+        "同库多根下，迁到旧根自己的子目录且与其它根不嵌套应允许"
+    );
+    let ok = post_json(
+        app.clone(),
+        "/api/libraries/1/roots/update",
+        &serde_json::json!({ "from": r"X:\music\lossy", "path": r"X:\audio" }).to_string(),
+    )
+    .await;
+    assert_eq!(
+        ok.status(),
+        StatusCode::OK,
+        "与其它根不冲突的平级搬迁应允许"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 400（空路径）与 404（根不存在）也带清晰 message。
+#[tokio::test]
+async fn update_root_bad_input_and_missing_root_have_clear_messages() {
+    let (dir, st) = readonly_state("mt-root-update-bad");
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, '测试库', ?1)",
+            rusqlite::params![r"X:\music"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (library_id, path, is_active) VALUES (1, ?1, 1)",
+            rusqlite::params![r"X:\music"],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st.clone());
+    let res = post_json(
+        app.clone(),
+        "/api/libraries/1/roots/update",
+        &serde_json::json!({ "from": r"X:\music", "path": "  " }).to_string(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let v: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let msg = v["message"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("不能为空") && msg.contains("请"),
+        "400 message 要说明原因和建议：{msg}"
+    );
+
+    let res = post_json(
+        app.clone(),
+        "/api/libraries/1/roots/update",
+        &serde_json::json!({ "from": r"X:\nope", "path": r"Y:\music" }).to_string(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let v: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let msg = v["message"].as_str().unwrap_or("");
+    assert!(!msg.trim().is_empty(), "404 也要带 message");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 添加根也按「所有已注册根（含其它库）」校验，冲突文案点名归属库。
+#[tokio::test]
+async fn add_root_rejects_conflict_with_other_library_and_names_owner() {
+    let (dir, st) = readonly_state("mt-root-add-other-lib");
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, '测试库', ?1)",
+            rusqlite::params![r"X:\music"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (2, '另一库', ?1)",
+            rusqlite::params![r"X:\shared"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (library_id, path, is_active) VALUES (1, ?1, 1)",
+            rusqlite::params![r"X:\music"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (library_id, path, is_active) VALUES (2, ?1, 1)",
+            rusqlite::params![r"X:\shared"],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st.clone());
+    for (path, need_owner, need_rule) in [
+        (r"X:\shared\sub", true, "嵌套"),
+        (r"X:\shared", true, "已经注册"),
+        (r"X:\music\live", false, "嵌套"),
+    ] {
+        let body = serde_json::json!({ "path": path }).to_string();
+        let res = post_json(app.clone(), "/api/libraries/1/roots", &body).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{path}");
+        let v: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+        let msg = v["message"].as_str().unwrap_or("");
+        assert!(msg.contains(need_rule), "{path}: {msg}");
+        assert!(msg.contains("请"), "{path}: 应给出建议：{msg}");
+        if need_owner {
+            assert!(msg.contains("另一库"), "{path}: 应点名归属库：{msg}");
+        }
+    }
+    let ok = post_json(
+        app.clone(),
+        "/api/libraries/1/roots",
+        &serde_json::json!({ "path": r"X:\new" }).to_string(),
+    )
+    .await;
+    assert_eq!(ok.status(), StatusCode::NO_CONTENT, "不冲突的根应允许添加");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #574：导入只写数据库（ADR-0001），只读挂载下放行。
 #[tokio::test]
 async fn import_apply_is_allowed_in_read_only_mode() {
