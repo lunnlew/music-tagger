@@ -1,6 +1,7 @@
 //! MusicBrainz 内置源：强制 1 rps、TTL 缓存、User-Agent（§22.8 / §23.4）。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -65,25 +66,105 @@ pub struct MusicBrainz {
     /// 缓存同理失效：同一张专辑的几十首歌各查一次 MB，纯浪费配额。
     rate: std::sync::Arc<RateLimiter>,
     cache: std::sync::Arc<TtlCache>,
+    /// 同 URL 并发查询合并表（single-flight），与限流器/缓存一样进程级共享。
+    inflight: std::sync::Arc<InFlight>,
     base: String,
     ua: String,
 }
 
-/// 进程级共享的限流器与响应缓存。
+/// 同一 URL 的并发 release 查询合并（single-flight）。
+///
+/// 缓存检查发生在限流等待之前：N 个刮削分片同时查同一 URL（同一张专辑、同一首
+/// 曲目的相同文本查询）时全部 miss，随后各自排 1 rps 的队、各发一次 HTTP。
+/// 这里让第一个调用者（leader）过限流器、发请求、写缓存；其余调用者等 leader 的
+/// 结果，**不占限流槽**。成功响应体与「无结果（404/空响应）」共享给等待者，结果与
+/// 独立调用完全一致；leader 失败时不共享错误（错误类型不可 Clone），等待者各自
+/// 重试，语义与各自独立请求相同。
+#[derive(Default)]
+struct InFlight {
+    map: std::sync::Mutex<HashMap<String, Arc<Flight>>>,
+}
+
+#[derive(Clone)]
+enum FlightOutcome {
+    /// leader 拿到非空响应体（此时已写入 `TtlCache`）。
+    Body(String),
+    /// leader 确定「无结果」（404 / 空响应体）：不写缓存，但同一刻的等待者共享。
+    Empty,
+    /// leader 失败：等待者各自成为新 leader 重试。
+    Failed,
+}
+
+struct Flight {
+    /// `None` = 仍在请求中；`Some` = 结果已就绪。
+    state: std::sync::Mutex<Option<FlightOutcome>>,
+    cv: std::sync::Condvar,
+}
+
+impl Flight {
+    fn finish(&self, outcome: FlightOutcome) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *state = Some(outcome);
+        self.cv.notify_all();
+    }
+}
+
+impl InFlight {
+    /// 只移除本 flight 自己的登记（正常路径下 waiter 醒来前已出表）。
+    fn remove(&self, url: &str, flight: &Arc<Flight>) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cur) = map.get(url)
+            && Arc::ptr_eq(cur, flight)
+        {
+            map.remove(url);
+        }
+    }
+}
+
+/// leader 收尾守卫：正常路径调 `complete`；panic unwind 时也要出表并唤醒等待者，
+/// 否则跟随者会永远等在条件变量上。
+struct LeaderGuard<'a> {
+    inflight: &'a InFlight,
+    url: &'a str,
+    flight: Arc<Flight>,
+    done: bool,
+}
+
+impl LeaderGuard<'_> {
+    fn complete(&mut self, outcome: FlightOutcome) {
+        // 先出表再唤醒：等待者看到 Failed 重走循环时能干净地成为新 leader。
+        self.inflight.remove(self.url, &self.flight);
+        self.flight.finish(outcome);
+        self.done = true;
+    }
+}
+
+impl Drop for LeaderGuard<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            self.inflight.remove(self.url, &self.flight);
+            self.flight.finish(FlightOutcome::Failed);
+        }
+    }
+}
+
+struct Shared {
+    rate: Arc<RateLimiter>,
+    cache: Arc<TtlCache>,
+    inflight: Arc<InFlight>,
+}
+
+/// 进程级共享的限流器、响应缓存与并发合并表。
 ///
 /// MB 的 1 req/s 是**按 IP** 算的，所以整个进程（所有分片、所有线程）必须共用
-/// 一个限流器才有效。
-fn shared() -> (std::sync::Arc<RateLimiter>, std::sync::Arc<TtlCache>) {
-    static SHARED: std::sync::OnceLock<(std::sync::Arc<RateLimiter>, std::sync::Arc<TtlCache>)> =
-        std::sync::OnceLock::new();
-    SHARED
-        .get_or_init(|| {
-            (
-                std::sync::Arc::new(RateLimiter::new(1.0)), // MB 强制 1 req/s
-                std::sync::Arc::new(TtlCache::new(Duration::from_hours(1))),
-            )
-        })
-        .clone()
+/// 一个限流器才有效；响应缓存与 single-flight 合并表同理，必须跨实例共享。
+fn shared() -> &'static Shared {
+    static SHARED: std::sync::OnceLock<Shared> = std::sync::OnceLock::new();
+    SHARED.get_or_init(|| Shared {
+        rate: Arc::new(RateLimiter::new(1.0)), // MB 强制 1 req/s
+        cache: Arc::new(TtlCache::new(Duration::from_hours(1))),
+        inflight: Arc::new(InFlight::default()),
+    })
 }
 
 /// 进程级共享的 MB 限流器（`musicbrainz` 源，1 req/s）。
@@ -91,8 +172,8 @@ fn shared() -> (std::sync::Arc<RateLimiter>, std::sync::Arc<TtlCache>) {
 /// 供 `mt-server` 的 recording 详情查询复用：release 搜索（本 crate）与
 /// recording 详情（mt-server）必须共用**同一个**速率预算，否则两套互不相识
 /// 的限流叠加后实际速率仍可能超过 MB 按 IP 计的上限（#36）。
-pub fn shared_rate() -> std::sync::Arc<RateLimiter> {
-    shared().0
+pub fn shared_rate() -> Arc<RateLimiter> {
+    shared().rate.clone()
 }
 
 /// 规范化 base URL：去空白、去尾部斜杠；空的/纯空白回落官方地址。
@@ -196,11 +277,19 @@ impl MusicBrainz {
     /// 必须用本构造器，否则 recording 与 release 两套预算会各自放行 1 req/s，
     /// 合计仍超过 MB 按 IP 的 1 req/s 上限。
     pub fn with_client_shared(client: Box<dyn HttpGet>, base: String, ua: String) -> Self {
-        let (rate, cache) = shared();
-        Self::with_client_and_rate(client, base, ua, rate, cache)
+        let s = shared();
+        Self {
+            client,
+            rate: s.rate.clone(),
+            cache: s.cache.clone(),
+            inflight: s.inflight.clone(),
+            base,
+            ua,
+        }
     }
 
-    /// 指定共享限流器与缓存（生产路径）。
+    /// 指定共享限流器与缓存（生产路径）；并发合并表是本实例独立的
+    /// （测试隔离用，`with_client_shared` 才共享进程级合并表）。
     pub fn with_client_and_rate(
         client: Box<dyn HttpGet>,
         base: String,
@@ -212,6 +301,7 @@ impl MusicBrainz {
             client,
             rate,
             cache,
+            inflight: Arc::new(InFlight::default()),
             base,
             ua,
         }
@@ -235,58 +325,10 @@ impl MusicBrainz {
 
         let body = match self.cache.get(&url) {
             Some(b) => b,
-            None => {
-                // 503/429/传输错误是瞬时的：退避重试，且每次尝试都过限速器（不超速）。
-                //
-                // 服务端给了 `Retry-After` 就按它等（封顶 60 秒），否则退回指数退避。
-                // `retry_after` 记录**本次尝试**响应头里的提示；每次尝试开始时清空，
-                // 避免上一次尝试的陈旧值被下一次误用。
-                let retry_after: std::cell::Cell<Option<u64>> = std::cell::Cell::new(None);
-                let mut op = || {
-                    // 每次尝试开始时清空上一次的陈旧提示。
-                    retry_after.set(None);
-                    self.rate.wait();
-                    let reply = match self
-                        .client
-                        .get_status(&url, &[("User-Agent", self.ua.as_str())])
-                    {
-                        Ok(r) => r,
-                        // 客户端**直接以错误形式**报 404（只有未覆写 `get_status` 的
-                        // 测试替身会走这里；生产走下方 `404 =>` 分支）——
-                        // 两者语义相同：无结果、不缓存、也都不解除「繁忙」冷却。
-                        Err(HttpError::NotFound) => return Err(HttpError::NotFound),
-                        Err(e) => return Err(e),
-                    };
-                    retry_after.set(reply.retry_after_secs);
-                    match reply.status {
-                        200..=299 => Ok(reply.body),
-                        // 404 = 无结果：与旧 `get_or_empty` 等价（空串 → 不缓存、返回空列表）。
-                        404 => Err(HttpError::NotFound),
-                        // 其它非 2xx：按仓库既有的状态码形态交给重试层
-                        // （408/429/5xx 可重试，4xx 立即失败）——与 mt-server 的
-                        // recording 路径（crates/mt-server/src/musicbrainz.rs）一致。
-                        code => Err(HttpError::Status(code)),
-                    }
-                };
-                let b = crate::retry::run_with_retry_after(
-                    crate::retry::RetryPolicy::default(),
-                    &mut sleep,
-                    &mut op,
-                    |_| retry_after.get(),
-                );
-                let b = match b {
-                    Ok(b) => b,
-                    // 404（无结果）不是错误：与旧 `get_or_empty` 语义一致，返回空列表。
-                    Err(HttpError::NotFound) => return Ok(Vec::new()),
-                    Err(e) => return Err(SourceError::from(e)),
-                };
-                // 404（无结果）不缓存空串，直接返回空
-                if b.is_empty() {
-                    return Ok(Vec::new());
-                }
-                self.cache.put(&url, b.clone());
-                b
-            }
+            None => match self.fetch_coalesced(&url, &mut sleep)? {
+                Some(b) => b,
+                None => return Ok(Vec::new()),
+            },
         };
 
         let resp: MbResponse = serde_json::from_str(&body).map_err(SourceError::Json)?;
@@ -308,6 +350,126 @@ impl MusicBrainz {
                 extra: HashMap::new(),
             })
             .collect())
+    }
+
+    /// 同一 URL 的并发查询合并：leader 走 `fetch_direct`，跟随者等结果、不占限流槽。
+    fn fetch_coalesced(
+        &self,
+        url: &str,
+        sleep: &mut impl FnMut(Duration),
+    ) -> Result<Option<String>, SourceError> {
+        loop {
+            let (flight, is_leader) = {
+                let mut map = self.inflight.map.lock().unwrap_or_else(|e| e.into_inner());
+                match map.get(url) {
+                    Some(f) => (f.clone(), false),
+                    None => {
+                        let f = Arc::new(Flight {
+                            state: std::sync::Mutex::new(None),
+                            cv: std::sync::Condvar::new(),
+                        });
+                        map.insert(url.to_string(), f.clone());
+                        (f, true)
+                    }
+                }
+            };
+            if !is_leader {
+                let outcome = {
+                    let mut state = flight.state.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        if let Some(o) = state.as_ref() {
+                            break o.clone();
+                        }
+                        state = flight.cv.wait(state).unwrap_or_else(|e| e.into_inner());
+                    }
+                };
+                match outcome {
+                    FlightOutcome::Body(b) => return Ok(Some(b)),
+                    FlightOutcome::Empty => return Ok(None),
+                    // leader 失败：出表后重走循环（自己成为新 leader），
+                    // 与独立调用时的重试/错误形态一致。
+                    FlightOutcome::Failed => continue,
+                }
+            }
+
+            let mut guard = LeaderGuard {
+                inflight: &self.inflight,
+                url,
+                flight: flight.clone(),
+                done: false,
+            };
+            // 缓存 miss 与成为 leader 之间，上一个 leader 可能刚写完缓存：
+            // 再查一次，避免白占一个 1 rps 配额槽。
+            if let Some(b) = self.cache.get(url) {
+                guard.complete(FlightOutcome::Body(b.clone()));
+                return Ok(Some(b));
+            }
+            let result = self.fetch_direct(url, sleep);
+            match &result {
+                Ok(Some(b)) => guard.complete(FlightOutcome::Body(b.clone())),
+                Ok(None) => guard.complete(FlightOutcome::Empty),
+                Err(_) => guard.complete(FlightOutcome::Failed),
+            }
+            return result;
+        }
+    }
+
+    /// leader 路径：真正走限流 + HTTP + 重试；`Ok(None)` 表示无结果（404/空响应体）。
+    fn fetch_direct(
+        &self,
+        url: &str,
+        sleep: &mut impl FnMut(Duration),
+    ) -> Result<Option<String>, SourceError> {
+        // 503/429/传输错误是瞬时的：退避重试，且每次尝试都过限速器（不超速）。
+        //
+        // 服务端给了 `Retry-After` 就按它等（封顶 60 秒），否则退回指数退避。
+        // `retry_after` 记录**本次尝试**响应头里的提示；每次尝试开始时清空，
+        // 避免上一次尝试的陈旧值被下一次误用。
+        let retry_after: std::cell::Cell<Option<u64>> = std::cell::Cell::new(None);
+        let mut op = || {
+            // 每次尝试开始时清空上一次的陈旧提示。
+            retry_after.set(None);
+            self.rate.wait();
+            let reply = match self
+                .client
+                .get_status(url, &[("User-Agent", self.ua.as_str())])
+            {
+                Ok(r) => r,
+                // 客户端**直接以错误形式**报 404（只有未覆写 `get_status` 的
+                // 测试替身会走这里；生产走下方 `404 =>` 分支）——
+                // 两者语义相同：无结果、不缓存、也都不解除「繁忙」冷却。
+                Err(HttpError::NotFound) => return Err(HttpError::NotFound),
+                Err(e) => return Err(e),
+            };
+            retry_after.set(reply.retry_after_secs);
+            match reply.status {
+                200..=299 => Ok(reply.body),
+                // 404 = 无结果：与旧 `get_or_empty` 等价（空串 → 不缓存、返回空列表）。
+                404 => Err(HttpError::NotFound),
+                // 其它非 2xx：按仓库既有的状态码形态交给重试层
+                // （408/429/5xx 可重试，4xx 立即失败）——与 mt-server 的
+                // recording 路径（crates/mt-server/src/musicbrainz.rs）一致。
+                code => Err(HttpError::Status(code)),
+            }
+        };
+        let b = crate::retry::run_with_retry_after(
+            crate::retry::RetryPolicy::default(),
+            sleep,
+            &mut op,
+            |_| retry_after.get(),
+        );
+        let b = match b {
+            Ok(b) => b,
+            // 404（无结果）不是错误：与旧 `get_or_empty` 语义一致，返回空列表。
+            Err(HttpError::NotFound) => return Ok(None),
+            Err(e) => return Err(SourceError::from(e)),
+        };
+        // 404（无结果）不缓存空串，直接返回空
+        if b.is_empty() {
+            return Ok(None);
+        }
+        self.cache.put(url, b.clone());
+        Ok(Some(b))
     }
 }
 
@@ -651,5 +813,235 @@ mod tests {
         );
         let url = "https://mb.test/ws/2/release/?query=release%3A%22%E5%A4%8F%22&fmt=json";
         assert!(mb.cache.get(url).is_none(), "404 的空结果不得写进缓存");
+    }
+
+    /// 计数 + 可延迟的假客户端：用来量「同一 URL 并发时真实发了几次 HTTP」。
+    struct CountingClient {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        body: String,
+        delay: Duration,
+        status: u16,
+    }
+
+    impl CountingClient {
+        fn new(
+            body: &str,
+            delay: Duration,
+            status: u16,
+        ) -> (Self, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            (
+                Self {
+                    calls: calls.clone(),
+                    body: body.to_string(),
+                    delay,
+                    status,
+                },
+                calls,
+            )
+        }
+    }
+
+    impl HttpGet for CountingClient {
+        fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<String, HttpError> {
+            let reply = self.get_status(url, headers)?;
+            match reply.status {
+                200..=299 => Ok(reply.body),
+                code => Err(HttpError::Status(code)),
+            }
+        }
+
+        fn get_status(
+            &self,
+            _url: &str,
+            _headers: &[(&str, &str)],
+        ) -> Result<HttpReply, HttpError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if !self.delay.is_zero() {
+                std::thread::sleep(self.delay);
+            }
+            let body = if (200..300).contains(&self.status) {
+                self.body.clone()
+            } else {
+                "busy".to_string()
+            };
+            Ok(HttpReply {
+                status: self.status,
+                body,
+                retry_after_secs: None,
+            })
+        }
+    }
+
+    fn counting_mb(fake: CountingClient) -> MusicBrainz {
+        MusicBrainz::with_client_and_rate(
+            Box::new(fake),
+            "https://mb.test".to_string(),
+            "music-shelf-test".to_string(),
+            std::sync::Arc::new(crate::rate::RateLimiter::new(100.0)),
+            std::sync::Arc::new(crate::cache::TtlCache::new(Duration::from_hours(1))),
+        )
+    }
+
+    const RELEASE_BODY: &str = r#"{"releases":[
+        {"id":"r1","title":"晨雾岭","artist-credit":[{"name":"陆云舟"}],"date":"2003-07-31","track-count":11}
+    ]}"#;
+
+    /// 并发同 URL 的 release 查询必须合并成一次 HTTP。
+    ///
+    /// 缓存检查在限流等待之前：N 个刮削分片同时查同一张专辑（或同一首曲目的
+    /// 相同文本查询）时全部 miss，然后各自排 1 rps 的队、各发一次 HTTP——
+    /// 白烧 N-1 个配额槽。合并后只有 leader 过限流器，跟随者等结果、不占槽。
+    #[test]
+    fn concurrent_identical_release_queries_are_merged_into_one_http_request() {
+        let _cooldown = crate::retry::test_cooldown_lock();
+        let (fake, calls) = CountingClient::new(RELEASE_BODY, Duration::from_millis(200), 200);
+        let mb = std::sync::Arc::new(counting_mb(fake));
+        let q = ReleaseQuery {
+            title: "晚风".into(),
+            artist: Some("陆云舟".into()),
+        };
+        let n = 8;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
+        let handles: Vec<_> = (0..n)
+            .map(|_| {
+                let mb = mb.clone();
+                let q = q.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    mb.search_release(&q).map(|hits| hits.len())
+                })
+            })
+            .collect();
+        for h in handles {
+            assert_eq!(
+                h.join()
+                    .expect("并发查询线程不得 panic")
+                    .expect("查询必须成功"),
+                1,
+                "每个并发调用者都应拿到同一条结果"
+            );
+        }
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "同一 URL 的 8 个并发查询只能发 1 次 HTTP（合并重复查询，少烧 7 个 1 rps 配额）"
+        );
+        // 结果与串行一致：候选字段完整。
+        let hits = mb.search_release(&q).expect("再次查询应命中缓存");
+        assert_eq!(hits[0].release_id, "r1");
+        assert_eq!(hits[0].year, Some(2003));
+    }
+
+    /// 不同 URL 的并发查询不得互相合并，各自都要发请求。
+    #[test]
+    fn concurrent_distinct_release_queries_are_not_merged() {
+        let _cooldown = crate::retry::test_cooldown_lock();
+        let (fake, calls) = CountingClient::new(RELEASE_BODY, Duration::from_millis(50), 200);
+        let mb = std::sync::Arc::new(counting_mb(fake));
+        let n = 4;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
+        let handles: Vec<_> = (0..n)
+            .map(|i| {
+                let mb = mb.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let q = ReleaseQuery {
+                        title: format!("晚风{i}"),
+                        artist: None,
+                    };
+                    barrier.wait();
+                    mb.search_release(&q).map(|hits| hits.len())
+                })
+            })
+            .collect();
+        for h in handles {
+            assert_eq!(h.join().expect("线程不得 panic").expect("查询必须成功"), 1);
+        }
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            4,
+            "不同查询不能被合并，各发一次"
+        );
+    }
+
+    /// 并发 404（无结果）可共享给等待者（少发重复请求），但仍不写缓存。
+    #[test]
+    fn concurrent_404_responses_are_shared_but_not_cached() {
+        let _cooldown = crate::retry::test_cooldown_lock();
+        let (fake, calls) = CountingClient::new("", Duration::from_millis(200), 404);
+        let mb = std::sync::Arc::new(counting_mb(fake));
+        let q = ReleaseQuery {
+            title: "晚风".into(),
+            artist: None,
+        };
+        let n = 4;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
+        let handles: Vec<_> = (0..n)
+            .map(|_| {
+                let mb = mb.clone();
+                let q = q.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    mb.search_release(&q).map(|hits| hits.len())
+                })
+            })
+            .collect();
+        for h in handles {
+            assert_eq!(
+                h.join()
+                    .expect("线程不得 panic")
+                    .expect("404 是空结果不是错误"),
+                0
+            );
+        }
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "同一刻的并发 404 只发 1 次请求"
+        );
+        let url = "https://mb.test/ws/2/release/?query=release%3A%22%E6%99%9A%E9%A3%8E%22&fmt=json";
+        assert!(mb.cache.get(url).is_none(), "404 仍不得写进缓存");
+    }
+
+    /// 失败不共享成「结果」：leader 失败时，等待者各自重试并得到同样的错误，
+    /// 与各自独立调用的错误形态/重试语义一致。
+    #[test]
+    fn failed_leader_is_not_shared_as_a_result() {
+        let _cooldown = crate::retry::test_cooldown_lock();
+        let (fake, calls) = CountingClient::new("", Duration::from_millis(50), 400);
+        let mb = std::sync::Arc::new(counting_mb(fake));
+        let q = ReleaseQuery {
+            title: "晚风".into(),
+            artist: None,
+        };
+        let n = 3;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
+        let handles: Vec<_> = (0..n)
+            .map(|_| {
+                let mb = mb.clone();
+                let q = q.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    mb.search_release(&q).map(|_| ()).map_err(|e| e.to_string())
+                })
+            })
+            .collect();
+        let expected = SourceError::from(HttpError::Status(400)).to_string();
+        for h in handles {
+            assert_eq!(
+                h.join().expect("线程不得 panic").expect_err("400 必须失败"),
+                expected,
+                "每个调用者都得到与独立请求一致的错误"
+            );
+        }
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "失败不共享：leader 失败后等待者各自成为 leader 重试（4xx 各 1 次）"
+        );
     }
 }
