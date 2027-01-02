@@ -14,12 +14,6 @@ use tower::ServiceExt;
 use crate::routes::infra::JobCtx;
 use crate::routes::ops::tail_lines;
 
-/// `review.queue_max` 走进程级 config 缓存（config::cached_i64），不是每库独立。
-/// 凡调用 `/api/scrape/proposals` 的用例都必须先拿这把锁，否则会读到别的用例
-/// 临时改小的上限。临时改动一律配 RestoreQueueMaxCache，Drop 时恢复（含 panic）。
-pub(crate) static PROPOSALS_QUEUE_MAX_LOCK: tokio::sync::Mutex<()> =
-    tokio::sync::Mutex::const_new(());
-
 /// `mt_sources::proxy::set_overrides` 写的是进程级全局；`cargo test` 并行跑时
 /// 多个用例会互相踩踏。所有调用该 API 的用例都必须先拿这把锁，并持有到恢复完成。
 /// 中毒时用 into_inner 解毒，避免一个用例 panic 连锁搞挂整个 suite。
@@ -74,43 +68,6 @@ pub(crate) fn block_source_egress(source: &str) {
     let mut map = std::collections::HashMap::new();
     map.insert(source.to_string(), closed_port_proxy_url());
     mt_sources::proxy::set_overrides(map);
-}
-
-/// 从空库 reload，把进程级 config 缓存恢复成 env/默认（测试环境无 env 覆盖 → 200）。
-/// 声明在互斥锁守卫之后：Drop 时先恢复缓存、再释放锁；panic unwind 时同样成立。
-///
-/// `pub(crate)`：`patches` 的用例也走同一把锁 + 同一个恢复守卫（#754 R1：
-/// 把 `policy.min_confidence` 设成非默认值真走一次写入，验证快照地板真的读配置）。
-pub(crate) struct RestoreQueueMaxCache;
-
-impl Drop for RestoreQueueMaxCache {
-    fn drop(&mut self) {
-        if let Ok(conn) = mt_db::open_migrated(":memory:") {
-            crate::config::reload(&conn);
-        }
-    }
-}
-
-/// 评审回归：临时改小 queue_max 后即使 panic unwind，也必须恢复进程级缓存，
-/// 不能把 queue_max=2 泄漏给后续用例。
-#[test]
-fn restore_queue_max_cache_on_panic() {
-    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
-    let before = crate::config::cached_i64("review.queue_max");
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let conn = mt_db::open_migrated(":memory:").unwrap();
-        crate::config::save(&conn, "review.queue_max", Some("2")).unwrap();
-        crate::config::reload(&conn);
-        let _restore = RestoreQueueMaxCache;
-        assert_eq!(crate::config::cached_i64("review.queue_max"), Some(2));
-        panic!("模拟 setup/请求阶段 panic");
-    }));
-    assert!(panicked.is_err(), "闭包必须 panic 才覆盖 unwind 路径");
-    assert_eq!(
-        crate::config::cached_i64("review.queue_max"),
-        before,
-        "panic 后必须恢复 queue_max，不能把 2 泄漏给并行用例"
-    );
 }
 
 /// 回归（R44-F125-4）：批量里同一个 track id 出现两次时，每个槽位都必须拿到
@@ -763,7 +720,6 @@ fn tail_lines_returns_last_n() {
 /// 复核队列要按**风险**排序：置信度低又要覆盖已有值的条目排最前。
 #[tokio::test]
 async fn proposals_are_ordered_by_risk() {
-    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     let d = tmp("proposals-risk");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
@@ -827,7 +783,6 @@ async fn proposals_are_ordered_by_risk() {
 /// 按组内行聚合；不带参数时响应**没有** `groups` 键（向后兼容）。
 #[tokio::test]
 async fn proposals_group_by_album_aggregates_flat_rows() {
-    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     let d = tmp("proposals-group-by-album");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
@@ -1393,7 +1348,6 @@ fn reason_of_prefers_top_level_gate_code_over_other_fields_stale_code() {
 /// #11 复核队列：同一张专辑的多首要能聚合成一组处理，风险/跳过原因随条目返回供界面展示。
 #[tokio::test]
 async fn proposals_expose_album_group_and_reason() {
-    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     let d = tmp("proposals-album-group");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
@@ -1485,7 +1439,6 @@ async fn proposals_expose_album_group_and_reason() {
 
 #[tokio::test]
 async fn proposals_endpoint_paginates_and_counts_truly() {
-    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     // 队列原来硬 LIMIT 200 且 total 返回的是本页条数：
     // 侧栏显示真实待确认数、队列条显示 200，两边对不上；
     // 第 201 条起还既不能接受也不能忽略。
@@ -1574,9 +1527,6 @@ async fn proposals_endpoint_paginates_and_counts_truly() {
 /// 纯测试守卫，不改产品行为。
 #[tokio::test]
 async fn proposals_page_beyond_queue_max_is_globally_risk_sorted() {
-    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
-    // 声明在锁守卫之后：Drop 时先恢复缓存、再释放锁（panic unwind 亦然）。
-    let _restore_cache = RestoreQueueMaxCache;
     let d = tmp("proposals-page-beyond-cap");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
@@ -1637,7 +1587,6 @@ async fn proposals_page_beyond_queue_max_is_globally_risk_sorted() {
         // 复核队列上限调到 2：limit=2 + offset=2 已越过上限，
         // 必须 fetch=max(queue_max, limit+offset) 才翻得到第 3/4 条。
         crate::config::save(&conn, "review.queue_max", Some("2")).unwrap();
-        crate::config::reload(&conn);
     }
 
     let get = |qs: &'static str| {
@@ -1702,9 +1651,6 @@ async fn proposals_page_beyond_queue_max_is_globally_risk_sorted() {
 /// 本用例去掉 `#[ignore]`（断言未放宽）。
 #[tokio::test]
 async fn proposals_global_risk_order_includes_item_beyond_queue_max_window() {
-    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
-    // 声明在锁守卫之后：Drop 时先恢复缓存、再释放锁（panic unwind 亦然）。
-    let _restore_cache = RestoreQueueMaxCache;
     let d = tmp("proposals-global-risk-order");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
@@ -1762,7 +1708,6 @@ async fn proposals_global_risk_order_includes_item_beyond_queue_max_window() {
             .unwrap();
         }
         crate::config::save(&conn, "review.queue_max", Some("2")).unwrap();
-        crate::config::reload(&conn);
     }
 
     let get = |qs: &'static str| {
@@ -1826,13 +1771,13 @@ async fn proposals_global_risk_order_includes_item_beyond_queue_max_window() {
 /// 以前用户只能从设置页猜 `scrape.threads` 有没有被吃：填 0 的确不会开线程
 /// （看起来卡死），填 1000 会真 spawn 1000 个线程抢一个 1 rps 限流器。
 /// 现在这一项有硬边界，状态接口把这层「实际跑几路」直接给出来。
-/// 断言写成精确值 + 与 `config::scrape_threads()` 同源，任何「硬编码 4/16」
+/// 断言写成精确值 + 与 `config::scrape_threads_for(&conn)` 同源，任何「硬编码 4/16」
 /// 或「绕开 config 直接读原始值」的实现都会被这两档反例打红。
+///
+/// 状态接口按**连接**读 `scrape.threads`（不读进程级缓存）：本用例只改自己库里的
+/// preference，不碰全局状态，可与任意用例并行。
 #[tokio::test]
 async fn scrape_state_reports_effective_thread_count_within_bounds() {
-    // `scrape.threads` 走进程级 config 缓存，临时改值必须持缓存锁并在 Drop 时恢复。
-    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
-    let _restore_cache = RestoreQueueMaxCache;
     let d = tmp("scrape-state-threads");
 
     // 档 1：库里留着旧版本写进去的 1000（那时还没有边界）→ 生效 16，接口必须报 16
@@ -1844,12 +1789,15 @@ async fn scrape_state_reports_effective_thread_count_within_bounds() {
             [],
         )
         .unwrap();
-        crate::config::reload(&conn);
     }
+    let expected = {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        crate::config::scrape_threads_for(&conn)
+    };
     assert_eq!(
-        crate::config::scrape_threads(),
+        expected,
         crate::config::SCRAPE_THREADS_MAX,
-        "缓存里存的必须已经是夹过的生效值"
+        "库里存量的 1000 必须按上限夹成 16"
     );
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     let res = app
@@ -1872,9 +1820,8 @@ async fn scrape_state_reports_effective_thread_count_within_bounds() {
         "存量脏值 1000 生效为 16，接口必须精确报 16：{body}"
     );
     assert_eq!(
-        n,
-        crate::config::scrape_threads(),
-        "接口报的数必须就是生效值本身（硬编码 4/16 都会在这里露馅）：{body}"
+        n, expected,
+        "接口报的数必须就是本库生效值本身（硬编码 4/16 都会在这里露馅）：{body}"
     );
 
     // 档 2：清掉界面值 → 回落到默认 8，接口同样要精确报 8
@@ -1882,7 +1829,6 @@ async fn scrape_state_reports_effective_thread_count_within_bounds() {
         let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
         conn.execute("DELETE FROM preference WHERE key='scrape.threads'", [])
             .unwrap();
-        crate::config::reload(&conn);
     }
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     let res = app
@@ -1909,8 +1855,6 @@ async fn scrape_state_reports_effective_thread_count_within_bounds() {
 /// processed 不得虚增、不得出现 processed > total，ETA 按真实速率算。
 #[tokio::test]
 async fn scrape_state_progress_and_eta_share_fingerprint_scope() {
-    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
-    let _restore_cache = RestoreQueueMaxCache;
     let d = tmp("scrape-state-progress-scope");
     {
         let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
@@ -2014,8 +1958,6 @@ async fn scrape_state_progress_and_eta_share_fingerprint_scope() {
 /// 空页）的回退。
 #[tokio::test]
 async fn proposals_offset_pages_reach_past_queue_max_without_gaps_or_dups() {
-    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
-    let _restore_cache = RestoreQueueMaxCache;
     let d = tmp("proposals-page-past-cap");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
@@ -2046,7 +1988,6 @@ async fn proposals_offset_pages_reach_past_queue_max_without_gaps_or_dups() {
             .unwrap();
         }
         crate::config::save(&conn, "review.queue_max", Some("2")).unwrap();
-        crate::config::reload(&conn);
     }
 
     let get = |qs: &'static str| {
@@ -2110,7 +2051,6 @@ async fn proposals_offset_pages_reach_past_queue_max_without_gaps_or_dups() {
 
 #[tokio::test]
 async fn proposals_endpoint_returns_signals_for_new_and_legacy_payloads() {
-    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     let d = tmp("proposals-signals");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {

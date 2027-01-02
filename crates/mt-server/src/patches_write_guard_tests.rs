@@ -1150,11 +1150,8 @@ fn last_decision(conn: &Connection) -> serde_json::Value {
 /// 去解释昨天的快照，等于事后改判据，所以门槛必须随决策一起落库。
 #[test]
 fn decision_records_the_effective_threshold_and_floor() {
-    // 这条断言的是**默认**地板 0.90，而地板走进程级配置缓存：
-    // 与临时改地板的用例（#754 R1）互相串行，否则会读到别人设的值。
-    let _cfg_guard = crate::tests::PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
-    let _restore = crate::tests::RestoreQueueMaxCache;
     // 默认全局 L1：请求 L2 被压到 L1 ⇒ 分级门槛 0.90、地板 0.90
+    // （地板按连接读本库生效值，别的用例/库的地板配置不会串进来）
     let l1 = env("decision-threshold-l1");
     let r = accept_for_test(
         &l1.conn,
@@ -1229,9 +1226,6 @@ fn decision_records_the_effective_threshold_and_floor() {
 /// `requested_level` 的门槛）在 648 条用例里存活，缺的就是这一条。
 #[test]
 fn decision_snapshot_records_effective_threshold_not_requested() {
-    // 与临时改地板的用例（#754 R1）共用进程级配置缓存 ⇒ 串行。
-    let _cfg_guard = crate::tests::PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
-    let _restore = crate::tests::RestoreQueueMaxCache;
     let e = env("decision-threshold-requested");
     // 默认全局 L1；请求 L3 ⇒ 生效级别 L1。0.95 两道门槛都过，所以能写下去——
     // 若落在 0.85~0.90 之间，这条用例就分不清是「门槛 0.85 放行」还是「0.90 拦下」。
@@ -1310,20 +1304,23 @@ fn threshold_snapshot_keeps_configurable_floor_lossless() {
 /// 而 `patches::` 全部用例仍绿 —— 纯函数用例钉不到这条接线。
 ///
 /// 所以这里用**非默认地板 0.9125** 真走一次写入，把
-/// 「配置 → 进程级缓存 → 闸门 → 快照」整条链钉住，并用 L3 行证明
+/// 「配置 → 连接（本库生效值）→ 闸门 → 快照」整条链钉住，并用 L3 行证明
 /// 「L3 不吃地板」这条边界也会随配置变化（#9 AC1）。
 ///
-/// ⚠️ `config::reload` 写的是**进程级**缓存：必须拿锁 + Drop 守卫恢复，
-/// 否则会污染并行用例（同 `tests::RestoreQueueMaxCache` 的理由）。
+/// 地板按**连接**读本库的生效值，不写进程级缓存（迭代 13）：
+/// 配置只落在本用例的 `e.conn`，与其他库/并行用例完全隔离。
 #[test]
 fn decision_floor_follows_the_configured_min_confidence() {
-    let _cfg_guard = crate::tests::PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
-    let _restore = crate::tests::RestoreQueueMaxCache;
-
     let e = env("decision-floor-configured");
     crate::config::save(&e.conn, "policy.min_confidence", Some("0.9125")).unwrap();
-    crate::config::reload(&e.conn);
-    assert_eq!(confidence_floor(), 0.9125, "前置：配置地板应已生效");
+    assert_eq!(confidence_floor(&e.conn), 0.9125, "前置：配置地板应已生效");
+    // 迭代 13 回归：地板是**按库**的——别的连接（别的库/并行用例）不受本库配置影响。
+    let other = mt_db::open_migrated(":memory:").unwrap();
+    assert_eq!(
+        confidence_floor(&other),
+        0.90,
+        "本库写 0.9125 不得污染别的库/并行用例的地板"
+    );
 
     // L1（只补空）：分级门槛 0.90、地板 0.9125 ⇒ 快照要分别记这两个数
     let r = accept_for_test(
@@ -1402,16 +1399,10 @@ fn decision_floor_follows_the_configured_min_confidence() {
 /// 快照用例钉不到这条：它只读落库结果，读不到闸门用的是哪把尺子。
 #[test]
 fn configured_floor_actually_blocks_writes_below_it() {
-    let _cfg_guard = crate::tests::PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
-    let _restore = crate::tests::RestoreQueueMaxCache;
-
     let e = env("floor-blocks-configured");
-    // 地板是**进程级**缓存：窗口内任何以 (0.90, 地板) 这一段的置信度写入的用例
-    // 都会被误拦。取 0.9125 —— 全仓没有用例落在 (0.90, 0.9125)：
-    // 实测 0.95 会打红两条 0.93 的用例，0.925 会打红 `apply_all_band_degraded_*` 的 0.92。
+    // 地板按连接读本库的生效值：配置只写进本用例的库，不会拦到并行用例。
     crate::config::save(&e.conn, "policy.min_confidence", Some("0.9125")).unwrap();
-    crate::config::reload(&e.conn);
-    assert_eq!(confidence_floor(), 0.9125, "前置：配置地板应已生效");
+    assert_eq!(confidence_floor(&e.conn), 0.9125, "前置：配置地板应已生效");
 
     let req = |conf: f32, id: &str| PatchRequest {
         track_id: 1,
@@ -2406,10 +2397,9 @@ fn confidence_floor_blocks_low_scores() {
         None,
     );
     assert_eq!(kept2.len(), 1);
-    // 默认门槛是 0.90（进程级配置缓存：与临时改地板的用例串行）
-    let _cfg_guard = crate::tests::PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
-    let _restore = crate::tests::RestoreQueueMaxCache;
-    assert_eq!(confidence_floor(), 0.90);
+    // 默认门槛是 0.90（空库：走连接读默认值）
+    let conn = mt_db::open_migrated(":memory:").unwrap();
+    assert_eq!(confidence_floor(&conn), 0.90);
 }
 
 /// #9 AC1：L3 不许被全局地板吃掉。
@@ -2419,9 +2409,8 @@ fn confidence_floor_blocks_low_scores() {
 /// 这条用**真实默认地板**（0.90）钉住 0.85~0.90 这一段归 L3。
 #[test]
 fn l3_is_not_clamped_by_the_global_floor() {
-    // 读的是默认地板，而它是进程级缓存 ⇒ 与临时改地板的用例串行。
-    let _cfg_guard = crate::tests::PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
-    let _restore = crate::tests::RestoreQueueMaxCache;
+    // 读的是空库的默认地板（按连接读，不受并发用例写的配置影响）。
+    let conn = mt_db::open_migrated(":memory:").unwrap();
     let tags = mt_core::TagSet {
         title: Some("已有标题".into()),
         ..Default::default()
@@ -2431,7 +2420,7 @@ fn l3_is_not_clamped_by_the_global_floor() {
         from: None,
         to: Some("新标题".into()),
     }];
-    let floor = confidence_floor();
+    let floor = confidence_floor(&conn);
     assert_eq!(floor, 0.90, "这条测的就是默认地板");
 
     // L3 + 0.86：低于地板、高于 L3 门槛 → 该写（覆盖非空字段）

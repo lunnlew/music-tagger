@@ -104,6 +104,15 @@ pub fn scrape_threads() -> i64 {
     scrape_threads_from(cached_i64("scrape.threads"))
 }
 
+/// 连接作用域的生效刮削线程数：读**这条连接对应的库**，不碰进程级缓存。
+///
+/// 进程级 `CACHE` 只属于「本进程这一个库」；测试/多库共用同一进程时，
+/// 用它读别的库写进去的值会串（同 `recognize_mode(conn)` 的坑）。
+/// 请求内手里已有连接时一律走这个入口。
+pub fn scrape_threads_for(conn: &Connection) -> i64 {
+    scrape_threads_from(value_i64(conn, "scrape.threads"))
+}
+
 /// `scrape_threads` 的纯逻辑：缓存是进程级静态，边界判定单独测这里。
 ///
 /// 「非正数」与「展示口径」必须给出**同一个数字**（#464 残余 5）：
@@ -509,14 +518,14 @@ fn clamp_bounded_int(key: &str, raw: String, default: &str) -> String {
     }
 }
 
-/// 便捷读取：只要值。
-#[allow(dead_code)]
+/// 便捷读取：只要生效值。走**连接**（不读进程级缓存），
+/// 用于请求/写入路径：同一进程里可能有多个库（测试、多库切换），
+/// 进程级缓存只代表启动/最近一次 reload 的那个库。
 pub fn value(conn: &Connection, key: &str) -> Option<String> {
     find(key).map(|s| effective(conn, s).0)
 }
 
-/// 读整数配置（解析失败回退默认值）。
-#[allow(dead_code)]
+/// 读整数配置（解析失败回退默认值）。走连接，同 [`value`]。
 pub fn value_i64(conn: &Connection, key: &str) -> Option<i64> {
     let spec = find(key)?;
     effective(conn, spec).0.trim().parse().ok()

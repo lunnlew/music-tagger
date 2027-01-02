@@ -451,8 +451,13 @@ fn track_file_type(conn: &Connection, track_id: i64) -> String {
 ///
 /// 以前只有分级里的固定阈值，把 L3 调松就等于放宽了所有级别。
 /// 现在可以在设置里单独调这条底线（policy.min_confidence，默认 0.90）。
-pub fn confidence_floor() -> f32 {
-    crate::config::cached("policy.min_confidence")
+///
+/// 走**连接**而不是进程级配置缓存（同 `config::recognize_mode(conn)`）：
+/// 写入/快照总是拿着连接判断，读本库的生效值才与「设置页/快照/闸门同源」；
+/// 进程级缓存写一次就影响全进程——并行测试里会读到别的用例临时写进去的地板，
+/// 快照与闸门也会跨库串值（迭代 13 复现：同一用例两次写入记下 0.9125 与 0.90 两个地板）。
+pub fn confidence_floor(conn: &Connection) -> f32 {
+    crate::config::value(conn, "policy.min_confidence")
         .and_then(|v| v.trim().parse::<f32>().ok())
         .filter(|v| (0.0..=1.0).contains(v))
         .unwrap_or(0.90)
@@ -815,7 +820,7 @@ pub fn decision_json(
         // 半年后拿今天的常量去解释昨天的快照就是事后改判据。两个字段都取生效级别的取值：
         // `threshold` 是分级门槛，`floor` 是全局地板（L3 不吃地板 ⇒ 0）。
         "threshold": threshold_snapshot(crate::policy::confidence_threshold(level)),
-        "floor": threshold_snapshot(level_floor(level, confidence_floor())),
+        "floor": threshold_snapshot(level_floor(level, confidence_floor(conn))),
         // 候选分差（top1 − top2）：回答「它比第二名强多少」。
         // 旧请求/手动写入没有这个信号时为 null，不假装是 0。
         // 请求里带了就按请求（写入侧闸门用的是这个值，快照必须与闸门同源）；
@@ -904,7 +909,7 @@ fn filter_by_policy(
         confidence,
         level,
         circuit,
-        confidence_floor(),
+        confidence_floor(conn),
         margin,
         conflicted_fields,
         band_degraded,
@@ -1439,7 +1444,7 @@ fn gate_and_filter(
                 by_policy,
                 &current,
                 effective_level,
-                confidence_floor(),
+                confidence_floor(conn),
                 &field_confidence,
                 &evidence.conflicts,
             );

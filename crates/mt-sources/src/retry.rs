@@ -160,6 +160,17 @@ pub fn busy_remaining() -> u64 {
         .saturating_sub(now_secs())
 }
 
+/// 测试串行锁：`BUSY_UNTIL` 是进程级共享 `static`，`cargo test` 并行跑时，
+/// 断言冷却状态的用例会被别的用例的 `mark_busy`/`clear_busy` 打歪（迭代 13）。
+///
+/// 凡是读写这份冷却的单测——本文件的冷却断言、以及经 `MusicBrainz::search_release`
+/// 走到 `run_with_retry_after` 的用例——都先拿这把锁，拿锁到用例结束（panic 也能解毒）。
+#[cfg(test)]
+pub(crate) fn test_cooldown_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// 繁忙时的快速失败错误（带可读原因，可直接展示给用户）。
 pub fn busy_error() -> HttpError {
     HttpError::Transport(format!(
@@ -298,6 +309,7 @@ mod tests {
 
     #[test]
     fn gives_up_after_attempts() {
+        let _cooldown = test_cooldown_lock();
         let mut calls = 0;
         let out: Result<(), _> = run_with_sleep(policy(), |_| {}, &mut || {
             calls += 1;
@@ -417,7 +429,8 @@ mod tests {
 
     #[test]
     fn cooldown_makes_next_calls_fail_fast() {
-        // 直接用 run_guarded 隔离全局冷却，避免测试互相影响
+        // 全局冷却是进程级 static：拿锁串行，别和其它用例的 mark_busy/clear_busy 抢
+        let _cooldown = test_cooldown_lock();
         clear_busy();
         let mut calls = 0;
         // 第一个操作：一直 503，耗尽 3 次尝试 → 应标记冷却
@@ -458,6 +471,7 @@ mod tests {
 
     #[test]
     fn success_clears_cooldown() {
+        let _cooldown = test_cooldown_lock();
         mark_busy(30);
         assert!(busy_remaining() > 0);
         let out: Result<u8, _> = run_guarded(policy(), |_| {}, &mut || Ok(1), true, |_| None);

@@ -827,9 +827,23 @@ impl Drop for MbBaseEnvGuard {
     }
 }
 
-/// 本地 MB 搜索桩：数「收到的请求条数」，回一条最小合法 release 搜索结果。
+/// 给每个 [`MbStub`] 发进程内唯一编号（拼进 URL 路径前缀，见 `MbStub::start`）。
+static NEXT_MB_STUB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 本地 MB 搜索桩：数「**发给本桩**的请求条数」，回一条最小合法 release 搜索结果。
 /// 不依赖外网（仓内既有回环桩手法，见 `scripts/stub503.rs` 与
 /// `mt-sources/src/http.rs` 的 `ureq_client_surfaces_retry_after_header`）。
+///
+/// **计数只认可本桩自己的请求**（迭代 13）：每个桩的 `base` 带唯一路径前缀
+/// `/mbstub-<pid>-<n>`，桩只把请求行里带这个前缀的请求算进 `hits`/`times`。
+///
+/// 为什么不能数「本端口收到的所有连接」：另一条用例可能在某个 MB base 覆盖窗口里
+/// 构造了 `MusicBrainz::default()`（base 指向当时那个桩），随后那个桩释放、端口
+/// 被 OS 回收再分配给本用例的桩；那条用例的请求失败后按 `retry` 策略退避重试
+/// （attempts=3，1.2s/2.4s），重试就会打到本桩端口上（实测 CI：`counted.hits()`
+/// 为 2，恰好是第 2/3 次重试）。那些请求的 base 仍是旧桩地址，URL 路径不带本桩
+/// 前缀，因此不计入；而「覆盖泄漏到别的线程」时，别的线程拿到的正是**本桩**的
+/// `base`（带本桩前缀），照样会被数到、断言照样变红——回归守卫语义不变。
 struct MbStub {
     base: String,
     hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -845,6 +859,11 @@ impl MbStub {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
         let addr = listener.local_addr().expect("本地地址");
         listener.set_nonblocking(true).expect("非阻塞监听");
+        let id = NEXT_MB_STUB.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // 请求路径里带的前缀（`/ws/2/release/...` 拼在它后面）。
+        let prefix = format!("/mbstub-{}-{id}", std::process::id());
+        // 匹配用带尾斜杠的完整段，避免 `/mbstub-1-1` 误配 `/mbstub-1-10/...`。
+        let needle = format!("{prefix}/");
         let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let times = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -857,11 +876,7 @@ impl MbStub {
             {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
-                        hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        times_srv
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push(std::time::Instant::now());
+                        let arrived = std::time::Instant::now();
                         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
                         // 读到请求头结束（\r\n\r\n）再回响应，避免客户端看到 RST。
                         let mut seen = Vec::new();
@@ -877,6 +892,16 @@ impl MbStub {
                                 }
                                 Err(_) => break,
                             }
+                        }
+                        // 只统计发给本桩的请求（请求行形如 `GET /mbstub-<pid>-<n>/ws/... HTTP/1.1`）；
+                        // 端口回收带来的残留重试照常应答但不计数（见类型注释）。
+                        let first_line = seen.split(|b| *b == b'\n').next().unwrap_or(&[]);
+                        if String::from_utf8_lossy(first_line).contains(&needle) {
+                            hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            times_srv
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(arrived);
                         }
                         let body = r#"{"releases":[{"id":"rel-stub","title":"晨雾岭","artist-credit":[{"name":"陆云舟"}],"date":"2003-07-31","track-count":11}]}"#;
                         let resp = format!(
@@ -895,7 +920,7 @@ impl MbStub {
             }
         });
         Self {
-            base: format!("http://{addr}"),
+            base: format!("http://{addr}{prefix}"),
             hits,
             times,
             stop,
@@ -903,13 +928,14 @@ impl MbStub {
         }
     }
 
-    /// 桩实际收到的请求条数（每条连接一次请求：响应带 Connection: close，
-    /// 客户端不复用连接，故连接数即请求数）。
+    /// **发给本桩**的请求条数（每条连接一次请求：响应带 Connection: close，
+    /// 客户端不复用连接，故连接数即请求数）。别的测试的残留重试打到同一端口
+    /// 不计入（路径前缀不同，见类型注释）。
     fn hits(&self) -> usize {
         self.hits.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// 请求到达时刻（按到达顺序）。用于「并发下请求速率有没有被放大」的时间断言。
+    /// 发给本桩的请求到达时刻（按到达顺序）。用于「并发下请求速率有没有被放大」的时间断言。
     fn times(&self) -> Vec<std::time::Instant> {
         self.times.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -983,6 +1009,9 @@ fn clear_mb_cooldown() {
 /// - `shared`（共享桩）：进程级 `MT_MB_BASE` 指向它，让覆盖期内并发跑着的
 ///   别的用例继续打本地桩而不是真实 MB（否则它们的 503/超时会给进程级繁忙
 ///   冷却打标记，反而把本用例的对照组打成 0 命中）。它不参与任何断言。
+///
+/// 两个桩各自只统计发给自己的请求（`base` 带唯一路径前缀，见 `MbStub`）：
+/// 别的用例的残留请求/重试即使打到同一端口（端口回收）也不会把计数打歪。
 #[test]
 fn mb_off_scrape_entry_makes_zero_mb_requests() {
     let stub = MbStub::start();
@@ -1040,6 +1069,11 @@ fn mb_off_scrape_entry_makes_zero_mb_requests() {
 ///
 /// 现在覆盖是线程局部的：别的线程读到的仍是进程级 base（共享桩）。去掉这个
 /// 作用域（改回进程级覆盖/环境变量）时，本用例第二条断言会红。
+///
+/// 迭代 13：计数桩只统计发给**本桩 base**（带唯一路径前缀）的请求。另一条用例
+/// 在某个覆盖窗口里拿到的旧桩地址、桩释放后按重试策略（3 次，1.2s/2.4s）打回来
+/// 的残留请求，即使端口被回收分给本桩也不算命中（实测 CI `counted.hits()` 为 2，
+/// 正是第 2/3 次重试）；而覆盖真泄漏时别的线程用的就是本桩 base，照样数得到。
 #[test]
 fn mb_base_override_is_thread_local_so_other_tests_cannot_inflate_hits() {
     let counted = MbStub::start();
@@ -5607,7 +5641,8 @@ fn batch_parallel_opens_one_connection_per_worker_not_per_track() {
 /// 4 路并发各发一次 MB 发行查询，走的是生产用的 `MusicBrainz::default()`——
 /// 它用的是**进程级共享**的限流器（MB 按 IP 1 req/s）。桩收到的请求之间必须
 /// 仍相隔 ≥1 秒：并发只让 AcoustID 与 MB 两个限流域重叠，
-/// 不会把 MB 的请求速率放大。
+/// 不会把 MB 的请求速率放大。桩只计发给本桩（唯一路径前缀）的请求，
+/// 别的用例的残留重试即使因端口回收打进来也不进 `times`（迭代 13）。
 #[test]
 fn batch_parallel_does_not_break_mb_one_request_per_second() {
     let stub = MbStub::start();

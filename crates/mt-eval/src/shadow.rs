@@ -570,6 +570,18 @@ mod tests {
     use super::*;
     use crate::replay::load_file;
 
+    /// 本进程 + 本用例唯一的样本临时文件（迭代 13）：原来写固定文件名
+    /// `mt-eval-sample-992.jsonl`，同一台机器上并行跑同一测试二进制（多 worktree /
+    /// 多 CI job 共用临时目录）会互相覆盖；改成带 pid + 序号的文件名。
+    fn sample_tmp(tag: &str) -> std::path::PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "mt-eval-sample-{tag}-{}-{n}.jsonl",
+            std::process::id()
+        ))
+    }
+
     /// 把一条 golden JSONL 行改写成「已入库样本」行：只保留 tracks / candidates /
     /// expected.release_id，去掉 hard_case / note / expected.decision（真实库样本没有这些）。
     fn golden_line_to_sample_line(raw: &str) -> String {
@@ -610,7 +622,7 @@ mod tests {
             .expect("golden 至少一行");
         let sample_line = golden_line_to_sample_line(first_line);
 
-        let tmp = std::env::temp_dir().join("mt-eval-sample-992.jsonl");
+        let tmp = sample_tmp("real");
         std::fs::write(&tmp, sample_line + "\n").expect("样本可写");
         let loaded = load_samples(&tmp).expect("已入库样本应可加载");
         let sample_report = compare_default(&loaded);
@@ -645,7 +657,7 @@ mod tests {
     /// 纯解析函数可单测：缺 `expected.release_id` 的样本应被拒绝。
     #[test]
     fn load_samples_rejects_missing_expected_release() {
-        let tmp = std::env::temp_dir().join("mt-eval-sample-bad-992.jsonl");
+        let tmp = sample_tmp("bad");
         let bad = r#"{"id":"s1","artist":"A","album":"B","tracks":[{"title":"t1"}],"candidates":[{"release_id":"r1"}],"expected":{}}"#;
         std::fs::write(&tmp, bad).expect("可写");
         let err = load_samples(&tmp).expect_err("缺 expected.release_id 应拒绝");
