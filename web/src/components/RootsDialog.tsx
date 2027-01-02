@@ -51,14 +51,8 @@ export function RootsDialog({
         setErr("");
       } catch (e) {
         if (e instanceof ApiError) {
-          // 后端明确拒绝（如嵌套根）→ 展示服务端文案，不落本机
-          let msg = `添加失败（HTTP ${e.status}）`;
-          try {
-            msg = (JSON.parse(e.body) as { message?: string }).message ?? msg;
-          } catch {
-            /* 非 JSON 错误体 */
-          }
-          setErr(msg);
+          // 后端明确拒绝（如嵌套根 / 重复根）→ 展示服务端文案，不落本机
+          setErr(e.serverMessage || `添加失败（HTTP ${e.status}）`);
         } else {
           // 网络层失败：开发态降级为本机保存
           commit(p);

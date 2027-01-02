@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use rusqlite::params;
 use serde::Deserialize;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::AppState;
@@ -64,6 +65,43 @@ pub(crate) struct MtlibImportReq {
     content: String,
 }
 
+/// 读出全部已注册根（带归属库名）；`except` 指定要排除的那一行（库 id + 路径）。
+///
+/// 改根路径时用来排除正在被替换的 old：旧根自身不参与嵌套/判重，否则
+/// 换盘符之外的「迁到旧根子/父目录」「只改大小写或斜杠」都会被自己挡住。
+fn load_other_roots(
+    conn: &rusqlite::Connection,
+    except: Option<(i64, &str)>,
+) -> rusqlite::Result<Vec<library_rules::RegisteredRoot>> {
+    let mut stmt = conn.prepare(
+        "SELECT r.library_id, r.path, l.name FROM library_root r
+         LEFT JOIN library l ON l.id = r.library_id
+         ORDER BY r.id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (lib_id, path, library) = row?;
+        if let Some((skip_lib, skip_path)) = except
+            && lib_id == skip_lib
+            && path == skip_path
+        {
+            continue;
+        }
+        out.push(library_rules::RegisteredRoot {
+            path: PathBuf::from(path),
+            library,
+        });
+    }
+    Ok(out)
+}
+
 /// 修改某个根的路径（换盘符 / 目录搬迁）。曲目记录保留，扫描时按新路径重建。
 pub(crate) async fn api_update_root(
     State(st): State<AppState>,
@@ -72,10 +110,14 @@ pub(crate) async fn api_update_root(
 ) -> Response {
     // 改根路径只改 `library_root.path` / `library.base_dir` 两处库内行，
     // 不写也不移动音频文件 → 只读挂载下放行（ADR-0003 / #574 B）。
-    let new = std::path::PathBuf::from(req.path.trim());
     if req.path.trim().is_empty() {
-        return api_err(StatusCode::BAD_REQUEST, 2, "路径不能为空");
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            2,
+            "路径不能为空：请填写新的根目录路径",
+        );
     }
+    let new = PathBuf::from(req.path.trim());
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let old: String = match conn.query_row(
         "SELECT path FROM library_root WHERE library_id = ?1 AND path = ?2",
@@ -83,9 +125,21 @@ pub(crate) async fn api_update_root(
         |r| r.get(0),
     ) {
         Ok(p) => p,
-        Err(_) => return api_err(StatusCode::NOT_FOUND, 2, "这个根不存在"),
+        Err(_) => {
+            return api_err(
+                StatusCode::NOT_FOUND,
+                2,
+                "这个根不存在：可能已被移除或修改，请刷新后重试",
+            );
+        }
     };
-    if let Err(msg) = library_rules::validate_root(&[std::path::PathBuf::from(&old)], &new) {
+    // 只与**其它**已注册根比较（排除正在被替换的这一行）：换盘符 / 搬迁 /
+    // 同根改写法 / 原样刷新都不应被旧根自己拒掉。
+    let others = match load_other_roots(&conn, Some((id, &old))) {
+        Ok(v) => v,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    if let Err(msg) = library_rules::validate_root_with_owners(&others, &new) {
         return api_err(StatusCode::CONFLICT, 2, msg);
     }
     let tx = conn.unchecked_transaction().ok();
@@ -600,30 +654,26 @@ pub(crate) async fn api_add_root(
     if !exists {
         return api_err(StatusCode::NOT_FOUND, 1, "库不存在");
     }
-    let existing: Vec<std::path::PathBuf> = {
-        let mut stmt = match conn.prepare("SELECT path FROM library_root WHERE library_id=?1") {
-            Ok(s) => s,
-            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-        };
-        let rows = stmt
-            .query_map(params![lib], |r| r.get::<_, String>(0))
-            .map(|iter| {
-                iter.filter_map(Result::ok)
-                    .map(std::path::PathBuf::from)
-                    .collect::<Vec<_>>()
-            });
-        match rows {
-            Ok(v) => v,
-            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-        }
+    let trimmed = req.path.trim();
+    if trimmed.is_empty() {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            2,
+            "路径不能为空：请填写要登记的根目录路径",
+        );
+    }
+    // 与所有已注册根（含其它库）比较：同一目录不能属于两个库，嵌套会重复扫描。
+    let existing = match load_other_roots(&conn, None) {
+        Ok(v) => v,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
-    let new = std::path::PathBuf::from(&req.path);
-    if let Err(msg) = library_rules::validate_root(&existing, &new) {
+    let new = PathBuf::from(trimmed);
+    if let Err(msg) = library_rules::validate_root_with_owners(&existing, &new) {
         return api_err(StatusCode::CONFLICT, 2, msg);
     }
     let n = conn.execute(
         "INSERT OR IGNORE INTO library_root (library_id, path) VALUES (?1, ?2)",
-        params![lib, req.path],
+        params![lib, trimmed],
     );
     match n {
         Ok(1) => StatusCode::NO_CONTENT.into_response(),

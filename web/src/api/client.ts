@@ -69,14 +69,43 @@ export async function apiJsonWithStatus<T>(
   return { status: res.status, data };
 }
 
+/** 后端统一错误体是 `{"code":2,"message":"原因 + 建议"}`；解析出其中的 message。 */
+function errorBodyMessage(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as { message?: unknown };
+    return typeof parsed.message === "string" ? parsed.message.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
 export class ApiError extends Error {
+  /** 后端 `message` 字段（若错误体是 JSON 且有非空 message）；界面优先展示它。 */
+  readonly serverMessage: string;
+
   constructor(
     public status: number,
     public body: string,
   ) {
-    super(`API ${status}: ${body.slice(0, 200)}`);
+    const detail = errorBodyMessage(body);
+    super(detail ? `HTTP ${status}：${detail}` : `API ${status}: ${body.slice(0, 200)}`);
     this.name = "ApiError";
+    this.serverMessage = detail;
   }
+}
+
+/**
+ * 界面失败提示：优先后端 `message`（说清为什么被拒、该怎么办），
+ * 没有 message 时回退到 HTTP 状态码；非 ApiError 视为后端不可达。
+ *
+ * 以前各处只拼 `HTTP 409`，把后端写好的中文原因（嵌套根 / 重复注册 / 路径为空）
+ * 全丢了，用户只能看到状态码。
+ */
+export function apiErrorNotice(e: unknown, prefix: string): string {
+  if (e instanceof ApiError) {
+    return e.serverMessage ? `${prefix}：${e.serverMessage}` : `${prefix}：HTTP ${e.status}`;
+  }
+  return `${prefix}：后端不可达`;
 }
 
 import type { JobDto, LyricsSearchDto, PatchRequest, TrackPage, WriteResultDto } from "./types.gen";
