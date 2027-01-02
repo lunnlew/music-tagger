@@ -2208,4 +2208,13 @@ Object.assign(EN, {
   "看门狗线程": "Watchdog threads",
   "{label}（{age} 秒未推进）": "{label} ({age}s without progress)",
   "任务进度": "Job progress",
+  "还没有音乐库": "No music library yet",
+  "先添加一个音乐库（选本地文件夹或已挂载的 NAS 目录作为库根），扫描后曲目会出现在这里。": "Add a music library first (pick a local folder or a mounted NAS directory as its root); scanned tracks will show up here.",
+  "导入曲目": "Import tracks",
+  "页面不存在": "Page not found",
+  "这个地址没有对应的页面，可能链接已失效或输错了路径。": "There is no page at this address — the link may be outdated, or the path was mistyped.",
+  "回到首页": "Go to home",
+  "查询失败": "Query failed",
+  "正在计算预演结果，完成后显示是否有同名文件冲突。": "Calculating the preview; filename conflicts will show once it finishes.",
+  "正在计算每首曲目的目标路径与冲突，完成后这里会显示预览。": "Calculating each track's target path and conflicts; the preview will appear here when done.",
 });

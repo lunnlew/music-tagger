@@ -28,6 +28,48 @@ export const shouldShowJobProgress = (j: Pick<JobRow, "status" | "kind">) =>
   isCancelledScrape(j);
 
 /**
+ * 一个任务只归一个组：按 **status** 判定，不看 `error` 字段。
+ *
+ * 旧实现把 `!!j.error` 也当失败，于是重启后恢复运行的 scrape 任务
+ * （status=running 但留着上一轮启动清理写的 error）会同时进「进行中」和
+ * 「失败」两组、被数两次：总任务 3 个却数出 4 个，还挂着过期错误文案。
+ * 错误只在 status 真的是 `failed` 时才展示。
+ */
+export type JobBucket = "active" | "done" | "failed";
+
+export function jobBucket(j: Pick<JobRow, "status">): JobBucket {
+  switch (j.status) {
+    case "running":
+    case "queued":
+    case "paused":
+      return "active";
+    case "done":
+    case "cancelled":
+      return "done";
+    case "failed":
+    default:
+      return "failed";
+  }
+}
+
+/** 任务中心顶栏计数：同样只按 status 归类，保证 running + done + failed 与列表一致。 */
+export function jobCounts(jobs: Pick<JobRow, "status">[]): {
+  running: number;
+  done: number;
+  failed: number;
+} {
+  let running = 0;
+  let done = 0;
+  let failed = 0;
+  for (const j of jobs) {
+    if (j.status === "failed") failed += 1;
+    else if (j.status === "done") done += 1;
+    else if (j.status === "running" || j.status === "queued") running += 1;
+  }
+  return { running, done, failed };
+}
+
+/**
  * 建库时启动的扫描作业（#482）。
  *
  * Onboarding 里 `POST /api/scan` 拿到的是 job_id，随后立刻跳到曲库页；

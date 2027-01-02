@@ -176,8 +176,12 @@ impl JobHub {
 
     fn set_status(&self, id: i32, status: &str) -> rusqlite::Result<()> {
         let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        // 回到 running / done 时清掉旧错误：任务恢复后不能还挂着上一轮失败的错误，
+        // 否则任务中心会把同一任务同时算成运行中和失败。
         conn.execute(
-            "UPDATE job SET status=?2, updated_at=unixepoch() WHERE id=?1",
+            "UPDATE job SET status=?2, updated_at=unixepoch(),
+                    error = CASE WHEN ?2 IN ('running', 'done') THEN NULL ELSE error END
+             WHERE id=?1",
             rusqlite::params![id, status],
         )?;
         Ok(())
@@ -303,6 +307,31 @@ mod tests {
         hub.cancel(id);
         assert_eq!(status(&hub, id), "cancelled", "未注册的任务取消也要落库");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// P2：恢复运行必须清掉上一轮的错误，不能「running + 旧 error」同时存在。
+    #[test]
+    fn resume_clears_stale_error() {
+        let (hub, dir) = hub("resume-clears-error");
+        let id = {
+            let conn = hub.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO job (kind, status, total, heartbeat_at, error)
+                 VALUES ('scrape', 'failed', 10, unixepoch(), '进程中断（启动清理）')",
+                [],
+            )
+            .unwrap();
+            conn.last_insert_rowid() as i32
+        };
+        hub.resume(id);
+        assert_eq!(status(&hub, id), "running");
+        let err: Option<String> = {
+            let conn = hub.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.query_row("SELECT error FROM job WHERE id=?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(err, None, "恢复后的任务不应再带旧错误");
         let _ = std::fs::remove_dir_all(dir);
     }
 

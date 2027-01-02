@@ -446,9 +446,15 @@ fn scrape_job_write_progress(
     processed: i64,
     total: i64,
 ) -> rusqlite::Result<()> {
+    // 恢复运行时必须清掉上一轮的 error：启动清理会把僵尸 running 标成
+    // failed +「进程中断（启动清理）」，worker 接着跑同一行 scrape 任务时如果
+    // 只改 status，任务中心会同时看到「运行中」和旧错误，界面上同一任务既算
+    // 运行中又算失败、还挂着过期错误文案。paused/cancelled 是用户显式终态，
+    // 保留它们（连同 error）。
     conn.execute(
         "UPDATE job SET
            status = CASE WHEN status IN ('paused', 'cancelled') THEN status ELSE 'running' END,
+           error = CASE WHEN status IN ('paused', 'cancelled') THEN error ELSE NULL END,
            progress = ?2, total = ?3, heartbeat_at = unixepoch()
          WHERE id = ?1",
         params![job_id, processed, total],
@@ -457,6 +463,7 @@ fn scrape_job_write_progress(
         conn.execute(
             "UPDATE job SET
                status = CASE WHEN status IN ('paused', 'cancelled') THEN status ELSE 'done' END,
+               error = CASE WHEN status IN ('paused', 'cancelled') THEN error ELSE NULL END,
                heartbeat_at = unixepoch()
              WHERE id = ?1",
             params![job_id],
@@ -1999,6 +2006,45 @@ mod scrape_lifecycle_tests {
             )
             .unwrap();
         assert_eq!(progress, 3);
+    }
+
+    /// P2：启动清理把上次进程中断的 running scrape 任务标成 failed + 错误；
+    /// 重启后 worker 复用同一行继续跑时，必须回到「running 且无错误」，
+    /// 不能让任务中心同时看到「运行中」和过期错误（缺陷：同一任务既算运行中又算失败）。
+    #[test]
+    fn worker_progress_clears_error_left_by_startup_recovery() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        let job_id = insert_job(&conn, "running");
+        let data_dir =
+            std::env::temp_dir().join(format!("mt-scrape-revive-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&data_dir);
+        crate::routes::infra::startup_recovery(&conn, &data_dir);
+        let error_of = |conn: &Connection, id: i64| -> Option<String> {
+            conn.query_row("SELECT error FROM job WHERE id=?1", params![id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(job_status(&conn, job_id), "failed");
+        assert_eq!(
+            error_of(&conn, job_id).as_deref(),
+            Some("进程中断（启动清理）")
+        );
+
+        // 重启后 worker 处理一首：同一行复跑 → running，旧错误必须清掉。
+        assert_eq!(scrape_worker_record_progress(&conn, 3, 10), Some(job_id));
+        assert_eq!(job_status(&conn, job_id), "running");
+        assert_eq!(
+            error_of(&conn, job_id),
+            None,
+            "恢复运行的任务不能还挂着上一轮的错误"
+        );
+
+        // 跑完 → done，同样不带旧错误。
+        assert_eq!(scrape_worker_record_progress(&conn, 10, 10), Some(job_id));
+        assert_eq!(job_status(&conn, job_id), "done");
+        assert_eq!(error_of(&conn, job_id), None);
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
 
     /// L2：worker 的进度落库必须经过可测 seam，不能把调用点悄悄删掉。

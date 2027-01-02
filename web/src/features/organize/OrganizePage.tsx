@@ -67,8 +67,11 @@ export function OrganizePage() {
   // #495：预览请求失败时，统计条原先全是 0、冲突提示还写「没有发现同名文件冲突」——
   // 两句话都在说「没有要整理的」，而真相是请求没成功。
   const failed = planQ.isError;
+  // 预演请求在路上（大库要几十秒）：等待期间不能把统计写成 0，也不能说「没有冲突」，
+  // 那些 0 会被读成「没有可整理的」，而真相是还没算完。
+  const pending = !live && !failed && planQ.fetchStatus !== "idle";
   const errorStatus = planQ.error instanceof ApiError ? planQ.error.status : null;
-  const fmtOrDash = (n: number) => (failed ? "—" : fmt(n));
+  const fmtOrDash = (n: number) => (failed || pending ? "—" : fmt(n));
   const plan = planQ.data?.rows ?? [];
   // #487 验收 1 后半：没有待撤销的整理时，「恢复上次」保持禁用（后端按反向清单判定）。
   // 旧后端不返回该字段时按「可撤销」处理，避免升级前端后把已有反向清单锁死。
@@ -134,7 +137,9 @@ export function OrganizePage() {
             {msg ??
               (live
                 ? `${t("预览已生成")} · ${t("{n} 首受影响", { n: plan.length })}`
-                : t("预演模式 · 尚未移动文件"))}
+                : pending
+                  ? t("正在预演…")
+                  : t("预演模式 · 尚未移动文件"))}
           </span>
           {root && <span className="truncate">{t("根目录 {p}", { p: root })}</span>}
         </>
@@ -215,7 +220,9 @@ export function OrganizePage() {
         <span>
           {failed
             ? t("预览没取到：下面的 0 不代表没有冲突，也不代表没有可整理的条目。")
-            : conflictCount > 0
+            : pending
+              ? t("正在计算预演结果，完成后显示是否有同名文件冲突。")
+              : conflictCount > 0
               ? strategy === "keep-both"
                 ? t("有 {n} 首的目标路径已被占用（同名文件已存在，或同批多首指向同一路径），按当前策略「保留两份」处理：不会覆盖已有文件，冲突项会用唯一文件名另存。", {
                     n: conflictCount,
@@ -280,7 +287,15 @@ export function OrganizePage() {
             <div className="d">{t("所有曲目都已符合当前模板，或库里还没有曲目。")}</div>
           </div>
         )}
-        {!failed && !(live && plan.length === 0) && (
+        {!failed && pending && (
+          <div className="shell-empty" data-testid="organize-pending">
+            <div className="t">{t("正在预演…")}</div>
+            <div className="d">
+              {t("正在计算每首曲目的目标路径与冲突，完成后这里会显示预览。")}
+            </div>
+          </div>
+        )}
+        {!failed && live && plan.length > 0 && (
           <table className="prev og-prev">
             <thead>
               <tr>

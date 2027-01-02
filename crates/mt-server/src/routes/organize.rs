@@ -41,26 +41,39 @@ pub(crate) async fn api_organize_plan(
         Ok(s) => s,
         Err(msg) => return api_err(StatusCode::BAD_REQUEST, 2, msg),
     };
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let tpl = req
         .template
         .as_deref()
-        .unwrap_or(crate::organize::DEFAULT_TEMPLATE);
-    let planned = match strategy {
-        OrganizeStrategy::Skip => crate::organize::plan_organize(&conn, tpl),
-        OrganizeStrategy::KeepBoth => {
-            crate::organize::plan_organize_with_strategy(&conn, tpl, strategy)
-        }
-    };
+        .unwrap_or(crate::organize::DEFAULT_TEMPLATE)
+        .to_string();
+    // 只读预演**不能**拿全局 `db` 锁：大库（94k 首实测 55–327 秒）建计划期间要逐首读
+    // 标签、查锁、探测目标路径，握着那把锁会让所有 `db.lock()` 接口（`/healthz`
+    // 深检、曲库、任务中心）一起排队，界面看起来就是整站卡死。
+    // 用独立只读连接（WAL 多连接可读）+ spawn_blocking：慢也只慢这一条请求，
+    // 且计算不占 tokio worker 线程。
+    let st_bg = st.clone();
+    let planned = tokio::task::spawn_blocking(move || {
+        let conn = st_bg.read_conn()?;
+        let rows = match strategy {
+            OrganizeStrategy::Skip => crate::organize::plan_organize(&conn, &tpl),
+            OrganizeStrategy::KeepBoth => {
+                crate::organize::plan_organize_with_strategy(&conn, &tpl, strategy)
+            }
+        };
+        Some(rows.map_err(|e| e.to_string()))
+    })
+    .await;
     match planned {
-        Ok(rows) => {
+        Ok(Some(Ok(rows))) => {
             let ok = rows.iter().filter(|r| r.status == "ok").count();
             // #487 验收 1 后半：「恢复上次」是否有内容可撤销由反向清单决定。
             let reversible = crate::organize::has_reverse_journal(&st.data_dir);
             Json(serde_json::json!({ "rows": rows, "ok": ok, "reversible": reversible }))
                 .into_response()
         }
-        Err(e) => api_err(StatusCode::BAD_REQUEST, 2, e.to_string()),
+        Ok(Some(Err(e))) => api_err(StatusCode::BAD_REQUEST, 2, e),
+        Ok(None) => api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
 
