@@ -9,6 +9,7 @@ import { useTransientMessage } from "../../components/useTransientMessage";
 import { useLibrary } from "../../state/library";
 import {
   ApiError,
+  apiErrorNotice,
   matchApi,
   matchPickView,
   matchSourceSummary,
@@ -200,9 +201,7 @@ export function MatchPage() {
                 {match.isLoading
                   ? t("正在查询候选…", lang)
                   : match.isError
-                    ? match.error instanceof ApiError
-                      ? t("查询失败：HTTP {status} · {msg}", { status: match.error.status, msg: match.error.body.slice(0, 120) })
-                      : t("查询失败：后端不可达或未登录", lang)
+                    ? apiErrorNotice(match.error, t("查询失败", lang))
                     : t("没有返回候选（标题/艺术家可能太独特，或候选源已禁用）", lang)}
               </div>
             )}

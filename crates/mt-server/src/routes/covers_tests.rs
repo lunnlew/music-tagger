@@ -21,6 +21,72 @@ fn track(conn: &rusqlite::Connection, id: i64, cover_at: Option<i64>, embedded: 
     .unwrap();
 }
 
+/// P5：GET `/api/tracks/{id}/cover/candidates` 对不存在的曲目回 404「曲目不存在」，
+/// 而不是把「曲目不存在」说成 400「曲目没有专辑名」；存在的曲目缺专辑仍回 400。
+#[tokio::test]
+async fn cover_candidates_404_for_nonexistent_track_400_for_missing_album() {
+    use axum::body::Body;
+    use axum::http::Request as HttpRequest;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let dir = std::env::current_dir()
+        .expect("current_dir")
+        .join("target/tmp-test")
+        .join(format!("mt-covers-candidates-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create fixture dir");
+    let db_path = dir.join("t.db");
+    let conn = mt_db::open_migrated(&db_path).expect("migrated db");
+    conn.execute(
+        "INSERT INTO library (id, name, base_dir) VALUES (1, '占位库', '/<LOCAL_WORK>')",
+        [],
+    )
+    .expect("library");
+    track(&conn, 2, None, None);
+    let db = Arc::new(std::sync::Mutex::new(conn));
+    let state = AppState {
+        data_dir: dir.clone(),
+        db_path,
+        music_dir: None,
+        read_only: false,
+        db: db.clone(),
+        auth: Arc::new(crate::Auth::new(Some("t".into()), None, false)),
+        jobs: crate::JobHub::new(db),
+        cancel: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+    };
+    let app = crate::routes::build(state);
+    let get = |id: i64| {
+        app.clone().oneshot(
+            HttpRequest::get(format!("/api/tracks/{id}/cover/candidates"))
+                .header("authorization", "Bearer t")
+                .body(Body::empty())
+                .expect("request"),
+        )
+    };
+
+    let res = get(999_999_999).await.expect("response");
+    assert_eq!(res.status(), StatusCode::NOT_FOUND, "不存在的曲目应回 404");
+    let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+        .await
+        .expect("body");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("JSON 错误体");
+    assert!(
+        json["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("曲目不存在")),
+        "错误信息应说明曲目不存在：{json:?}"
+    );
+
+    let res = get(2).await.expect("response");
+    assert_eq!(
+        res.status(),
+        StatusCode::BAD_REQUEST,
+        "存在的曲目缺专辑仍是 400"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// F10：只挑「传入批次里 + 真缺封面」的曲目；全表其它曲目一律不碰。
 #[test]
 fn missing_cover_selection_only_returns_requested_and_really_missing() {

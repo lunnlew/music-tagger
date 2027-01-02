@@ -39,7 +39,7 @@ export function LibraryPage() {
   // 不需要单独的页面——之前 /review、/duplicates、/locks 是占位页，
   // 任务中心、回收区、匹配页里指向它们的链接点进去就是死路。
   const smartParam = sp.get("smart") ?? "";
-  const { current, select } = useLibrary();
+  const { current, select, loading: libLoading, error: libError } = useLibrary();
   // 真实数据优先：/api/tracks?library_id；失败（未登录/开发环境）回退设计演示
   const [query, setQuery] = useState("");
   // 参数变化时同步到搜索框（点不同艺术家要能看到变化）
@@ -605,6 +605,53 @@ export function LibraryPage() {
     setPage(0);
   };
   const tracksEmpty = tracksEmptyCopy({ total, libraryTotal, filter }, lang);
+
+  // P3：首次使用 / 还没建库时，页面不能只显示「未建库 + 一堆 —/0」。
+  // 库列表加载完且确实为空 → 给空态与明确入口（去引导页添加音乐库 / 导入曲目 / 库与根）。
+  // 加载中、加载失败不冒充空态（#495：请求失败不能降级成「还没有音乐库」）。
+  if (!libLoading && !libError && current.id === 0) {
+    return (
+      <AppShell
+        statusLeft={<span className="ft">{t("还没有音乐库", lang)}</span>}
+        statusRight={
+          <Link className="link" to="/jobs">
+            {t("任务中心 →")}
+          </Link>
+        }
+        mobileBarLabel={t("曲库操作")}
+      >
+        <h1 className="visually-hidden">{t("曲库")}</h1>
+        <OfflineBanner />
+        <div className="shell-empty" data-testid="library-empty" data-empty-kind="no-library">
+          <div>
+            <div className="t">{t("还没有音乐库", lang)}</div>
+            <div className="d">
+              {t("先添加一个音乐库（选本地文件夹或已挂载的 NAS 目录作为库根），扫描后曲目会出现在这里。", lang)}
+            </div>
+          </div>
+          <div
+            style={{
+              display: "flex",
+              gap: "var(--s2)",
+              alignItems: "center",
+              justifyContent: "center",
+              flexWrap: "wrap",
+            }}
+          >
+            <Link className="btn btn-primary" to="/onboarding" data-testid="library-empty-onboarding">
+              {t("添加音乐库", lang)}
+            </Link>
+            <Link className="btn" to="/import" data-testid="library-empty-import">
+              {t("导入曲目", lang)}
+            </Link>
+            <Link className="link" to="/settings-library" data-testid="library-empty-settings">
+              {t("库与根", lang)}
+            </Link>
+          </div>
+        </div>
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell

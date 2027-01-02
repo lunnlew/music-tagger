@@ -351,15 +351,31 @@ pub(crate) async fn api_cover_candidates(
 ) -> Response {
     // 网络请求不能持主锁：开一条独立只读连接（DB 是 WAL，多连接没问题）
     let db_path = st.db_path.clone();
-    let out = tokio::task::spawn_blocking(move || {
+    let out = tokio::task::spawn_blocking(move || -> Result<Option<_>, String> {
         let conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
-        coversource::lookup(&conn, id)
+        // 不存在的曲目先回 404：否则 `lookup` 会因读不到专辑名报成 400
+        //「曲目没有专辑名」，把「曲目不存在」说成用户可修的标签缺失。
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM track WHERE id = ?1)",
+                rusqlite::params![id],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !exists {
+            return Ok(None);
+        }
+        Ok(Some(coversource::lookup(&conn, id)))
     })
     .await;
     match out {
-        Ok(Ok(items)) => Json(serde_json::json!({ "items": items })).into_response(),
+        Ok(Ok(None)) => api_err(StatusCode::NOT_FOUND, 2, "曲目不存在"),
+        Ok(Ok(Some(Ok(items)))) => Json(serde_json::json!({ "items": items })).into_response(),
         // 没有专辑名属于用户可修复的前提缺失，给 400 而不是网关错误
-        Ok(Err(e)) if e.contains("没有专辑名") => api_err(StatusCode::BAD_REQUEST, 2, e),
+        Ok(Ok(Some(Err(e)))) if e.contains("没有专辑名") => {
+            api_err(StatusCode::BAD_REQUEST, 2, e)
+        }
+        Ok(Ok(Some(Err(e)))) => api_err(StatusCode::BAD_GATEWAY, 3, e),
         Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 3, e),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }

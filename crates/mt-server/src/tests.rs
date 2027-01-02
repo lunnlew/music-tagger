@@ -6039,6 +6039,84 @@ async fn organize_route_rejects_unknown_strategy() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// P1 回归：`/api/organize/plan` 的只读预演**不能**拿全局 `db` 锁。
+///
+/// 大库上建计划要几十秒到几分钟；如果握着全局锁，`/healthz` 深检 / 曲库 / 任务
+/// 等所有 `db.lock()` 接口都会排到预演结束。这里在后台线程里一直握着 `st.db`，
+/// 预演仍必须在超时内返回 200 且结果完整——若又改回 `st.db.lock()`，本用例会卡到
+/// 超时失败（多线程运行时保证超时计时器还能触发，不会把测试挂死）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn organize_plan_does_not_hold_global_db_lock() {
+    let d = tmp("organize-plan-lock");
+    let root = d.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let st = state(&d, Auth::new(Some("t".into()), None, false));
+    let n = 300usize;
+    {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let root_s = root.to_string_lossy().to_string();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', ?1)",
+            rusqlite::params![root_s],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (library_id, path) VALUES (1, ?1)",
+            rusqlite::params![root_s],
+        )
+        .unwrap();
+        for i in 0..n {
+            let rel = format!("src-{i}.flac");
+            conn.execute(
+                "INSERT INTO track (library_id, path_key, rel_path) VALUES (1, ?1, ?2)",
+                rusqlite::params![rel.to_lowercase(), rel],
+            )
+            .unwrap();
+            let tid = conn.last_insert_rowid();
+            let commit = mt_db::create_commit(&conn, Some(1), "test", Some("seed")).unwrap();
+            let tags = mt_core::TagSet {
+                title: Some(format!("t{i}")),
+                artist: Some("A".into()),
+                album_artist: Some("A".into()),
+                album: Some("Alb".into()),
+                track_no: Some(i as u32 + 1),
+                year: Some(2020),
+                ..Default::default()
+            };
+            mt_db::save_version(&conn, mt_core::TrackId(tid), commit, &tags).unwrap();
+        }
+    }
+    let app = crate::routes::build(st.clone());
+    let st_holder = st.clone();
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _guard = st_holder.db.lock().unwrap_or_else(|e| e.into_inner());
+        locked_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+    });
+    locked_rx.recv().unwrap();
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        post_json(
+            app.clone(),
+            "/api/organize/plan",
+            r#"{"template":"{title}.flac"}"#,
+        ),
+    )
+    .await
+    .expect("预演等全局 db 锁：/api/organize/plan 必须用独立只读连接");
+    let status = res.status();
+    let body = body_json(res).await;
+    let _ = release_tx.send(());
+    holder.join().unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["rows"].as_array().unwrap().len(), n, "{body}");
+    assert_eq!(v["ok"].as_u64(), Some(n as u64), "{body}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// #1030 路由级端到端：缺省仍是 skip；keep-both 预演标 `keep-both`，
 /// 执行唯一化到 `taken (2).flac` 且不覆盖已有文件，`/api/organize/reverse` 能还原。
 #[tokio::test]

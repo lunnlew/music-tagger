@@ -9,6 +9,8 @@ import { useLibrary } from "../../state/library";
 import {
   canResumeJob,
   fillTab,
+  jobBucket,
+  jobCounts,
   jobFamily,
   jobEmptyNoteKey,
   jobLeadKey,
@@ -83,9 +85,9 @@ const statusLabel = (s: string) => STATUS_LABEL[s] ?? s;
 
 const isActive = (j: JobRow) => j.status === "running" || j.status === "queued";
 
-/** 状态点：进行中=蓝，完成=绿，失败=红，暂停=黄。 */
+/** 状态点：进行中=蓝，完成=绿，失败=红，暂停=黄。只按 status，不看残留的 error。 */
 function dotClass(j: JobRow) {
-  if (j.status === "failed" || j.error) return "fail";
+  if (jobBucket(j) === "failed") return "fail";
   if (j.status === "done") return "done";
   if (j.status === "paused") return "paused";
   if (j.status === "cancelled") return "cancelled";
@@ -212,14 +214,7 @@ export function JobsPage() {
   const [busy, setBusy] = useState(false);
 
   const sel = useMemo(() => jobs.find((j) => j.id === selId) ?? null, [jobs, selId]);
-  const counts = useMemo(
-    () => ({
-      running: jobs.filter(isActive).length,
-      done: jobs.filter((j) => j.status === "done").length,
-      failed: jobs.filter((j) => j.status === "failed" || !!j.error).length,
-    }),
-    [jobs],
-  );
+  const counts = useMemo(() => jobCounts(jobs), [jobs]);
 
   // 顶部结果区、右栏明细必须讲**同一个任务**：用户点哪条，头、指标、明细都跟着它。
   // 以前头跟 focus（全局最近任务）、明细跟选中项，两处数字自然对不上（#481 现象 2）。
@@ -231,9 +226,9 @@ export function JobsPage() {
 
   // 分组：进行中（含暂停）/ 已完成（含取消）/ 失败
   const groups = useMemo(() => {
-    const act = jobs.filter((j) => isActive(j) || j.status === "paused");
-    const done = jobs.filter((j) => j.status === "done" || j.status === "cancelled");
-    const fail = jobs.filter((j) => j.status === "failed" || !!j.error);
+    const act = jobs.filter((j) => jobBucket(j) === "active");
+    const done = jobs.filter((j) => jobBucket(j) === "done");
+    const fail = jobs.filter((j) => jobBucket(j) === "failed");
     const out: { key: string; label: string; items: JobRow[] }[] = [];
     if (act.length) out.push({ key: "act", label: t("进行中", lang), items: act });
     if (done.length) out.push({ key: "done", label: t("已完成", lang), items: done });
@@ -266,7 +261,7 @@ export function JobsPage() {
     // 「库根不可达」就写在这），默认停在「结果统计」只会看到一句
     // 「这个任务没有结果统计」，等于把原因藏起来。
     const j = jobs.find((x) => x.id === id);
-    setTab(j && (j.status === "failed" || j.error) ? "miss" : "found");
+    setTab(j && jobBucket(j) === "failed" ? "miss" : "found");
     const next = new URLSearchParams(params);
     next.set("job", String(id));
     setParams(next, { replace: true });
@@ -620,7 +615,7 @@ export function JobsPage() {
                 )}
 
                 {tab === "miss" && (
-                  sel.error ? (
+                  sel.status === "failed" && sel.error ? (
                     <div style={{ padding: "var(--s4)" }}>
                       <div className="warnbar dangerbar" style={{ borderRadius: "var(--radius-md)" }}>
                         <b>{t("任务失败的原因")}</b>

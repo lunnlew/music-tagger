@@ -779,6 +779,18 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
         if !config::mb_source_enabled(&conn) {
             return api_err(StatusCode::CONFLICT, 2, "MusicBrainz 源已在设置里禁用");
         }
+        // 不存在的曲目按语义回 404：以前它一路走到 `query_for`，因为查不到标签
+        // 被报成 400「曲目没有标签，无法匹配」——对「曲目不存在」给出了误导性原因。
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM track WHERE id = ?1)",
+                rusqlite::params![req.track_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !exists {
+            return api_err(StatusCode::NOT_FOUND, 2, "曲目不存在");
+        }
         // 曲目路径：一次查询不行时，用它从文件名生成别的读法再查
         let rel = matcher::rel_path_of(&conn, req.track_id);
         let (title, artist) = matcher::tag_of(&conn, req.track_id);

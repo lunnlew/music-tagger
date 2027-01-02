@@ -4,6 +4,7 @@ import { AuthGate } from "./components/AuthGate";
 import { DocumentTitle } from "./components/DocumentTitle";
 import { ErrorState } from "./components/ui";
 import { Placeholder } from "./pages/Placeholder";
+import { NotFoundPage } from "./pages/NotFoundPage";
 import { LoginPage } from "./features/auth/LoginPage";
 import { OnboardingPage } from "./features/onboarding/OnboardingPage";
 import { LibraryPage } from "./features/library/LibraryPage";
@@ -213,6 +214,9 @@ export function App() {
                   }
                 />
               ))}
+              {/* 未知路径兜底（P4）：以前没有 `*` 路由，手输/旧书签整页空白。
+                  放在 AuthGate 里：SPA 深链仍要先过登录，登录后看到 404 而不是白屏。 */}
+              <Route path="*" element={<NotFoundPage />} />
             </Route>
           </Routes>
         </Suspense>

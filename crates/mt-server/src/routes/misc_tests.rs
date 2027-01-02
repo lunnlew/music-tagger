@@ -545,6 +545,73 @@ async fn match_returns_409_when_mb_disabled() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// P5：不存在的曲目走 `/api/match` 必须按语义回 404「曲目不存在」，
+/// 不能再落到 `query_for` 被报成 400「曲目没有标签，无法匹配」；
+/// 存在的曲目缺标签时保持 400（那是真实的标签缺失，不是路径错误）。
+#[tokio::test]
+async fn match_returns_404_for_nonexistent_track_and_400_for_missing_tags() {
+    let dir = std::env::current_dir()
+        .expect("current_dir")
+        .join("target/tmp-test")
+        .join(format!("mt-server-match-404-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create fixture dir");
+    let db_path = dir.join("t.db");
+    let conn = mt_db::open_migrated(&db_path).expect("migrated db");
+    conn.execute(
+        "INSERT INTO library (id, name, base_dir) VALUES (1, '占位库', '/<LOCAL_WORK>')",
+        [],
+    )
+    .expect("library");
+    conn.execute(
+        "INSERT INTO track (id, library_id, path_key, rel_path)
+         VALUES (2, 1, 'k2', '占位歌手 - 占位曲名.flac')",
+        [],
+    )
+    .expect("track");
+    let db = Arc::new(std::sync::Mutex::new(conn));
+    let state = AppState {
+        data_dir: dir.clone(),
+        db_path,
+        music_dir: None,
+        read_only: false,
+        db: db.clone(),
+        auth: Arc::new(Auth::new(Some("t".into()), None, false)),
+        jobs: crate::JobHub::new(db),
+        cancel: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+    };
+    let app = crate::routes::build(state);
+    let post = |track_id: i64| {
+        app.clone().oneshot(
+            HttpRequest::post("/api/match")
+                .header("authorization", "Bearer t")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(r#"{{"track_id":{track_id}}}"#)))
+                .expect("request"),
+        )
+    };
+
+    let res = post(999_999_999).await.expect("response");
+    assert_eq!(res.status(), StatusCode::NOT_FOUND, "不存在的曲目应回 404");
+    let body = to_bytes(res.into_body(), 1_000_000).await.expect("body");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("JSON 错误体");
+    assert_eq!(json["code"], 2, "{json:?}");
+    assert!(
+        json["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("曲目不存在")),
+        "错误信息应说明曲目不存在：{json:?}"
+    );
+
+    let res = post(2).await.expect("response");
+    assert_eq!(
+        res.status(),
+        StatusCode::BAD_REQUEST,
+        "存在的曲目缺标签仍是 400，不能一并改成 404"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 迭代 7：`/api/match` 的融合视图必须接本地现值（`mt_sources::fuse::Current`）。
 ///
 /// 走真实 router + 真实 handler：本地已有且与候选一致的字段（title/artist/year）
