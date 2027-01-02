@@ -1413,8 +1413,10 @@ pub(crate) async fn api_scrape_proposals(
     let Some(conn) = st.read_conn() else {
         return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, "数据库打不开");
     };
-    // 复核队列上限（自动化设置里可调）：超过就不再往界面上堆
-    let queue_max = config::cached_i64("review.queue_max")
+    // 复核队列上限（自动化设置里可调）：超过就不再往界面上堆。
+    // 走连接读本库的生效值，不读进程级缓存：缓存会被另一个库（并行测试/多库）的
+    // reload 覆盖，队列上限于是跨库串值（迭代 13；同 config::recognize_mode 的坑）。
+    let queue_max = config::value_i64(&conn, "review.queue_max")
         .filter(|n| *n > 0)
         .unwrap_or(200)
         .min(500);
@@ -1913,9 +1915,10 @@ pub(crate) async fn api_scrape_state(State(st): State<AppState>) -> Response {
         "eta_minutes": eta_minutes,
         // 生效的并行路数（1–16）：用户看到「预计还要」时能对上实际并发，
         // 不用去设置页猜自己填的值有没有被夹住。
-        "threads": crate::config::scrape_threads(),
-        "enabled": scrape_enabled(),
-        "min_score": scrape_min_score(),
+        // 这些值都走连接读本库的生效值，不读进程级缓存（迭代 13）。
+        "threads": crate::config::scrape_threads_for(&conn),
+        "enabled": config::value_bool(&conn, "scrape.enabled").unwrap_or(false),
+        "min_score": scrape_min_score_from(config::value(&conn, "scrape.min_score")),
         "total": total,
         "processed": done,
         "pending": (total - done).max(0),
@@ -1966,8 +1969,13 @@ pub(crate) fn scrape_enabled() -> bool {
 }
 
 pub(crate) fn scrape_min_score() -> f64 {
-    config::cached("scrape.min_score")
-        .and_then(|v| v.trim().parse::<f64>().ok())
+    scrape_min_score_from(config::cached("scrape.min_score"))
+}
+
+/// `scrape.min_score` 的解析与兜底：缓存版与连接版（`/api/scrape/state`）共用，
+/// 两边不会对同一个脏值给出不同数字。
+pub(crate) fn scrape_min_score_from(raw: Option<String>) -> f64 {
+    raw.and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| (0.0..=1.0).contains(v))
         // 兜底值要和 config.rs 里的默认一致（0.90），否则「用户填错值」时
         // 会悄悄换成另一个阈值，而配置界面里看不出来

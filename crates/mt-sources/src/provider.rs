@@ -893,6 +893,8 @@ mod tests {
 
     #[test]
     fn mb_adapter_maps_candidates() {
+        // `MusicBrainzSource::search` 走 `retry::run_with_retry_after`（共用进程级 MB 冷却）。
+        let _cooldown = crate::retry::test_cooldown_lock();
         let body = r#"{"releases":[{"id":"r-1","title":"Willow Lane","artist-credit":[{"name":"The Lanterns"}],"date":"1969-09-26","track-count":17}]}"#;
         let src = MusicBrainzSource::with_factory(move || Box::new(mb_client(body)));
         let q = SearchQuery {
@@ -917,6 +919,7 @@ mod tests {
     /// 若退回 `with_client`（独立缓存），会得到工厂自己的响应，断言即失败。
     #[test]
     fn mb_adapter_search_hits_process_shared_cache() {
+        let _cooldown = crate::retry::test_cooldown_lock();
         struct BodyClient {
             body: String,
         }

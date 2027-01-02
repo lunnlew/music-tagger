@@ -429,6 +429,9 @@ mod tests {
 
     #[test]
     fn parses_release_response_and_uses_cache() {
+        // 走 `search_release` → `retry::run_with_retry_after`（共用进程级 MB 冷却）：
+        // 与其它读写冷却的用例串行（迭代 13）。
+        let _cooldown = crate::retry::test_cooldown_lock();
         let body = r#"{"releases":[
             {"id":"r1","title":"晨雾岭","artist-credit":[{"name":"陆云舟"}],"date":"2003-07-31","track-count":11}
         ]}"#;
@@ -533,6 +536,7 @@ mod tests {
     /// 不接线」被评审打回的原因就在这里。
     #[test]
     fn search_release_waits_for_server_retry_after_on_503() {
+        let _cooldown = crate::retry::test_cooldown_lock();
         let (fake, calls) = RetryAfterClient::new(vec![(503, Some(7)), (200, None)]);
         let mb = mb_with(fake);
         let q = ReleaseQuery {
@@ -564,6 +568,7 @@ mod tests {
     /// `RetryPolicy::default()` 的 1.2 秒指数退避——「只加 API 不接线」会在这里变红。
     #[test]
     fn search_release_honors_retry_after_on_429() {
+        let _cooldown = crate::retry::test_cooldown_lock();
         let (fake, calls) = RetryAfterClient::new(vec![(429, Some(7)), (200, None)]);
         let mb = mb_with(fake);
         let q = ReleaseQuery {
@@ -594,6 +599,7 @@ mod tests {
     /// 普通失败上报——`mt-server` 侧因此不再把 4xx 误判成「源繁忙」而重排。
     #[test]
     fn search_release_fails_fast_on_4xx_without_circuit_break() {
+        let _cooldown = crate::retry::test_cooldown_lock();
         let (fake, calls) = RetryAfterClient::new(vec![(400, None)]);
         let mb = mb_with(fake);
         let q = ReleaseQuery {
@@ -627,6 +633,7 @@ mod tests {
     /// 语义必须一致：无结果、不缓存、也都不解除「繁忙」冷却。
     #[test]
     fn search_release_404_returns_empty_and_is_not_cached() {
+        let _cooldown = crate::retry::test_cooldown_lock();
         let (fake, calls) = RetryAfterClient::new(vec![(404, None)]);
         let mb = mb_with(fake);
         let q = ReleaseQuery {
